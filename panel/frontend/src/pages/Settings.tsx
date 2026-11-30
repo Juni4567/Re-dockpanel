@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
 import PhpVersionPicker from "../components/PhpVersionPicker";
+import AgentExposureCard from "../components/AgentExposureCard";
 import { isDesktopApp } from "../utils/desktop";
 import UpdatesContent from "./Updates";
 import { timeAgo } from "../utils/format";
@@ -3017,6 +3018,8 @@ export default function Settings() {
               </div>
             </div>
           </div>
+
+          <AgentExposureCard onStatusMessage={setMessage} />
         </div>
         ) : (<>
         {/* Service Installers with integrated PowerDNS config */}

@@ -28,7 +28,7 @@ import PortConflictModal, {
   PortConflictInfo,
   buildSiteExternalUrl,
 } from "../components/PortConflictModal";
-import { isDesktopApp, formatDesktopDomain } from "../utils/desktop";
+import { isDesktopApp, formatDesktopDomain, pickDefaultSourceUrl } from "../utils/desktop";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { useAuth } from "../context/AuthContext";
 
@@ -311,7 +311,13 @@ export default function Sites() {
       setRuntime("php");
       setPhpPreset("wordpress");
       if ((insp.wp_siteurl || suggestedDb?.detected_site_url) && !wpSourceUrl) {
-        setWpSourceUrl(insp.wp_siteurl || suggestedDb?.detected_site_url || "");
+        setWpSourceUrl(
+          pickDefaultSourceUrl(
+            insp.wp_siteurl,
+            suggestedDb?.detected_site_url,
+            formatDesktopDomain(domain.trim(), domainSuffix)
+          )
+        );
       }
     } else if (!insp.is_empty && insp.exists && insp.is_dir) {
       setCms("");
@@ -893,7 +899,13 @@ export default function Sites() {
     setRuntime(folder.suggested_runtime || "php");
     setPhpPreset(folder.inspection.is_wordpress ? "wordpress" : "generic");
     if (folder.inspection.wp_siteurl || localDb?.detected_site_url) {
-      setWpSourceUrl(folder.inspection.wp_siteurl || localDb?.detected_site_url || "");
+      setWpSourceUrl(
+        pickDefaultSourceUrl(
+          folder.inspection.wp_siteurl,
+          localDb?.detected_site_url,
+          customDomain
+        )
+      );
     }
     if (memoryLimitMb !== undefined) setWpMemoryLimitMb(memoryLimitMb);
     setWpLocalDb(dbFile ? null : localDb || null);
@@ -1517,8 +1529,10 @@ export default function Sites() {
                             setWpLocalDb(dbItem);
                             if (dbItem) {
                               setWpDbFile(null);
-                              if (!wpSourceUrl && dbItem.detected_site_url) {
-                                setWpSourceUrl(dbItem.detected_site_url);
+                              if (dbItem.detected_site_url) {
+                                const targetDom = formatDesktopDomain(domain.trim(), domainSuffix);
+                                const picked = pickDefaultSourceUrl(wpSourceUrl, dbItem.detected_site_url, targetDom);
+                                if (picked) setWpSourceUrl(picked);
                               }
                             }
                           }}

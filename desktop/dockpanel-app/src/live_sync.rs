@@ -101,75 +101,102 @@ pub fn build_domain_pairs(source: &str, target: &str) -> Vec<(String, String)> {
     pairs
 }
 
-fn replace_domain_content_single_pass(content: &str, pairs: &[(String, String)]) -> (String, bool) {
-    let mut result = String::with_capacity(content.len() + 32);
+fn build_start_byte_table(pairs: &[(String, String)], include_serialized: bool) -> [bool; 256] {
+    let mut table = [false; 256];
+    if include_serialized {
+        table[b's' as usize] = true;
+    }
+    for (src, _) in pairs {
+        if let Some(&first) = src.as_bytes().first() {
+            table[first as usize] = true;
+        }
+    }
+    table
+}
+
+fn replace_domain_content_single_pass_bytes(
+    content: &[u8],
+    pairs: &[(String, String)],
+) -> (Vec<u8>, bool) {
+    let mut result = Vec::with_capacity(content.len() + 32);
     let total_len = content.len();
+    let can_start = build_start_byte_table(pairs, false);
     let mut i = 0;
     let mut changed = false;
 
     while i < total_len {
         let mut matched = false;
-        for (src, dst) in pairs {
-            if content[i..].starts_with(src) {
-                result.push_str(dst);
-                i += src.len();
-                matched = true;
-                changed = true;
-                break;
+        if can_start[content[i] as usize] {
+            for (src, dst) in pairs {
+                let src_bytes = src.as_bytes();
+                if content[i..].starts_with(src_bytes) {
+                    result.extend_from_slice(dst.as_bytes());
+                    i += src_bytes.len();
+                    matched = true;
+                    changed = true;
+                    break;
+                }
             }
         }
         if !matched {
-            let ch = content[i..].chars().next().unwrap();
-            result.push(ch);
-            i += ch.len_utf8();
+            let start = i;
+            i += 1;
+            while i < total_len && !can_start[content[i] as usize] {
+                i += 1;
+            }
+            result.extend_from_slice(&content[start..i]);
         }
     }
     (result, changed)
 }
 
-fn try_parse_serialized_string(s: &str) -> Option<(usize, &str, String, usize)> {
-    if !s.starts_with("s:") {
+fn try_parse_serialized_string_bytes(bytes: &[u8]) -> Option<(usize, &'static [u8], &[u8], usize)> {
+    if !bytes.starts_with(b"s:") {
         return None;
     }
-    let rest = &s[2..];
-    let colon_pos = rest.find(':')?;
-    let old_len = rest[..colon_pos].parse::<usize>().ok()?;
+    let rest = &bytes[2..];
+    let colon_pos = rest.iter().take(16).position(|&b| b == b':')?;
+    if colon_pos == 0 || !rest[..colon_pos].iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let old_len = std::str::from_utf8(&rest[..colon_pos])
+        .ok()?
+        .parse::<usize>()
+        .ok()?;
     let after_colon = &rest[colon_pos + 1..];
-    let q_str = if after_colon.starts_with("\\\"") {
-        "\\\""
-    } else if after_colon.starts_with('"') {
-        "\""
+    let q_bytes: &'static [u8] = if after_colon.starts_with(b"\\\"") {
+        b"\\\""
+    } else if after_colon.starts_with(b"\"") {
+        b"\""
     } else {
         return None;
     };
 
-    let content_start = 2 + colon_pos + 1 + q_str.len();
-    let expected_end = content_start + old_len;
-    if expected_end <= s.len()
-        && s.is_char_boundary(expected_end)
-        && s[expected_end..].starts_with(q_str)
-    {
+    let content_start = 2 + colon_pos + 1 + q_bytes.len();
+    let expected_end = content_start.saturating_add(old_len);
+    if expected_end <= bytes.len() && bytes[expected_end..].starts_with(q_bytes) {
         return Some((
             old_len,
-            q_str,
-            s[content_start..expected_end].to_string(),
-            expected_end + q_str.len(),
+            q_bytes,
+            &bytes[content_start..expected_end],
+            expected_end + q_bytes.len(),
         ));
     }
 
-    let search_slice = &s[content_start..];
+    let search_slice = &bytes[content_start..];
+    let limit = search_slice.len().min(old_len.saturating_mul(2).max(4096));
     let mut offset = 0;
-    while offset < search_slice.len() {
-        if search_slice.is_char_boundary(offset) && search_slice[offset..].starts_with(q_str) {
-            if q_str == "\"" && offset > 0 && search_slice.as_bytes()[offset - 1] == b'\\' {
+    while offset < limit {
+        if search_slice[offset..].starts_with(q_bytes) {
+            if q_bytes == b"\"" && offset > 0 && search_slice[offset - 1] == b'\\' {
                 offset += 1;
                 continue;
             }
             return Some((
                 old_len,
-                q_str,
-                search_slice[..offset].to_string(),
-                content_start + offset + q_str.len(),
+                q_bytes,
+                &search_slice[..offset],
+                content_start + offset + q_bytes.len(),
             ));
         }
         offset += 1;
@@ -177,27 +204,27 @@ fn try_parse_serialized_string(s: &str) -> Option<(usize, &str, String, usize)> 
     None
 }
 
-/// Serialization-safe domain rewrite engine for SQL dumps (updates PHP `s:<len>:"..."` byte counts)
-/// while reporting `(processed_bytes, total_bytes, replacement_count)` progress.
-pub fn rewrite_domains_with_progress<F>(
-    sql: &str,
+/// Byte-exact serialization-safe domain rewrite engine for SQL dumps.
+/// Preserves arbitrary non-UTF-8/binary bytes (such as BINARY(16) primary keys or latin1 rows)
+/// without `U+FFFD` replacement while updating ASCII URLs and PHP `s:<len>:"..."` byte counts.
+pub fn rewrite_domains_bytes_with_progress<F>(
+    bytes: &[u8],
     source_domain: &str,
     target_domain: &str,
     mut on_progress: F,
-) -> (String, usize)
+) -> (Vec<u8>, usize)
 where
     F: FnMut(usize, usize, usize),
 {
+    let total_len = bytes.len();
     if source_domain.is_empty() || source_domain == target_domain {
-        let len = sql.len();
-        on_progress(len, len, 0);
-        return (sql.to_string(), 0);
+        on_progress(total_len, total_len, 0);
+        return (bytes.to_vec(), 0);
     }
 
     let pairs = build_domain_pairs(source_domain, target_domain);
-    let mut result = String::with_capacity(sql.len() + 128);
-    let bytes = sql.as_bytes();
-    let total_len = bytes.len();
+    let can_start = build_start_byte_table(&pairs, true);
+    let mut result = Vec::with_capacity(total_len + 128);
     let mut i = 0;
     let mut replacements = 0usize;
     let mut last_reported_byte = 0usize;
@@ -210,10 +237,10 @@ where
         }
 
         if bytes[i] == b's' && i + 2 < total_len && bytes[i + 1] == b':' {
-            if let Some((old_len, q_str, content, match_len)) =
-                try_parse_serialized_string(&sql[i..])
+            if let Some((old_len, q_bytes, content, match_len)) =
+                try_parse_serialized_string_bytes(&bytes[i..])
             {
-                let (new_content, changed) = replace_domain_content_single_pass(&content, &pairs);
+                let (new_content, changed) = replace_domain_content_single_pass_bytes(content, &pairs);
                 if changed {
                     let old_content_len = content.len();
                     let new_content_len = new_content.len();
@@ -223,10 +250,13 @@ where
                     } else {
                         (old_len as isize + delta).max(0) as usize
                     };
-                    result.push_str(&format!("s:{}:{}{}{}", new_len, q_str, new_content, q_str));
+                    result.extend_from_slice(format!("s:{}:", new_len).as_bytes());
+                    result.extend_from_slice(q_bytes);
+                    result.extend_from_slice(&new_content);
+                    result.extend_from_slice(q_bytes);
                     replacements += 1;
                 } else {
-                    result.push_str(&sql[i..i + match_len]);
+                    result.extend_from_slice(&bytes[i..i + match_len]);
                 }
                 i += match_len;
                 continue;
@@ -234,25 +264,130 @@ where
         }
 
         let mut replaced_plain = false;
-        for (src, dst) in &pairs {
-            if sql[i..].starts_with(src) {
-                result.push_str(dst);
-                i += src.len();
-                replacements += 1;
-                replaced_plain = true;
-                break;
+        if can_start[bytes[i] as usize] {
+            for (src, dst) in &pairs {
+                let src_bytes = src.as_bytes();
+                if bytes[i..].starts_with(src_bytes) {
+                    result.extend_from_slice(dst.as_bytes());
+                    i += src_bytes.len();
+                    replacements += 1;
+                    replaced_plain = true;
+                    break;
+                }
             }
         }
         if replaced_plain {
             continue;
         }
 
-        let ch = sql[i..].chars().next().unwrap();
-        result.push(ch);
-        i += ch.len_utf8();
+        let start = i;
+        i += 1;
+        while i < total_len && !can_start[bytes[i] as usize] {
+            i += 1;
+        }
+        result.extend_from_slice(&bytes[start..i]);
     }
     on_progress(total_len, total_len, replacements);
     (result, replacements)
+}
+
+/// Streams a raw SQL file through `rewrite_domains_bytes_with_progress` line/statement-by-statement
+/// so multi-GB dumps rewrite with bounded memory and zero non-UTF-8 corruption.
+pub fn rewrite_domains_stream<R, W, F>(
+    mut reader: R,
+    mut writer: W,
+    total_bytes: u64,
+    source_domain: &str,
+    target_domain: &str,
+    mut on_progress: F,
+) -> std::io::Result<usize>
+where
+    R: std::io::BufRead,
+    W: std::io::Write,
+    F: FnMut(u64, u64, usize),
+{
+    if source_domain.is_empty() || source_domain == target_domain {
+        let written = std::io::copy(&mut reader, &mut writer)?;
+        on_progress(written, total_bytes.max(written), 0);
+        return Ok(0);
+    }
+
+    const MAX_MULTILINE_BUF: usize = 64 * 1024 * 1024;
+    let mut buf = Vec::with_capacity(256 * 1024);
+    let mut line = Vec::with_capacity(64 * 1024);
+    let mut processed: u64 = 0;
+    let mut total_replacements: usize = 0;
+    let mut last_report: u64 = 0;
+    let report_step = (total_bytes / 20).max(1024 * 1024);
+
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        for &b in &line {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if (in_single || in_double) && b == b'\\' {
+                escaped = true;
+                continue;
+            }
+            if !in_double && b == b'\'' {
+                in_single = !in_single;
+            } else if !in_single && b == b'"' {
+                in_double = !in_double;
+            }
+        }
+        buf.extend_from_slice(&line);
+        processed += n as u64;
+
+        if (!in_single && !in_double) || buf.len() >= MAX_MULTILINE_BUF {
+            let (out, count) =
+                rewrite_domains_bytes_with_progress(&buf, source_domain, target_domain, |_, _, _| {});
+            writer.write_all(&out)?;
+            total_replacements += count;
+            buf.clear();
+            if processed.saturating_sub(last_report) >= report_step {
+                last_report = processed;
+                on_progress(processed, total_bytes, total_replacements);
+            }
+        }
+    }
+
+    if !buf.is_empty() {
+        let (out, count) =
+            rewrite_domains_bytes_with_progress(&buf, source_domain, target_domain, |_, _, _| {});
+        writer.write_all(&out)?;
+        total_replacements += count;
+    }
+    writer.flush()?;
+    on_progress(total_bytes.max(processed), total_bytes.max(processed), total_replacements);
+    Ok(total_replacements)
+}
+
+/// Serialization-safe domain rewrite engine for SQL dumps (updates PHP `s:<len>:"..."` byte counts)
+/// while reporting `(processed_bytes, total_bytes, replacement_count)` progress.
+pub fn rewrite_domains_with_progress<F>(
+    sql: &str,
+    source_domain: &str,
+    target_domain: &str,
+    on_progress: F,
+) -> (String, usize)
+where
+    F: FnMut(usize, usize, usize),
+{
+    let (out, replacements) =
+        rewrite_domains_bytes_with_progress(sql.as_bytes(), source_domain, target_domain, on_progress);
+    let text = String::from_utf8(out)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    (text, replacements)
 }
 
 /// Serialization-safe domain rewrite engine for SQL dumps (updates PHP `s:<len>:"..."` byte counts).
@@ -1144,6 +1279,36 @@ mod tests {
         let sql = "s:19:\"https://example.com\";";
         let out = rewrite_domains(sql, "https://example.com", "https://sub.example.com");
         assert_eq!(out, "s:23:\"https://sub.example.com\";");
+    }
+
+    #[test]
+    fn test_rewrite_domains_bytes_preserves_non_utf8_binary_keys() {
+        let mut raw_sql = Vec::new();
+        raw_sql.extend_from_slice(
+            b"INSERT INTO `wp_options` VALUES (1, 'siteurl', 'https://test.onlinevignette.com');\n",
+        );
+        raw_sql.extend_from_slice(
+            b"INSERT INTO `wp_options` VALUES (2, 'ser', 's:31:\"https://test.onlinevignette.com\";');\n",
+        );
+        // Two distinct BINARY(16) primary keys containing invalid UTF-8 bytes that from_utf8_lossy would collapse
+        let row1 = b"INSERT INTO `wp_wfblocks7` VALUES ('f\x80\xd5\xb6*<\xfe\xd9\xb3z\x91');\n";
+        let row2 = b"INSERT INTO `wp_wfblocks7` VALUES ('f\x81\xd5\xb6*<\xff\xd9\xb3z\x92');\n";
+        raw_sql.extend_from_slice(row1);
+        raw_sql.extend_from_slice(row2);
+
+        let (out, count): (Vec<u8>, usize) = rewrite_domains_bytes_with_progress(
+            &raw_sql,
+            "https://test.onlinevignette.com",
+            "https://local.test",
+            |_, _, _| {},
+        );
+        assert!(count >= 2);
+        assert!(out.windows(b"'https://local.test'".len()).any(|w| w == b"'https://local.test'"));
+        assert!(out.windows(b"s:18:\"https://local.test\"".len()).any(|w| w == b"s:18:\"https://local.test\""));
+        // Exact binary keys preserved without U+FFFD (\xEF\xBF\xBD) replacement
+        assert!(!out.windows(3).any(|w| w == b"\xef\xbf\xbd"));
+        assert!(out.windows(row1.len()).any(|w| w == row1));
+        assert!(out.windows(row2.len()).any(|w| w == row2));
     }
 
     #[tokio::test]

@@ -140,4 +140,42 @@ describe("DiscoveredFoldersPanel Component", () => {
     expect(html).toContain("Retry with Unlimited Memory (-1)");
     expect(html).toContain("furniture-schools2.local");
   });
+
+  it("prefers SQL dump detected_site_url over wp-config wp_siteurl when wp_siteurl already matches target local domain", () => {
+    const folderWithLocalWpConfig: DiscoveredFolder[] = [
+      {
+        ...sampleFolders[0],
+        suggested_domain: "redesignonlinevignettelocal.local",
+        detected_db_files: [
+          {
+            name: "db.sql.gz",
+            relative_path: "db.sql.gz",
+            path: "C:\\Users\\dev\\DockPanel\\sites\\myshop.com\\db.sql.gz",
+            size_bytes: 204800,
+            detected_prefix: "wp_",
+            detected_site_url: "https://test.onlinevignette.com",
+            matches_site: true,
+          },
+        ],
+        inspection: {
+          ...sampleFolders[0].inspection,
+          wp_siteurl: "https://redesignonlinevignettelocal.local",
+        },
+      },
+    ];
+
+    const html = renderToString(
+      React.createElement(DiscoveredFoldersPanel, {
+        sitesDir: "C:\\Users\\dev\\DockPanel\\sites",
+        folders: folderWithLocalWpConfig,
+        scanning: false,
+        onRescan: () => {},
+        onImport: async () => {},
+        onOpenFullForm: () => {},
+      })
+    );
+
+    expect(html).toContain('value="https://test.onlinevignette.com"');
+    expect(html).not.toContain('value="https://redesignonlinevignettelocal.local"');
+  });
 });

@@ -81,33 +81,196 @@ fn find_cached_archive(filename: &str, min_bytes: u64) -> Option<PathBuf> {
     None
 }
 
+#[derive(Debug, Clone)]
+struct WpDefineSpan {
+    start: usize,
+    end: usize,
+    raw_value: String,
+}
+
+fn skip_ws_and_php_comments(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'#' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn parse_php_quoted_literal(content: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = content.as_bytes();
+    if start >= bytes.len() || (bytes[start] != b'\'' && bytes[start] != b'"') {
+        return None;
+    }
+    let quote = bytes[start];
+    let mut i = start + 1;
+    let mut out = String::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() {
+            out.push(bytes[i + 1] as char);
+            i += 2;
+            continue;
+        }
+        if b == quote {
+            return Some((out, i + 1));
+        }
+        let ch = content[i..].chars().next()?;
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    None
+}
+
+fn find_wp_config_define_spans(content: &str, key: &str) -> Vec<WpDefineSpan> {
+    let bytes = content.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut spans = Vec::new();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let next = skip_ws_and_php_comments(bytes, i);
+        if next != i {
+            i = next;
+            continue;
+        }
+        if bytes[i] == b'\'' || bytes[i] == b'"' {
+            if let Some((_, end_idx)) = parse_php_quoted_literal(content, i) {
+                i = end_idx;
+            } else {
+                break;
+            }
+            continue;
+        }
+        if i + 6 <= bytes.len()
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"define")
+            && (i == 0 || !is_ident(bytes[i - 1]))
+            && (i + 6 == bytes.len() || !is_ident(bytes[i + 6]))
+        {
+            let call_start = if i > 0 && bytes[i - 1] == b'@' { i - 1 } else { i };
+            let mut j = skip_ws_and_php_comments(bytes, i + 6);
+            if j < bytes.len() && bytes[j] == b'(' {
+                j = skip_ws_and_php_comments(bytes, j + 1);
+                if let Some((arg_key, after_key)) = parse_php_quoted_literal(content, j) {
+                    j = skip_ws_and_php_comments(bytes, after_key);
+                    if j < bytes.len() && bytes[j] == b',' {
+                        let val_start = skip_ws_and_php_comments(bytes, j + 1);
+                        let mut k = val_start;
+                        let mut depth = 1usize;
+                        while k < bytes.len() && depth > 0 {
+                            let c_next = skip_ws_and_php_comments(bytes, k);
+                            if c_next != k && bytes[k] != b'\n' && !bytes[k].is_ascii_whitespace() {
+                                k = c_next;
+                                continue;
+                            }
+                            if bytes[k] == b'\'' || bytes[k] == b'"' {
+                                if let Some((_, str_end)) = parse_php_quoted_literal(content, k) {
+                                    k = str_end;
+                                } else {
+                                    k = bytes.len();
+                                }
+                                continue;
+                            }
+                            if bytes[k] == b'(' {
+                                depth += 1;
+                            } else if bytes[k] == b')' {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            k += 1;
+                        }
+                        if depth == 0 && k < bytes.len() {
+                            let raw_value = content[val_start..k].trim().to_string();
+                            let mut call_end = k + 1;
+                            while call_end < bytes.len() && bytes[call_end].is_ascii_whitespace() && bytes[call_end] != b'\n' {
+                                call_end += 1;
+                            }
+                            if call_end < bytes.len() && bytes[call_end] == b';' {
+                                call_end += 1;
+                            }
+                            if arg_key == key {
+                                spans.push(WpDefineSpan {
+                                    start: call_start,
+                                    end: call_end,
+                                    raw_value,
+                                });
+                            }
+                            i = call_end;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    spans
+}
+
 /// Upserts a PHP `define( 'KEY', EXPR );` inside `wp-config.php` content.
 pub fn upsert_wp_config_constant(content: &str, key: &str, value_expr: &str) -> String {
     let define_line = format!("define( '{}', {} );", key, value_expr);
-    let mut replaced = false;
-    let mut out_lines = Vec::new();
-    let needle_sq = format!("'{}'", key);
-    let needle_dq = format!("\"{}\"", key);
+    let spans = find_wp_config_define_spans(content, key);
 
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("define")
-            && (trimmed.contains(&needle_sq) || trimmed.contains(&needle_dq))
-        {
-            if !replaced {
-                out_lines.push(define_line.clone());
-                replaced = true;
+    if !spans.is_empty() {
+        let mut out = String::with_capacity(content.len() + define_line.len());
+        let mut cursor = 0;
+        let bytes = content.as_bytes();
+        for (idx, span) in spans.iter().enumerate() {
+            if idx == 0 {
+                out.push_str(&content[cursor..span.start]);
+                out.push_str(&define_line);
+                cursor = span.end;
+            } else {
+                let slice_before = &content[cursor..span.start];
+                let line_start_in_before = slice_before.rfind('\n').map(|p| p + 1).unwrap_or(0);
+                let before_on_line_blank = slice_before[line_start_in_before..].trim().is_empty();
+                let mut end_after = span.end;
+                while end_after < bytes.len() && (bytes[end_after] == b' ' || bytes[end_after] == b'\t') {
+                    end_after += 1;
+                }
+                let ends_line = end_after >= bytes.len() || bytes[end_after] == b'\n' || bytes[end_after] == b'\r';
+                if before_on_line_blank && ends_line {
+                    out.push_str(&slice_before[..line_start_in_before]);
+                    if end_after < bytes.len() && bytes[end_after] == b'\r' {
+                        end_after += 1;
+                    }
+                    if end_after < bytes.len() && bytes[end_after] == b'\n' {
+                        end_after += 1;
+                    }
+                    cursor = end_after;
+                } else {
+                    out.push_str(slice_before);
+                    cursor = span.end;
+                }
             }
-        } else {
-            out_lines.push(line.to_string());
         }
+        out.push_str(&content[cursor..]);
+        return out;
     }
 
-    if replaced {
-        return out_lines.join("\n") + if content.ends_with('\n') { "\n" } else { "" };
-    }
-
-    let mut result = out_lines.join("\n");
+    let mut result = content.to_string();
     if let Some(pos) = result.find("require_once ABSPATH . 'wp-settings.php'") {
         result.insert_str(pos, &format!("{}\n", define_line));
     } else if let Some(pos) = result.find("wp-settings.php") {
@@ -125,64 +288,20 @@ pub fn upsert_wp_config_constant(content: &str, key: &str, value_expr: &str) -> 
 
 /// Extracts a quoted value from `define( 'KEY', 'VALUE' )` in `wp-config.php`.
 pub fn read_wp_config_string(content: &str, key: &str) -> Option<String> {
-    let needle_sq = format!("'{}'", key);
-    let needle_dq = format!("\"{}\"", key);
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with('*') {
-            continue;
-        }
-        let pos = trimmed
-            .find(&needle_sq)
-            .map(|i| (i, i + needle_sq.len()))
-            .or_else(|| trimmed.find(&needle_dq).map(|i| (i, i + needle_dq.len())));
-        if let Some((key_idx, after_key)) = pos {
-            if !trimmed[..key_idx].contains("define") {
-                continue;
-            }
-            let rest = &trimmed[after_key..];
-            if let Some(comma) = rest.find(',') {
-                let after_comma = rest[comma + 1..].trim();
-                let quote = after_comma.chars().next()?;
-                if quote == '\'' || quote == '"' {
-                    let inner = &after_comma[1..];
-                    if let Some(end) = inner.find(quote) {
-                        return Some(inner[..end].to_string());
-                    }
-                }
-            }
-        }
-    }
-    None
+    let span = find_wp_config_define_spans(content, key).into_iter().next()?;
+    parse_php_quoted_literal(&span.raw_value, 0).map(|(val, _)| val)
 }
 
-/// Reads a boolean constant (`true` / `false`) from `wp-config.php`.
+/// Reads a boolean constant (`true` / `false` / `1` / `0`) from `wp-config.php`.
 pub fn read_wp_config_bool(content: &str, key: &str) -> Option<bool> {
-    let needle_sq = format!("'{}'", key);
-    let needle_dq = format!("\"{}\"", key);
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with("define") {
-            continue;
-        }
-        let pos = trimmed
-            .find(&needle_sq)
-            .map(|i| i + needle_sq.len())
-            .or_else(|| trimmed.find(&needle_dq).map(|i| i + needle_dq.len()));
-        if let Some(after_key) = pos {
-            let rest = &trimmed[after_key..];
-            if let Some(comma) = rest.find(',') {
-                let val_part = rest[comma + 1..].trim().to_ascii_lowercase();
-                if val_part.starts_with("true") {
-                    return Some(true);
-                }
-                if val_part.starts_with("false") {
-                    return Some(false);
-                }
-            }
-        }
+    let span = find_wp_config_define_spans(content, key).into_iter().next()?;
+    let norm = span.raw_value.trim().to_ascii_lowercase();
+    let unquoted = norm.trim_matches(|c| c == '\'' || c == '"');
+    match unquoted {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
     }
-    None
 }
 
 /// If the site uses MariaDB/MySQL (not SQLite), returns its configured `DB_NAME`.
@@ -564,16 +683,325 @@ pub fn peek_db_file_metadata(path: &Path) -> SqlDumpPeek {
     SqlDumpPeek::default()
 }
 
-/// Scans an SQL dump for WordPress table prefix (`<prefix>options`) and `siteurl` / `home` URLs.
-pub fn detect_wp_sql_metadata(sql: &str) -> (Option<String>, Option<String>) {
+/// Scans raw SQL bytes for WordPress table prefix (`<prefix>options`) and `siteurl` / `home` URLs
+/// without mutating or lossily converting the underlying byte stream.
+pub fn detect_wp_sql_metadata_bytes(sql: &[u8]) -> (Option<String>, Option<String>) {
     let mut peek = SqlDumpPeek::default();
-    for line in sql.lines() {
-        scan_sql_line_into_peek(line, &mut peek);
+    for line_bytes in sql.split(|&b| b == b'\n') {
+        let line = String::from_utf8_lossy(line_bytes);
+        scan_sql_line_into_peek(&line, &mut peek);
         if peek.prefix.is_some() && peek.site_url.is_some() {
             break;
         }
     }
     (peek.prefix, peek.site_url)
+}
+
+/// Scans an SQL dump for WordPress table prefix (`<prefix>options`) and `siteurl` / `home` URLs.
+pub fn detect_wp_sql_metadata(sql: &str) -> (Option<String>, Option<String>) {
+    detect_wp_sql_metadata_bytes(sql.as_bytes())
+}
+
+pub struct StagedWpSqlDump {
+    pub sql_path: PathBuf,
+    pub line_count: usize,
+    pub raw_bytes_len: u64,
+    pub final_bytes_len: u64,
+    pub detected_prefix: Option<String>,
+    pub detected_source_url: Option<String>,
+    pub effective_source_url: Option<String>,
+    pub rewritten: bool,
+    pub replacement_count: usize,
+}
+
+fn stream_unpack_sql_to_file(
+    filename: &str,
+    raw_bytes: &[u8],
+    out_path: &Path,
+) -> Result<(u64, String), String> {
+    use std::io::Write;
+    let lower = filename.trim().to_ascii_lowercase();
+    let out_file = fs::File::create(out_path)
+        .map_err(|e| format!("Failed creating staged SQL file: {e}"))?;
+    let mut writer = std::io::BufWriter::with_capacity(256 * 1024, out_file);
+
+    if raw_bytes.starts_with(&[0x50, 0x4B, 0x03, 0x04]) || lower.ends_with(".zip") {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(raw_bytes))
+            .map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+        for i in 0..archive.len() {
+            let mut f = archive.by_index(i).map_err(|e| e.to_string())?;
+            if f.is_dir() {
+                continue;
+            }
+            let raw_name = f.name().to_string();
+            if raw_name.to_ascii_lowercase().ends_with(".sql") {
+                let n = std::io::copy(&mut f, &mut writer).map_err(|e| e.to_string())?;
+                writer.flush().map_err(|e| e.to_string())?;
+                return Ok((
+                    n,
+                    format!(
+                        "Extracted '{}' from ZIP ({} -> {})",
+                        raw_name,
+                        crate::downloads::format_mb(raw_bytes.len() as u64),
+                        crate::downloads::format_mb(n)
+                    ),
+                ));
+            }
+        }
+        return Err("ZIP archive does not contain a .sql database file".to_string());
+    }
+
+    if raw_bytes.starts_with(&[0x1f, 0x8b]) || lower.ends_with(".gz") {
+        let mut decoder = flate2::read::GzDecoder::new(raw_bytes);
+        let n = std::io::copy(&mut decoder, &mut writer)
+            .map_err(|e| format!("Failed decompressing gzip database dump: {e}"))?;
+        writer.flush().map_err(|e| e.to_string())?;
+        return Ok((
+            n,
+            format!(
+                "Decompressed gzip SQL dump ({} -> {})",
+                crate::downloads::format_mb(raw_bytes.len() as u64),
+                crate::downloads::format_mb(n)
+            ),
+        ));
+    }
+
+    writer
+        .write_all(raw_bytes)
+        .map_err(|e| format!("Failed writing staged SQL dump: {e}"))?;
+    writer.flush().map_err(|e| e.to_string())?;
+    let n = raw_bytes.len() as u64;
+    Ok((
+        n,
+        format!("Loaded plain SQL dump ({})", crate::downloads::format_mb(n)),
+    ))
+}
+
+fn scan_staged_sql_file_metadata(
+    path: &Path,
+) -> Result<(usize, Option<String>, Option<String>), String> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = fs::File::open(path).map_err(|e| format!("Failed reading staged SQL dump: {e}"))?;
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    let mut peek = SqlDumpPeek::default();
+    let mut line_count: usize = 0;
+    let mut raw = Vec::with_capacity(8192);
+    let mut ended_with_nl = true;
+
+    while peek.prefix.is_none() || peek.site_url.is_none() {
+        raw.clear();
+        let n = reader
+            .read_until(b'\n', &mut raw)
+            .map_err(|e| format!("Failed scanning staged SQL dump: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        ended_with_nl = raw.last() == Some(&b'\n');
+        line_count += 1;
+        let line = String::from_utf8_lossy(&raw);
+        scan_sql_line_into_peek(&line, &mut peek);
+    }
+
+    // Fast byte-chunk newline count for the remainder of multi-GB dumps without per-line UTF-8 decoding.
+    let mut buf = [0u8; 256 * 1024];
+    let mut saw_remainder = false;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Failed counting SQL dump lines: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        saw_remainder = true;
+        line_count += buf[..n].iter().filter(|&&b| b == b'\n').count();
+        ended_with_nl = buf[n - 1] == b'\n';
+    }
+    if saw_remainder && !ended_with_nl {
+        line_count += 1;
+    }
+
+    Ok((line_count, peek.prefix, peek.site_url))
+}
+
+/// Streams `raw_bytes` to disk, analyzes WordPress metadata without mutating binary/non-UTF-8 bytes,
+/// and optionally streams a byte-exact URL rewrite to a temporary `.sql` file ready for MariaDB import.
+pub fn stage_sql_dump_for_wp_import<F>(
+    filename: &str,
+    raw_bytes: &[u8],
+    target_url: &str,
+    source_url_override: Option<&str>,
+    mut on_progress: F,
+) -> Result<StagedWpSqlDump, crate::mariadb::SqlImportError>
+where
+    F: FnMut(&str, &str, &str, Option<u8>, Option<&str>),
+{
+    use crate::mariadb::SqlImportError;
+
+    let clean_target_url = target_url.trim().trim_end_matches('/');
+    let unpacked_sql =
+        std::env::temp_dir().join(format!("dockpanel_wp_imp_{}.sql", uuid::Uuid::new_v4()));
+
+    let (raw_bytes_len, unpack_summary) =
+        match stream_unpack_sql_to_file(filename, raw_bytes, &unpacked_sql) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = fs::remove_file(&unpacked_sql);
+                on_progress("unpack", "Failed unpacking database archive", "error", None, Some(&e));
+                return Err(SqlImportError::Fatal(e));
+            }
+        };
+    on_progress("unpack", &unpack_summary, "done", Some(100), Some(&unpack_summary));
+
+    on_progress(
+        "metadata",
+        "Scanning SQL dump for table prefix & source site URL...",
+        "in_progress",
+        Some(25),
+        None,
+    );
+    let (line_count, detected_prefix, detected_source_url) =
+        match scan_staged_sql_file_metadata(&unpacked_sql) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = fs::remove_file(&unpacked_sql);
+                return Err(SqlImportError::Fatal(e));
+            }
+        };
+    let effective_source_url = source_url_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_string())
+        .or_else(|| detected_source_url.clone());
+
+    let meta_msg = format!(
+        "Parsed {} lines ({}) | table_prefix={} | detected_url={} | effective_source_url={}",
+        line_count,
+        crate::downloads::format_mb(raw_bytes_len),
+        detected_prefix.as_deref().unwrap_or("(default wp_)"),
+        detected_source_url.as_deref().unwrap_or("(none)"),
+        effective_source_url.as_deref().unwrap_or("(none)")
+    );
+    on_progress(
+        "metadata",
+        &format!(
+            "SQL analyzed ({} lines, prefix: {})",
+            line_count,
+            detected_prefix.as_deref().unwrap_or("wp_")
+        ),
+        "done",
+        Some(100),
+        Some(&meta_msg),
+    );
+
+    if let Some(ref src) = effective_source_url {
+        if !src.eq_ignore_ascii_case(clean_target_url) {
+            let t0 = std::time::Instant::now();
+            on_progress(
+                "rewrite",
+                &format!("Rewriting URLs: {} -> {}", src, clean_target_url),
+                "in_progress",
+                Some(5),
+                Some(&format!(
+                    "Starting byte-exact serialization-safe URL rewrite: '{}' -> '{}'",
+                    src, clean_target_url
+                )),
+            );
+            let rewritten_sql =
+                std::env::temp_dir().join(format!("dockpanel_wp_rw_{}.sql", uuid::Uuid::new_v4()));
+            let in_file = fs::File::open(&unpacked_sql).map_err(|e| {
+                let _ = fs::remove_file(&unpacked_sql);
+                SqlImportError::Fatal(format!("Failed opening SQL for rewrite: {e}"))
+            })?;
+            let out_file = fs::File::create(&rewritten_sql).map_err(|e| {
+                let _ = fs::remove_file(&unpacked_sql);
+                SqlImportError::Fatal(format!("Failed creating rewritten SQL file: {e}"))
+            })?;
+            let reader = std::io::BufReader::with_capacity(256 * 1024, in_file);
+            let writer = std::io::BufWriter::with_capacity(256 * 1024, out_file);
+            let mut last_pct: u8 = 0;
+            let count = crate::live_sync::rewrite_domains_stream(
+                reader,
+                writer,
+                raw_bytes_len,
+                src,
+                clean_target_url,
+                |done_bytes, total_bytes, reps| {
+                    let pct = if total_bytes > 0 {
+                        ((done_bytes as f64 / total_bytes as f64) * 100.0).round() as u8
+                    } else {
+                        100
+                    };
+                    if pct >= last_pct.saturating_add(10) && pct < 100 {
+                        last_pct = pct;
+                        on_progress(
+                            "rewrite",
+                            &format!("Rewriting URLs ({}% — {} replacements)...", pct, reps),
+                            "in_progress",
+                            Some(pct),
+                            None,
+                        );
+                    }
+                },
+            )
+            .map_err(|e| {
+                let _ = fs::remove_file(&unpacked_sql);
+                let _ = fs::remove_file(&rewritten_sql);
+                SqlImportError::Fatal(format!("Failed rewriting SQL URLs: {e}"))
+            })?;
+            let _ = fs::remove_file(&unpacked_sql);
+            let final_bytes_len = fs::metadata(&rewritten_sql).map(|m| m.len()).unwrap_or(raw_bytes_len);
+            let ms = t0.elapsed().as_millis();
+            on_progress(
+                "rewrite",
+                &format!("Rewrote {} URL/domain references ({} -> {})", count, src, clean_target_url),
+                "done",
+                Some(100),
+                Some(&format!(
+                    "Replaced {} URL/serialized PHP occurrences in {} ms",
+                    count, ms
+                )),
+            );
+            return Ok(StagedWpSqlDump {
+                sql_path: rewritten_sql,
+                line_count,
+                raw_bytes_len,
+                final_bytes_len,
+                detected_prefix,
+                detected_source_url,
+                effective_source_url,
+                rewritten: true,
+                replacement_count: count,
+            });
+        } else {
+            on_progress(
+                "rewrite",
+                "Source URL already matches target URL — skipped rewrite",
+                "done",
+                Some(100),
+                Some(&format!("Source and target both '{}'", clean_target_url)),
+            );
+        }
+    } else {
+        on_progress(
+            "rewrite",
+            "No source URL found in dump — skipped URL rewrite",
+            "done",
+            Some(100),
+            Some("Provide a Source Site URL if serialized links still point to an old domain."),
+        );
+    }
+
+    Ok(StagedWpSqlDump {
+        sql_path: unpacked_sql,
+        line_count,
+        raw_bytes_len,
+        final_bytes_len: raw_bytes_len,
+        detected_prefix,
+        detected_source_url,
+        effective_source_url,
+        rewritten: false,
+        replacement_count: 0,
+    })
 }
 
 pub fn unpack_uploaded_db_bytes(filename: &str, raw_bytes: &[u8]) -> Result<(bool, Vec<u8>, String), String> {
@@ -810,6 +1238,30 @@ where
         return Err(SqlImportError::Fatal("Uploaded database file is empty".to_string()));
     }
 
+    let lower = filename.trim().to_ascii_lowercase();
+    let mut looks_sqlite = lower.ends_with(".sqlite")
+        || lower.ends_with(".db")
+        || raw_bytes.starts_with(b"SQLite format 3\0");
+    if !looks_sqlite && (raw_bytes.starts_with(&[0x50, 0x4B, 0x03, 0x04]) || lower.ends_with(".zip")) {
+        if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(raw_bytes)) {
+            for i in 0..archive.len() {
+                if let Ok(f) = archive.by_index(i) {
+                    if f.is_dir() {
+                        continue;
+                    }
+                    let name = f.name().to_ascii_lowercase();
+                    if name.ends_with(".sql") {
+                        break;
+                    }
+                    if name.ends_with(".sqlite") || name.ends_with(".db") {
+                        looks_sqlite = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     on_progress(
         "unpack",
         &format!("Inspecting & unpacking {}...", filename),
@@ -821,25 +1273,26 @@ where
             crate::downloads::format_mb(raw_bytes.len() as u64)
         )),
     );
-    let (is_sqlite, data_bytes, unpack_summary) = match unpack_uploaded_db_bytes(filename, raw_bytes) {
-        Ok(v) => v,
-        Err(e) => {
-            on_progress("unpack", "Failed unpacking database archive", "error", None, Some(&e));
-            return Err(SqlImportError::Fatal(e));
-        }
-    };
-    on_progress(
-        "unpack",
-        &unpack_summary,
-        "done",
-        Some(100),
-        Some(&unpack_summary),
-    );
 
     let esc_php = |s: &str| s.replace('\\', "\\\\").replace('\'', "\\'");
     let clean_target_url = target_url.trim().trim_end_matches('/');
 
-    if is_sqlite {
+    if looks_sqlite {
+        let (_is_sqlite, data_bytes, unpack_summary) = match unpack_uploaded_db_bytes(filename, raw_bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                on_progress("unpack", "Failed unpacking database archive", "error", None, Some(&e));
+                return Err(SqlImportError::Fatal(e));
+            }
+        };
+        on_progress(
+            "unpack",
+            &unpack_summary,
+            "done",
+            Some(100),
+            Some(&unpack_summary),
+        );
+
         let db_dir = site_dir.join("wp-content").join("database");
         on_progress(
             "db_import",
@@ -916,110 +1369,19 @@ where
         )
     })?;
 
-    on_progress(
-        "metadata",
-        "Scanning SQL dump for table prefix & source site URL...",
-        "in_progress",
-        Some(25),
-        None,
-    );
-    let raw_sql = String::from_utf8_lossy(&data_bytes).to_string();
-    let line_count = raw_sql.lines().count();
-    let (detected_prefix, detected_source_url) = detect_wp_sql_metadata(&raw_sql);
-    let effective_source_url = source_url_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/').to_string())
-        .or_else(|| detected_source_url.clone());
-
-    let meta_msg = format!(
-        "Parsed {} lines ({}) | table_prefix={} | detected_url={} | effective_source_url={}",
-        line_count,
-        crate::downloads::format_mb(raw_sql.len() as u64),
-        detected_prefix.as_deref().unwrap_or("(default wp_)"),
-        detected_source_url.as_deref().unwrap_or("(none)"),
-        effective_source_url.as_deref().unwrap_or("(none)")
-    );
-    on_progress(
-        "metadata",
-        &format!(
-            "SQL analyzed ({} lines, prefix: {})",
-            line_count,
-            detected_prefix.as_deref().unwrap_or("wp_")
-        ),
-        "done",
-        Some(100),
-        Some(&meta_msg),
-    );
-
-    let (final_sql, rewritten, replacement_count) = if let Some(ref src) = effective_source_url {
-        if !src.eq_ignore_ascii_case(clean_target_url) {
-            let t0 = std::time::Instant::now();
-            on_progress(
-                "rewrite",
-                &format!("Rewriting URLs: {} -> {}", src, clean_target_url),
-                "in_progress",
-                Some(5),
-                Some(&format!(
-                    "Starting serialization-safe URL rewrite: '{}' -> '{}'",
-                    src, clean_target_url
-                )),
-            );
-            let mut last_pct: u8 = 0;
-            let (out_sql, count) = crate::live_sync::rewrite_domains_with_progress(
-                &raw_sql,
-                src,
-                clean_target_url,
-                |done_bytes, total_bytes, reps| {
-                    let pct = if total_bytes > 0 {
-                        ((done_bytes as f64 / total_bytes as f64) * 100.0).round() as u8
-                    } else {
-                        100
-                    };
-                    if pct >= last_pct.saturating_add(10) && pct < 100 {
-                        last_pct = pct;
-                        on_progress(
-                            "rewrite",
-                            &format!("Rewriting URLs ({}% — {} replacements)...", pct, reps),
-                            "in_progress",
-                            Some(pct),
-                            None,
-                        );
-                    }
-                },
-            );
-            let ms = t0.elapsed().as_millis();
-            on_progress(
-                "rewrite",
-                &format!("Rewrote {} URL/domain references ({} -> {})", count, src, clean_target_url),
-                "done",
-                Some(100),
-                Some(&format!(
-                    "Replaced {} URL/serialized PHP occurrences in {} ms",
-                    count, ms
-                )),
-            );
-            (out_sql, true, count)
-        } else {
-            on_progress(
-                "rewrite",
-                "Source URL already matches target URL — skipped rewrite",
-                "done",
-                Some(100),
-                Some(&format!("Source and target both '{}'", clean_target_url)),
-            );
-            (raw_sql, false, 0)
-        }
-    } else {
-        on_progress(
-            "rewrite",
-            "No source URL found in dump — skipped URL rewrite",
-            "done",
-            Some(100),
-            Some("Provide a Source Site URL if serialized links still point to an old domain."),
-        );
-        (raw_sql, false, 0)
-    };
+    let staged = stage_sql_dump_for_wp_import(
+        filename,
+        raw_bytes,
+        clean_target_url,
+        source_url_override,
+        &mut on_progress,
+    )?;
+    let detected_prefix = staged.detected_prefix;
+    let effective_source_url = staged.effective_source_url;
+    let rewritten = staged.rewritten;
+    let replacement_count = staged.replacement_count;
+    let tmp_sql = staged.sql_path;
+    let final_len = staged.final_bytes_len;
 
     let clean_db_name = format!("{}_wp", domain.replace('.', "_").replace('-', "_"));
     on_progress(
@@ -1030,6 +1392,7 @@ where
         Some(&format!("Target MariaDB instance: 127.0.0.1:{}", port)),
     );
     if let Err(e) = crate::mariadb::reset_database(port, &clean_db_name) {
+        let _ = fs::remove_file(&tmp_sql);
         on_progress(
             "db_create",
             &format!("Failed preparing database '{}'", clean_db_name),
@@ -1050,16 +1413,12 @@ where
         )),
     );
 
-    let tmp_sql = std::env::temp_dir().join(format!("dockpanel_wp_imp_{}.sql", uuid::Uuid::new_v4()));
-    fs::write(&tmp_sql, final_sql.as_bytes())
-        .map_err(|e| SqlImportError::Fatal(format!("Failed staging SQL dump: {e}")))?;
-
     let t_imp = std::time::Instant::now();
     on_progress(
         "db_import",
         &format!(
             "Importing {} into '{}'...",
-            crate::downloads::format_mb(final_sql.len() as u64),
+            crate::downloads::format_mb(final_len),
             clean_db_name
         ),
         "in_progress",
@@ -1067,7 +1426,7 @@ where
         Some(&format!(
             "Staged SQL dump at {} ({})",
             tmp_sql.display(),
-            crate::downloads::format_mb(final_sql.len() as u64)
+            crate::downloads::format_mb(final_len)
         )),
     );
     let mut last_imp_msg = String::new();
@@ -3036,6 +3395,7 @@ pub fn get_wp_features_status(
     let mut debug_log = false;
     let mut debug_display = false;
     let mut caching = false;
+    let mut config_disable_cron: Option<bool> = None;
 
     if installed {
         if let Ok(cfg) = fs::read_to_string(site_dir.join("wp-config.php")) {
@@ -3043,6 +3403,7 @@ pub fn get_wp_features_status(
             debug_log = read_wp_config_bool(&cfg, "WP_DEBUG_LOG").unwrap_or(false);
             debug_display = read_wp_config_bool(&cfg, "WP_DEBUG_DISPLAY").unwrap_or(false);
             caching = read_wp_config_bool(&cfg, "WP_CACHE").unwrap_or(false);
+            config_disable_cron = read_wp_config_bool(&cfg, "DISABLE_WP_CRON");
             if let Some(t) = read_wp_config_string(&cfg, "WP_TITLE") {
                 title = t;
             }
@@ -3057,7 +3418,7 @@ pub fn get_wp_features_status(
 
     let meta = read_wp_meta(site_dir);
     let mut search_indexing = meta["search_indexing"].as_bool().unwrap_or(true);
-    let takeover_cron = meta["takeover_cron"].as_bool().unwrap_or(false);
+    let takeover_cron = config_disable_cron.unwrap_or_else(|| meta["takeover_cron"].as_bool().unwrap_or(false));
     let hotlink_protect = meta["hotlink_protect"].as_bool().unwrap_or(false);
     let vuln_protect = meta["vuln_protect"].as_bool().unwrap_or(true);
 
@@ -3186,7 +3547,7 @@ pub fn toggle_feature(
 ) -> Result<serde_json::Value, String> {
     match feature {
         "maintenance_mode" => set_maintenance(site_dir, enabled),
-        "wp_debug" => {
+        "wp_debug" | "debug" => {
             let cfg_path = site_dir.join("wp-config.php");
             if !cfg_path.is_file() {
                 return Err("wp-config.php not found".to_string());
@@ -4419,6 +4780,111 @@ mod tests {
         assert!(cli_res.contains("twentytwentyfour"));
         let cli_opt = run_wp_cli_command(&site_dir, "brokenwp.local", "option get stylesheet").unwrap();
         assert_eq!(cli_opt.trim(), "twentytwentyfour");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_stage_sql_dump_preserves_binary_primary_keys_from_gzip() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+
+        let mut plain = Vec::new();
+        plain.extend_from_slice(
+            b"CREATE TABLE `wp_live_options` (`option_id` bigint(20));\n\
+              INSERT INTO `wp_live_options` VALUES (1, 'siteurl', 'https://test.onlinevignette.com', 'yes');\n",
+        );
+        let row1 = b"INSERT INTO `wp_wfblocks7` VALUES ('f\x80\xd5\xb6*<\xfe\xd9\xb3z\x91');\n";
+        let row2 = b"INSERT INTO `wp_wfblocks7` VALUES ('f\x81\xd5\xb6*<\xff\xd9\xb3z\x92');\n";
+        plain.extend_from_slice(row1);
+        plain.extend_from_slice(row2);
+
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&plain).unwrap();
+        let gz_bytes = encoder.finish().unwrap();
+
+        let staged = stage_sql_dump_for_wp_import(
+            "db.sql.gz",
+            &gz_bytes,
+            "https://redesignonlinevignettelocal.local",
+            None,
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(staged.detected_prefix.as_deref(), Some("wp_live_"));
+        assert_eq!(
+            staged.detected_source_url.as_deref(),
+            Some("https://test.onlinevignette.com")
+        );
+        assert!(staged.rewritten);
+
+        let staged_bytes = fs::read(&staged.sql_path).unwrap();
+        let _ = fs::remove_file(&staged.sql_path);
+
+        assert!(!staged_bytes.windows(3).any(|w| w == b"\xef\xbf\xbd"));
+        assert!(staged_bytes.windows(row1.len()).any(|w| w == row1));
+        assert!(staged_bytes.windows(row2.len()).any(|w| w == row2));
+        assert!(staged_bytes
+            .windows(b"https://redesignonlinevignettelocal.local".len())
+            .any(|w| w == b"https://redesignonlinevignettelocal.local"));
+    }
+
+    #[test]
+    fn test_wp_config_recognizes_conditional_defines_and_debug_toggle() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_wp_dbg_{}", uuid::Uuid::new_v4()));
+        let site_dir = tmp.join("debug.local");
+        fs::create_dir_all(site_dir.join("wp-content")).unwrap();
+        // Minimal wp-includes/version.php so is_wp_installed returns true
+        fs::create_dir_all(site_dir.join("wp-includes")).unwrap();
+        fs::write(site_dir.join("wp-includes/version.php"), "<?php $wp_version = '6.7.1';\n").unwrap();
+
+        let wp_config = r#"<?php
+// define('WP_DEBUG', false);
+/*
+ * define('WP_DEBUG', false);
+ */
+if ( ! defined( 'WP_DEBUG' ) ) {
+    define( 'WP_DEBUG', true );
+}
+@define( 'WP_DEBUG_LOG', 1 );
+define(
+    'WP_DEBUG_DISPLAY',
+    false
+);
+define('DB_NAME', 'test_db');
+"#;
+        fs::write(site_dir.join("wp-config.php"), wp_config).unwrap();
+
+        assert_eq!(read_wp_config_bool(wp_config, "WP_DEBUG"), Some(true));
+        assert_eq!(read_wp_config_bool(wp_config, "WP_DEBUG_LOG"), Some(true));
+        assert_eq!(read_wp_config_bool(wp_config, "WP_DEBUG_DISPLAY"), Some(false));
+
+        let updated = upsert_wp_config_constant(wp_config, "WP_DEBUG", "false");
+        assert_eq!(read_wp_config_bool(&updated, "WP_DEBUG"), Some(false));
+        assert_eq!(find_wp_config_define_spans(&updated, "WP_DEBUG").len(), 1);
+        assert!(updated.contains("// define('WP_DEBUG', false);"));
+
+        let state = crate::state::AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites"));
+        let feat_before = get_wp_features_status(&site_dir, "debug.local", false);
+        assert_eq!(feat_before["wp_debug"], true);
+        assert_eq!(feat_before["debug_log"], true);
+        assert_eq!(feat_before["debug_display"], false);
+
+        toggle_feature(&state, &site_dir, "debug.local", "wp_debug", false, None).unwrap();
+        let feat_off = get_wp_features_status(&site_dir, "debug.local", false);
+        assert_eq!(feat_off["wp_debug"], false);
+
+        toggle_feature(&state, &site_dir, "debug.local", "wp_debug", true, Some(&json!({ "debug_log": true, "debug_display": true }))).unwrap();
+        let feat_on = get_wp_features_status(&site_dir, "debug.local", false);
+        assert_eq!(feat_on["wp_debug"], true);
+        assert_eq!(feat_on["debug_log"], true);
+        assert_eq!(feat_on["debug_display"], true);
+
+        // Hardening alias "debug" must also effectively disable WP_DEBUG
+        toggle_feature(&state, &site_dir, "debug.local", "debug", false, None).unwrap();
+        let feat_hardened = get_wp_features_status(&site_dir, "debug.local", false);
+        assert_eq!(feat_hardened["wp_debug"], false);
 
         let _ = fs::remove_dir_all(&tmp);
     }

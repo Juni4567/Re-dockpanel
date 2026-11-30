@@ -220,7 +220,7 @@ export function useLayoutState(): LayoutState {
                 target: payload.target_name || undefined,
                 code: payload.action || undefined,
                 timestamp: payload.created_at || new Date().toISOString(),
-                dedupeKey: payload.id || undefined,
+                eventId: payload.id || undefined,
               },
             },
           })

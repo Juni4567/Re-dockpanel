@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { isDesktopApp, getDesktopSitePath } from "../utils/desktop";
 import { isNavVisible, navGroups } from "../data/navItems";
+import { formatDate, timeAgo } from "../utils/format";
 
 // Ensure window is defined for Node-based test runners
 if (typeof (globalThis as any).window === "undefined") {
@@ -80,5 +81,16 @@ describe("Desktop Mode Utils", () => {
         }
       }
     }
+  });
+
+  it("formats invalid or missing dates safely instead of returning Invalid Date", () => {
+    expect(formatDate(undefined)).toBe("—");
+    expect(formatDate(null)).toBe("—");
+    expect(formatDate("")).toBe("—");
+    expect(formatDate("not-a-valid-date")).toBe("—");
+    expect(timeAgo(undefined)).toBe("—");
+    expect(timeAgo("")).toBe("—");
+    expect(timeAgo("invalid-timestamp")).toBe("—");
+    expect(formatDate("2026-01-15T10:30:00Z")).not.toBe("Invalid Date");
   });
 });

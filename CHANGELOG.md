@@ -4,6 +4,28 @@ All notable changes to DockPanel / Re-dockpanel will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [2.259.0] - 2026-11-30
+
+### Release: Re-dockpanel v2.259.0 — Agent CLI/MCP Runtime Exposure, Binary-Safe SQL Import & Reusable DB Switcher
+*Unifies all Cloud/Server crates (`panel/backend`, `panel/agent`, `panel/cli`, `panel/mcp`), `panel/frontend`, and Desktop (`desktop/dockpanel-app`, `desktop/dockpanel-cli`, `desktop/dockpanel-runtime`, `desktop/host-helper`, installers) to `v2.259.0` with updated Windows Desktop installer artifacts.*
+
+#### Added & Changed
+- **Desktop Agent CLI, Runtime Manifest, Shims & STDIO MCP Server (`desktop/dockpanel-runtime`, `desktop/dockpanel-cli`, `desktop/dockpanel-app/src/main.rs`, `desktop/dockpanel-app/src/state.rs`, `desktop/installer/setup.iss`, `AgentExposureCard.tsx`, `Settings.tsx`):**
+  - Added `dockpanel-runtime` to manage atomic `~/DockPanel/runtime.json` manifest generation, PHP version resolution, MariaDB CLI credential/port arguments, busybox-style shims (`dockpanel`, `php`, `php8x`, `mariadb`, `mysql`, `mysqldump`, `mariadb-dump`), and Windows User `PATH` registration.
+  - Added `dockpanel-cli` (`dockpanel-cli.exe`, bundled in `setup.iss`) providing local CLI commands (`env`, `php`, `sites`, `db`, `wp`, `mcp`) and a STDIO JSON-RPC MCP server exposing `get_runtime_env`, `list_php_versions`, `run_php`, `list_databases`, `query_database`, `list_sites`, and `wp_cli`.
+  - Added `/api/agent/runtime` and `/api/agent/shims/sync` endpoints and `AgentExposureCard.tsx` in Desktop Settings for toggling `PATH` exposure, resyncing shims, and copying MCP configuration.
+- **Binary-Safe SQL Staging, Streaming Splitter & URL Rewriting (`desktop/dockpanel-app/src/mariadb.rs`, `desktop/dockpanel-app/src/live_sync.rs`, `desktop/dockpanel-app/src/wordpress.rs`):**
+  - Switched domain replacement (`replace_domain_content_single_pass_bytes`, `try_parse_serialized_string_bytes`) and SQL dump staging (`stage_sql_dump_for_wp_import`) to byte-slice processing so non-UTF-8 binary data (e.g., `binary(16)` keys) is preserved losslessly.
+  - Added streaming PHP SQL statement splitting (`build_php_stream_sql_statements_fn` / `streamSqlStatements`) to handle large `INSERT` rows and unclosed comment sequences inside strings without PCRE backtrack truncation.
+- **Reusable Database Import Panel & WordPress Config Hardening (`DatabaseImportPanel.tsx`, `SiteDetail.tsx`, `Sites.tsx`, `WordPress.tsx`, `WordPressToolkit.tsx`, `DiscoveredFoldersPanel.tsx`, `desktop.ts`, `wordpress.rs`):**
+  - Added `DatabaseImportPanel.tsx` on `SiteDetail.tsx` and `WordPress.tsx` for importing or replacing a site's database with automatic WordPress URL rewriting and SQL compatibility recovery.
+  - Added `pickDefaultSourceUrl()` (`desktop.ts`) to prefer the SQL dump's detected URL when `wp-config.php` already points at the local target domain.
+  - Hardened `wp-config.php` `define()` parsing and updates (`find_wp_config_define_spans`, `read_wp_config_bool`, `upsert_wp_config_constant`) across comments, multi-line declarations, conditional blocks, and `@define`, plus `WP_DEBUG` / `WP_DEBUG_LOG` / `WP_DEBUG_DISPLAY` toggling.
+  - Added compact multi-folder rows in `DiscoveredFoldersPanel.tsx` and safe date parsing (`parseValidDate`) in `format.ts` / `SiteDetail.tsx`.
+- **Notification Coalescing & Quiet Explorer Launch (`NotificationContext.tsx`, `useLayoutState.ts`, `DesktopSiteActions.tsx`, `main.rs`):**
+  - Extracted `coalesceNotificationList()` with `eventId` correlation, action-token matching, and distinct `dedupeKey` isolation.
+  - Suppressed routine success notifications/events when opening a site folder (`openSiteFolderWithFeedback`), alerting only on failure.
+
 ## [2.258.0] - 2026-11-27
 
 ### Release: Re-dockpanel v2.258.0 — Unified Cloud & Desktop Production Release

@@ -591,11 +591,12 @@ dependencies = [
 
 [[package]]
 name = "dockpanel-app"
-version = "2.258.0"
+version = "2.259.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "dockpanel-runtime",
  "flate2",
  "hex",
  "hyper",
@@ -618,6 +619,15 @@ dependencies = [
  "winres",
  "wry",
  "zip",
+]
+
+[[package]]
+name = "dockpanel-runtime"
+version = "2.259.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

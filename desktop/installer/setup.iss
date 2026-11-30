@@ -2,7 +2,7 @@
 ; SEE THE DOCUMENTATION FOR DETAILS ON CREATING INNO SETUP SCRIPT FILES!
 
 #define MyAppName "DockPanel Desktop"
-#define MyAppVersion "2.258.0"
+#define MyAppVersion "2.259.0"
 #define MyAppPublisher "DockPanel Team"
 #define MyAppURL "https://dockpanel.dev"
 #define MyAppExeName "DockPanel Desktop.exe"
@@ -46,6 +46,9 @@ Source: "bin\dockpanel.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flag
 
 ; Zero-UAC Windows Named Pipe Host Helper Service
 Source: "bin\dockpanel-host-helper.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+; Standalone CLI & Model Context Protocol (MCP) Server for Terminal & AI Agents
+Source: "bin\dockpanel-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Offline Bundled mkcert Windows CLI Utility for Local Root CA Trust
 Source: "bin\mkcert.exe"; DestDir: "{app}"; DestName: "mkcert.exe"; Flags: ignoreversion

@@ -1862,6 +1862,7 @@ Write-Output $phpExe
         match result {
             Ok(Ok(out)) if out.status.success() => {
                 let exe_out = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let _ = bg_state.sync_agent_exposure();
                 bg_state.record_event(
                     "install_php",
                     "runtime",
@@ -3555,14 +3556,6 @@ async fn desktop_open_folder_handler(
         }
     }
 
-    state.record_event(
-        "open_folder",
-        "site",
-        &domain,
-        "Opened Site Folder",
-        &format!("Opened {} in File Explorer", site_dir.display()),
-        "info",
-    );
     Json(serde_json::json!({
         "ok": true,
         "path": site_dir.to_string_lossy().to_string()
@@ -4941,6 +4934,8 @@ async fn wordpress_import_database_handler(
                         )),
                         false,
                     );
+                    bg_state.update_site_preset(&bg_site_id, "wordpress");
+                    bg_state.touch_site_updated_at(&bg_site_id);
                     bg_state.record_event(
                         "wp_import_db",
                         "site",
@@ -5083,6 +5078,7 @@ async fn wordpress_import_database_handler(
     match res {
         Ok(Ok(val)) => {
             state.update_site_preset(&site.id, "wordpress");
+            state.touch_site_updated_at(&site.id);
             let _ = state.start_site(&site.id);
             state.record_event(
                 "wp_import_db",
@@ -7637,6 +7633,54 @@ async fn export_settings_handler(State(state): State<Arc<AppState>>) -> Json<ser
     }))
 }
 
+fn agent_exposure_json(state: &AppState) -> serde_json::Value {
+    let manifest = state.build_runtime_manifest();
+    let cli_command = state
+        .find_dockpanel_cli_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| {
+            dockpanel_runtime::shims_dir_path(&state.agent_runtime_root())
+                .join("dockpanel.exe")
+                .to_string_lossy()
+                .to_string()
+        });
+    let manifest_path = dockpanel_runtime::runtime_manifest_path(&state.agent_runtime_root());
+    serde_json::json!({
+        "manifest_path": manifest_path.to_string_lossy().to_string(),
+        "manifest": manifest,
+        "mcp_config": {
+            "mcpServers": {
+                "dockpanel": {
+                    "command": cli_command,
+                    "args": ["mcp"]
+                }
+            }
+        }
+    })
+}
+
+async fn agent_runtime_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(agent_exposure_json(&state))
+}
+
+async fn agent_shims_sync_handler(State(state): State<Arc<AppState>>) -> Response {
+    match state.sync_agent_exposure() {
+        Ok((_m, shims)) => {
+            let mut payload = agent_exposure_json(&state);
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("ok".to_string(), serde_json::json!(true));
+                obj.insert("shims".to_string(), serde_json::json!(shims));
+            }
+            Json(payload).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 async fn health_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let uptime = format_uptime(state.started_at.elapsed().as_secs());
     let cfg = state.get_router_config();
@@ -9176,6 +9220,8 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/php/extensions/disable", post(php_extension_disable_handler))
         .route("/services/install/{id}/log", get(php_install_log_handler))
         .route("/services/install-status", get(services_install_status_handler))
+        .route("/agent/runtime", get(agent_runtime_handler))
+        .route("/agent/shims/sync", post(agent_shims_sync_handler))
         .route("/mariadb/status", get(mariadb_status_handler))
         .route("/mariadb/install", post(mariadb_install_handler))
         .route("/mariadb/start", post(mariadb_start_handler))
@@ -9472,6 +9518,8 @@ fn start_embedded_server(state: Arc<AppState>) -> u16 {
                 .await
                 .expect("Failed to bind loopback TCP listener");
             let port = listener.local_addr().unwrap().port();
+            state.set_api_port(Some(port));
+            let _ = state.sync_agent_exposure();
 
             let api_routes = build_api_router(state.clone());
 
@@ -9773,6 +9821,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 if minimize && tray_handle.is_some() {
                     window.set_visible(false);
                 } else {
+                    state_exit.set_api_port(None);
                     state_exit.stop_all_workers();
                     if let Some(ref th) = tray_handle {
                         th.shutdown();
@@ -9792,6 +9841,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
                 }
                 tray::TrayAction::QuitApp => {
+                    state_exit.set_api_port(None);
                     state_exit.stop_all_workers();
                     if let Some(ref th) = tray_handle {
                         th.shutdown();
@@ -11816,6 +11866,120 @@ mod tests {
         assert_eq!(res2["initializing"], false);
         assert_eq!(res2["ready"], true);
 
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_open_folder_does_not_emit_notification_event() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dockpanel_open_folder_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = Arc::new(AppState::new_with_dirs(temp_dir.join("cfg"), temp_dir.join("sites")));
+        let app = build_api_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://127.0.0.1:{}", port);
+
+        let res = reqwest::Client::new()
+            .post(format!("{}/desktop/open-folder", base))
+            .json(&serde_json::json!({ "domain": "quiet.local" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(state.notifications.lock().unwrap().is_empty());
+        assert!(state.activity_log.lock().unwrap().is_empty());
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_site_response_includes_non_empty_updated_at() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dockpanel_updated_at_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = Arc::new(AppState::new_with_dirs(temp_dir.join("cfg"), temp_dir.join("sites")));
+        let site = state.create_site("dated.local", Some("8.3")).unwrap();
+        let app = build_api_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://127.0.0.1:{}", port);
+
+        let got: serde_json::Value = reqwest::Client::new()
+            .get(format!("{}/sites/{}", base, site.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let updated_at = got["updated_at"].as_str().unwrap_or("");
+        assert!(!updated_at.is_empty(), "site JSON should expose non-empty updated_at");
+        assert_eq!(updated_at, got["created_at"].as_str().unwrap_or(""));
+
+        let _ = state.stop_site(&site.id);
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_agent_runtime_and_shims_sync_endpoints() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dockpanel_agent_exp_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = Arc::new(AppState::new_with_dirs(temp_dir.join("cfg"), temp_dir.join("sites")));
+        let site = state.create_site("agentwp.local", Some("8.3")).unwrap();
+        let app = build_api_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        state.set_api_port(Some(port));
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://127.0.0.1:{}", port);
+        let c = reqwest::Client::new();
+
+        let sync_res: serde_json::Value = c
+            .post(format!("{}/agent/shims/sync", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sync_res["ok"], true);
+        let m_path = sync_res["manifest_path"].as_str().unwrap();
+        assert!(std::path::Path::new(m_path).is_file());
+        assert_eq!(sync_res["manifest"]["api_port"], port);
+        assert_eq!(sync_res["manifest"]["path_exposed"], true);
+        assert_eq!(sync_res["manifest"]["sites"][0]["domain"], "agentwp.local");
+        assert_eq!(sync_res["mcp_config"]["mcpServers"]["dockpanel"]["args"][0], "mcp");
+
+        // Toggling expose_cli_in_path off via PUT /settings updates runtime.json immediately
+        let put_res = c
+            .put(format!("{}/settings", base))
+            .json(&serde_json::json!({ "expose_cli_in_path": "false" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_res.status(), StatusCode::OK);
+
+        let rt_res: serde_json::Value = c
+            .get(format!("{}/agent/runtime", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rt_res["manifest"]["path_exposed"], false);
+
+        let _ = state.stop_site(&site.id);
         srv.abort();
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

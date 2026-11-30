@@ -173,3 +173,29 @@ export function isServerOnlyPath(path: string): boolean {
   const base = path.split("?")[0];
   return SERVER_ONLY_NAV_PATHS.includes(base);
 }
+
+/**
+ * Picks the default source URL for WordPress URL-rewrite when connecting an existing folder.
+ * If wp-config.php's WP_SITEURL/WP_HOME already points to the target local domain (for example
+ * after a prior rolled-back import attempt), prefers the SQL dump's detected live URL instead.
+ */
+export function pickDefaultSourceUrl(
+  wpSiteUrl: string | undefined | null,
+  detectedSiteUrl: string | undefined | null,
+  targetDomain: string,
+): string {
+  const cleanWp = (wpSiteUrl || "").trim().replace(/\/+$/, "");
+  const cleanDetected = (detectedSiteUrl || "").trim().replace(/\/+$/, "");
+  const cleanDomain = targetDomain.trim().toLowerCase();
+
+  const matchesTargetDomain = (url: string): boolean => {
+    if (!url || !cleanDomain) return false;
+    const host = url.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0].toLowerCase();
+    return host === cleanDomain;
+  };
+
+  if (cleanWp && (!matchesTargetDomain(cleanWp) || !cleanDetected || matchesTargetDomain(cleanDetected))) {
+    return cleanWp;
+  }
+  return cleanDetected || cleanWp;
+}

@@ -9,6 +9,7 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import SiteThumbnail from "../components/SiteThumbnail";
 import InstallWordPressModal from "../components/InstallWordPressModal";
 import DesktopSiteActions from "../components/DesktopSiteActions";
+import DatabaseImportPanel from "../components/DatabaseImportPanel";
 import { buildSiteExternalUrl } from "../components/PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
 import { useAuth } from "../context/AuthContext";
@@ -1762,7 +1763,7 @@ export default function SiteDetail() {
           <div className="px-5 py-4 grid grid-cols-3">
             <dt className="text-sm font-medium text-dark-200">Last Updated</dt>
             <dd className="text-sm text-dark-50 col-span-2">
-              {formatDate(site.updated_at)}
+              {formatDate(site.updated_at || site.created_at)}
             </dd>
           </div>
         </dl>
@@ -3564,6 +3565,19 @@ export default function SiteDetail() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {desktop && (site.runtime === "php" || site.runtime === "static" || site.php_preset === "wordpress") && (
+        <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 mt-6">
+          <DatabaseImportPanel
+            siteId={id!}
+            domain={site.domain}
+            isWordPress={site.php_preset === "wordpress"}
+            targetUrl={buildSiteExternalUrl(site.domain, sslPort || activePort, Boolean(sslPort || site.ssl_enabled))}
+            onImported={fetchSite}
+            compact={true}
+          />
         </div>
       )}
 

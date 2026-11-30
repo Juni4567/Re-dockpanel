@@ -21,6 +21,7 @@ export interface NotificationMeta {
   durationMs?: number;
   code?: string;
   dedupeKey?: string;
+  eventId?: string;
   autoDismissMs?: number;
   live?: boolean;
   timestamp?: string;
@@ -249,6 +250,236 @@ function mergeSeverity(prevType: NotificationType, nextType: NotificationType): 
   return nextType;
 }
 
+function extractActionTokens(text?: string, dedupeKey?: string): string[] {
+  const tokens = new Set<string>();
+  if (text) {
+    const quoted = text.match(/['"]([^'"]{2,80})['"]/g) || [];
+    for (const q of quoted) {
+      const clean = q.slice(1, -1).trim().toLowerCase();
+      if (clean && !clean.includes(" ")) tokens.add(clean);
+    }
+    const slugs = text.match(/\b[a-z0-9][a-z0-9._-]*\/[a-z0-9._-]+\.php\b|\b[a-z0-9][a-z0-9_-]*\.php\b/gi) || [];
+    for (const sl of slugs) {
+      tokens.add(sl.toLowerCase());
+    }
+  }
+  if (dedupeKey) {
+    const parts = dedupeKey.split(":").map((p) => p.trim().toLowerCase()).filter(Boolean);
+    const last = parts[parts.length - 1];
+    if (last && (last.includes("/") || last.endsWith(".php") || parts.length >= 3)) {
+      tokens.add(last);
+    }
+  }
+  return Array.from(tokens);
+}
+
+const ACTION_TOPIC_GROUPS: string[][] = [
+  ["plugin"],
+  ["theme"],
+  ["maintenance"],
+  ["wp_debug", "wp debug", "debug", "caching", "search indexing", "takeover cron", "hotlink", "pass protect", "vuln protect", "feature"],
+  ["database", "db", "sql", "import"],
+  ["backup", "restore"],
+  ["started", "stopped", "start", "stop", "runtime"],
+  ["ssl", "certificate"],
+  ["sync", "pulled", "pushed", "pull", "push"],
+  ["wordpress installed", "wordpress"],
+];
+
+function shareActionTopic(a: string, b: string): boolean {
+  for (const grp of ACTION_TOPIC_GROUPS) {
+    if (grp.some((k) => a.includes(k)) && grp.some((k) => b.includes(k))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface IncomingNotificationPayload {
+  type: NotificationType;
+  message: string;
+  title?: string;
+  details?: string;
+  meta?: NotificationMeta;
+  now?: number;
+}
+
+/**
+ * Pure coalescing reducer used by NotificationProvider so action alerts and
+ * asynchronous backend SSE confirmations merge cleanly into one card marked Verified.
+ */
+export function coalesceNotificationList(
+  prev: GlobalNotification[],
+  incoming: IncomingNotificationPayload
+): GlobalNotification[] {
+  const { type, message, title, details, meta } = incoming;
+  const now = incoming.now ?? Date.now();
+  const autoDismissMs = defaultAutoDismissMs(type, meta);
+
+  const incomingTarget = normalizeMatchText(meta?.target);
+  const incomingCat = normalizeMatchText(meta?.category);
+  const incomingMsg = normalizeMatchText(message);
+  const incomingTitle = normalizeMatchText(title);
+  const incomingCombined = `${incomingTitle} ${incomingMsg}`.trim();
+  const incomingTokens = extractActionTokens(`${message} ${details || ""}`, meta?.dedupeKey);
+  const incomingIsLive = Boolean(meta?.live || meta?.source === "live-sse");
+
+  let matchIdx = -1;
+  if (meta?.dedupeKey) {
+    matchIdx = prev.findIndex((n) => n.meta?.dedupeKey === meta.dedupeKey);
+  }
+  if (matchIdx < 0 && meta?.eventId) {
+    matchIdx = prev.findIndex((n) => n.meta?.eventId === meta.eventId);
+  }
+
+  if (matchIdx < 0) {
+    let bestScore = 0;
+    prev.forEach((n, idx) => {
+      const ageMs = now - (n.updatedAt || n.createdAt);
+      if (ageMs > 15000) return;
+
+      const prevIsLive = Boolean(n.meta?.live || n.meta?.source === "live-sse");
+      const isCrossSourceStreamPair = incomingIsLive !== prevIsLive;
+
+      // Two explicit non-live actions with distinct dedupeKeys remain separate cards
+      if (
+        !isCrossSourceStreamPair &&
+        meta?.dedupeKey &&
+        n.meta?.dedupeKey &&
+        meta.dedupeKey !== n.meta.dedupeKey
+      ) {
+        return;
+      }
+
+      const prevTarget = normalizeMatchText(n.meta?.target);
+      const prevCat = normalizeMatchText(n.meta?.category);
+      const prevMsg = normalizeMatchText(n.message);
+      const prevTitle = normalizeMatchText(n.title);
+      const prevCombined = `${prevTitle} ${prevMsg}`.trim();
+      const prevTokens = extractActionTokens(`${n.message} ${n.details || ""}`, n.meta?.dedupeKey);
+
+      if (
+        incomingTokens.length > 0 &&
+        prevTokens.length > 0 &&
+        !incomingTokens.some((t) => prevTokens.includes(t))
+      ) {
+        return;
+      }
+
+      const compatibleCategory =
+        !incomingCat || !prevCat || incomingCat === prevCat || incomingCat === "site" || prevCat === "site";
+      const sameTarget = Boolean(incomingTarget && prevTarget && incomingTarget === prevTarget);
+      const targetInMsg =
+        (incomingTarget && prevMsg.includes(incomingTarget) && ageMs <= 8000) ||
+        (prevTarget && incomingMsg.includes(prevTarget) && ageMs <= 8000);
+
+      let score = 0;
+      if (incomingMsg && prevMsg === incomingMsg && (!incomingTarget || !prevTarget || sameTarget)) {
+        score = 100;
+      } else if (sameTarget && compatibleCategory) {
+        const sharedToken = incomingTokens.some((t) => prevTokens.includes(t));
+        const sameTitle = Boolean(incomingTitle && prevTitle && incomingTitle === prevTitle);
+        const sameTopic = shareActionTopic(incomingCombined, prevCombined);
+
+        if (sharedToken) score = 95;
+        else if (sameTitle && isCrossSourceStreamPair) score = 80;
+        else if (sameTopic && isCrossSourceStreamPair) score = 65;
+        else if (n.type === "info" && type !== "info") score = 55;
+        else if (sameTitle) score = 50;
+      } else if (targetInMsg && isCrossSourceStreamPair) {
+        score = 40;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        matchIdx = idx;
+      }
+    });
+  }
+
+  if (matchIdx >= 0) {
+    const existing = prev[matchIdx];
+    const nextType = mergeSeverity(existing.type, type);
+    const mergedAutoDismissMs =
+      nextType === "error"
+        ? 0
+        : Math.max(existing.autoDismissMs || 0, defaultAutoDismissMs(nextType, meta));
+
+    let mergedLogs = existing.logs ? [...existing.logs] : [];
+    for (const l of buildInitialLogs(now, message, details, meta)) {
+      mergedLogs = appendUniqueLog(mergedLogs, l);
+    }
+
+    const mergedDetails =
+      details && existing.details && details !== existing.details
+        ? existing.details.includes(details)
+          ? existing.details
+          : `${existing.details}\n\n── ${meta?.live ? "Server Event Stream" : "Action Update"} ──\n${details}`
+        : details || existing.details;
+
+    const nextMessage =
+      nextType === "error"
+        ? type === "error"
+          ? message
+          : existing.message
+        : meta?.source === "live-sse" && existing.meta?.source === "action" && existing.type === type
+        ? existing.message
+        : message || existing.message;
+
+    const copy = [...prev];
+    copy[matchIdx] = {
+      ...existing,
+      type: nextType,
+      title:
+        nextType === "error" && type === "error"
+          ? title || existing.title
+          : existing.meta?.source === "action" && existing.type === nextType
+          ? existing.title || title
+          : title || existing.title,
+      message: nextMessage,
+      details: mergedDetails,
+      logs: mergedLogs,
+      updatedAt: now,
+      autoDismissMs: mergedAutoDismissMs,
+      pinned: nextType === "error" ? true : existing.pinned,
+      meta: {
+        ...existing.meta,
+        ...meta,
+        category: meta?.category || existing.meta?.category,
+        target: meta?.target || existing.meta?.target,
+        confirmedByServer: Boolean(
+          existing.meta?.confirmedByServer ||
+            (existing.meta?.source === "action" && incomingIsLive) ||
+            (existing.meta?.live && meta?.source === "action")
+        ),
+        live: Boolean(existing.meta?.live || meta?.live),
+        dedupeKey: existing.meta?.dedupeKey || meta?.dedupeKey,
+        eventId: meta?.eventId || existing.meta?.eventId,
+      },
+    };
+    return copy;
+  }
+
+  const initialLogs = buildInitialLogs(now, message, details, meta);
+  const next: GlobalNotification = {
+    id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    type,
+    message,
+    title,
+    details,
+    logs: initialLogs,
+    meta: {
+      timestamp: new Date(now).toISOString(),
+      ...meta,
+    },
+    createdAt: now,
+    autoDismissMs,
+    pinned: autoDismissMs === 0,
+  };
+
+  return [next, ...prev].slice(0, MAX_ACTIVE_ALERTS);
+}
+
 export function NotificationProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<GlobalNotification[]>([]);
 
@@ -261,144 +492,10 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       meta?: NotificationMeta
     ) => {
       const now = Date.now();
-      const autoDismissMs = defaultAutoDismissMs(type, meta);
 
-      setNotifications((prev) => {
-        const incomingTarget = normalizeMatchText(meta?.target);
-        const incomingCat = normalizeMatchText(meta?.category);
-        const incomingMsg = normalizeMatchText(message);
-        const incomingTitle = normalizeMatchText(title);
-
-        // Find an existing active notification to coalesce with so multiple
-        // events (e.g., UI action + backend SSE broadcast, or progress -> complete)
-        // merge into ONE card with a consolidated brief log timeline.
-        let matchIdx = -1;
-        if (meta?.dedupeKey) {
-          matchIdx = prev.findIndex((n) => n.meta?.dedupeKey === meta.dedupeKey);
-        }
-
-        if (matchIdx < 0) {
-          matchIdx = prev.findIndex((n) => {
-            const ageMs = now - (n.updatedAt || n.createdAt);
-            if (ageMs > 15000) return false;
-            // Respect explicit distinct non-empty dedupeKeys (e.g. separate bulk sites)
-            if (
-              meta?.dedupeKey &&
-              n.meta?.dedupeKey &&
-              meta.dedupeKey !== n.meta.dedupeKey
-            ) {
-              return false;
-            }
-            const prevTarget = normalizeMatchText(n.meta?.target);
-            const prevCat = normalizeMatchText(n.meta?.category);
-            const prevMsg = normalizeMatchText(n.message);
-            const prevTitle = normalizeMatchText(n.title);
-
-            // Exact normalized duplicate within window
-            if (incomingMsg && prevMsg === incomingMsg && incomingTarget === prevTarget) {
-              return true;
-            }
-
-            // Bidirectional action <-> live-sse or status progression match for same target/category
-            const compatibleCategory =
-              !incomingCat || !prevCat || incomingCat === prevCat || incomingCat === "site" || prevCat === "site";
-            const oneIsLiveOrAction =
-              Boolean(meta?.live) || Boolean(n.meta?.live) || meta?.source !== n.meta?.source;
-
-            if (incomingTarget && prevTarget && incomingTarget === prevTarget && compatibleCategory) {
-              if (oneIsLiveOrAction) return true;
-              if (n.type === "info" && type !== "info") return true;
-              if (incomingTitle && prevTitle && incomingTitle === prevTitle) return true;
-            }
-
-            if (incomingTarget && prevMsg.includes(incomingTarget) && oneIsLiveOrAction && ageMs <= 8000) {
-              return true;
-            }
-            if (prevTarget && incomingMsg.includes(prevTarget) && oneIsLiveOrAction && ageMs <= 8000) {
-              return true;
-            }
-            return false;
-          });
-        }
-
-        if (matchIdx >= 0) {
-          const existing = prev[matchIdx];
-          const nextType = mergeSeverity(existing.type, type);
-          const mergedAutoDismissMs =
-            nextType === "error"
-              ? 0
-              : Math.max(existing.autoDismissMs || 0, defaultAutoDismissMs(nextType, meta));
-
-          let mergedLogs = existing.logs ? [...existing.logs] : [];
-          for (const l of buildInitialLogs(now, message, details, meta)) {
-            mergedLogs = appendUniqueLog(mergedLogs, l);
-          }
-
-          const mergedDetails =
-            details && existing.details && details !== existing.details
-              ? existing.details.includes(details)
-                ? existing.details
-                : `${existing.details}\n\n── ${meta?.live ? "Server Event Stream" : "Action Update"} ──\n${details}`
-              : details || existing.details;
-
-          // Prefer explicit terminal / rich frontend messages over generic filler, or advance info -> final state
-          const nextMessage =
-            nextType === "error"
-              ? type === "error"
-                ? message
-                : existing.message
-              : meta?.source === "live-sse" && existing.meta?.source === "action" && existing.type === type
-              ? existing.message
-              : message || existing.message;
-
-          const copy = [...prev];
-          copy[matchIdx] = {
-            ...existing,
-            type: nextType,
-            title:
-              nextType === "error" && type === "error"
-                ? title || existing.title
-                : existing.meta?.source === "action" && existing.type === nextType
-                ? existing.title || title
-                : title || existing.title,
-            message: nextMessage,
-            details: mergedDetails,
-            logs: mergedLogs,
-            updatedAt: now,
-            autoDismissMs: mergedAutoDismissMs,
-            pinned: nextType === "error" ? true : existing.pinned,
-            meta: {
-              ...existing.meta,
-              ...meta,
-              category: meta?.category || existing.meta?.category,
-              target: meta?.target || existing.meta?.target,
-              confirmedByServer: Boolean(existing.meta?.confirmedByServer || meta?.live),
-              live: Boolean(existing.meta?.live || meta?.live),
-              dedupeKey: meta?.dedupeKey || existing.meta?.dedupeKey,
-            },
-          };
-          return copy;
-        }
-
-        const initialLogs = buildInitialLogs(now, message, details, meta);
-        const next: GlobalNotification = {
-          id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-          type,
-          message,
-          title,
-          details,
-          logs: initialLogs,
-          meta: {
-            timestamp: new Date(now).toISOString(),
-            ...meta,
-          },
-          createdAt: now,
-          autoDismissMs,
-          pinned: autoDismissMs === 0,
-        };
-
-        return [next, ...prev].slice(0, MAX_ACTIVE_ALERTS);
-      });
+      setNotifications((prev) =>
+        coalesceNotificationList(prev, { type, message, title, details, meta, now })
+      );
     },
     []
   );
@@ -566,7 +663,7 @@ function getTypeStyle(type: NotificationType) {
   }
 }
 
-function NotificationCard({
+export function NotificationCard({
   item,
   nowMs,
   onDismiss,
@@ -577,13 +674,13 @@ function NotificationCard({
   onDismiss: (id: string) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
 }) {
-  const [showDetails, setShowDetails] = useState(item.type === "error" && Boolean(item.details));
+  const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
   const [remainingMs, setRemainingMs] = useState<number>(item.autoDismissMs);
   const lastTickRef = useRef<number>(Date.now());
 
-  const isSticky = Boolean(item.pinned || showDetails || item.autoDismissMs <= 0);
+  const isSticky = Boolean(item.pinned || expanded || item.autoDismissMs <= 0);
   const styles = getTypeStyle(item.type);
 
   // Reset countdown when card is updated in-place by SSE confirmation
@@ -655,7 +752,6 @@ function NotificationCard({
     return metaLines.join("\n");
   })();
 
-  const briefLogs = (item.logs && item.logs.length > 0 ? item.logs : []).slice(-3);
   const fullDetailsText = item.details
     ? item.meta?.endpoint && !item.details.includes("Request:")
       ? `${item.details}\n\n── Request Telemetry ──\n${item.meta.method || "API"} /api${item.meta.endpoint}${item.meta.statusCode !== undefined ? ` -> HTTP ${item.meta.statusCode}` : ""}${item.meta.durationMs !== undefined ? ` (${item.meta.durationMs}ms)` : ""}`
@@ -691,9 +787,9 @@ function NotificationCard({
       onMouseLeave={() => setHovered(false)}
       className={`pointer-events-auto relative overflow-hidden rounded-xl border border-l-4 bg-dark-800/95 text-dark-100 backdrop-blur-md shadow-2xl transition-all animate-alert-in ${styles.border}`}
     >
-      <div className="p-3.5 pr-3">
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+      <div className="p-2.5 pr-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
             <div className={`mt-0.5 shrink-0 ${styles.iconColor}`}>{styles.icon}</div>
 
             <div className="min-w-0 flex-1">
@@ -730,12 +826,12 @@ function NotificationCard({
                 </span>
               </div>
 
-              <p className="text-[13px] leading-snug font-medium text-dark-50 mt-1.5 break-words">
+              <p className={`text-xs leading-snug font-medium text-dark-50 mt-1 break-words ${expanded ? "" : "line-clamp-2"}`}>
                 {item.message}
               </p>
 
-              {/* Inline telemetry / metadata chips */}
-              {(item.meta?.target ||
+              {/* Inline telemetry / metadata chips (visible when expanded) */}
+              {expanded && (item.meta?.target ||
                 item.meta?.endpoint ||
                 item.meta?.statusCode !== undefined ||
                 item.meta?.durationMs !== undefined) && (
@@ -770,59 +866,46 @@ function NotificationCard({
                 </div>
               )}
 
-              {/* Brief real-time log strip (always visible cleanly, expandable below) */}
-              {briefLogs.length > 0 && !showDetails && (
-                <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-dark-900/75 border border-dark-700/70 space-y-0.5">
-                  {briefLogs.map((line, idx) => (
-                    <div
-                      key={idx}
-                      className="text-[10.5px] font-mono text-dark-300 truncate leading-tight"
-                      title={line}
+              {/* Actions bar: concise toggle while minimized; Copy/Keep Open shown when expanded */}
+              {(hasRichDetails || item.autoDismissMs > 0) && (
+                <div className="mt-1 flex items-center gap-3 flex-wrap">
+                  {hasRichDetails && (
+                    <button
+                      type="button"
+                      onClick={() => setExpanded((v) => !v)}
+                      className="text-[11px] font-mono text-dark-300 hover:text-dark-50 underline underline-offset-2 transition-colors"
                     >
-                      {line}
-                    </div>
-                  ))}
+                      {expanded
+                        ? "Hide Details"
+                        : item.logs && item.logs.length > 1
+                        ? `Expand Details (${item.logs.length} logs)`
+                        : "Expand Details"}
+                    </button>
+                  )}
+
+                  {expanded && hasRichDetails && (
+                    <button
+                      type="button"
+                      onClick={handleCopy}
+                      className="text-[11px] font-mono text-dark-400 hover:text-dark-100 transition-colors"
+                    >
+                      {copied ? "Copied ✓" : "Copy Log"}
+                    </button>
+                  )}
+
+                  {expanded && item.autoDismissMs > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onTogglePin(item.id, !item.pinned)}
+                      className="text-[11px] font-mono text-dark-400 hover:text-dark-100 transition-colors"
+                    >
+                      {item.pinned ? "Unpin" : hovered ? "Paused" : "Keep Open"}
+                    </button>
+                  )}
                 </div>
               )}
 
-              {/* Actions bar: Details toggle, Copy, Pin */}
-              <div className="mt-2 flex items-center gap-3 flex-wrap">
-                {hasRichDetails && (
-                  <button
-                    type="button"
-                    onClick={() => setShowDetails((v) => !v)}
-                    className="text-[11px] font-mono text-dark-300 hover:text-dark-50 underline underline-offset-2 transition-colors"
-                  >
-                    {showDetails
-                      ? "Hide Details"
-                      : item.logs && item.logs.length > 1
-                      ? `Expand Details (${item.logs.length} logs)`
-                      : "Expand Details"}
-                  </button>
-                )}
-
-                {hasRichDetails && (
-                  <button
-                    type="button"
-                    onClick={handleCopy}
-                    className="text-[11px] font-mono text-dark-400 hover:text-dark-100 transition-colors"
-                  >
-                    {copied ? "Copied ✓" : "Copy Log"}
-                  </button>
-                )}
-
-                {item.autoDismissMs > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onTogglePin(item.id, !item.pinned)}
-                    className="text-[11px] font-mono text-dark-400 hover:text-dark-100 transition-colors"
-                  >
-                    {item.pinned ? "Unpin" : hovered ? "Paused" : "Keep Open"}
-                  </button>
-                )}
-              </div>
-
-              {showDetails && hasRichDetails && (
+              {expanded && hasRichDetails && (
                 <pre className="mt-2 p-2.5 bg-dark-950/90 text-dark-200 border border-dark-700/80 rounded-lg text-[11px] leading-relaxed font-mono overflow-x-auto max-h-56 whitespace-pre-wrap break-words select-text">
                   {fullDetailsText}
                   {item.logs && item.logs.length > 0 && !fullDetailsText.includes(item.logs[0])

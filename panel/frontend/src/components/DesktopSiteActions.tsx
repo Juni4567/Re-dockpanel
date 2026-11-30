@@ -229,6 +229,25 @@ function SiteLifecycleToggle({
  * and "Open in VS Code") for a given site. Only renders when running in desktop
  * mode (Tauri/Vite desktop).
  */
+export async function openSiteFolderWithFeedback(
+  domain: string,
+  onOpenExplorer?: () => void,
+  onError?: (msg: string) => void
+): Promise<boolean> {
+  const ok = await openDesktopFolder(domain);
+  if (ok) {
+    onOpenExplorer?.();
+    return true;
+  }
+  const msg = `Failed to open folder for ${domain}`;
+  showGlobalNotification("error", msg, "Explorer Launch Failed", `Target path: %USERPROFILE%\\DockPanel\\sites\\${domain}`, {
+    category: "desktop",
+    target: domain,
+  });
+  onError?.(msg);
+  return false;
+}
+
 export default function DesktopSiteActions({
   domain,
   siteId,
@@ -246,24 +265,7 @@ export default function DesktopSiteActions({
   const handleOpenExplorer = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const ok = await openDesktopFolder(domain);
-    if (ok) {
-      showGlobalNotification(
-        "success",
-        `Opened folder for ${domain}`,
-        "Explorer Launched",
-        `Path: %USERPROFILE%\\DockPanel\\sites\\${domain}`,
-        { category: "desktop", target: domain, autoDismissMs: 5000 }
-      );
-      onOpenExplorer?.();
-    } else {
-      const msg = `Failed to open folder for ${domain}`;
-      showGlobalNotification("error", msg, "Explorer Launch Failed", `Target path: %USERPROFILE%\\DockPanel\\sites\\${domain}`, {
-        category: "desktop",
-        target: domain,
-      });
-      onError?.(msg);
-    }
+    await openSiteFolderWithFeedback(domain, onOpenExplorer, onError);
   };
 
   const handleOpenVSCode = async (e: React.MouseEvent) => {

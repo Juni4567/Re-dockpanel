@@ -7,9 +7,19 @@ export function formatSize(bytes: number): string {
   return `${(bytes / Math.pow(k, i)).toFixed(i === 0 ? 0 : 1)} ${sizes[i]}`;
 }
 
-/** Format a date string as relative time (e.g., "5 minutes ago"). */
-export function timeAgo(dateStr: string): string {
+/** Parse a timestamp safely, returning null for empty or invalid values. */
+function parseValidDate(dateStr?: string | null): Date | null {
+  if (!dateStr || typeof dateStr !== "string" || !dateStr.trim()) {
+    return null;
+  }
   const date = new Date(dateStr);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** Format a date string as relative time (e.g., "5 minutes ago"). */
+export function timeAgo(dateStr?: string | null): string {
+  const date = parseValidDate(dateStr);
+  if (!date) return "—";
   const now = new Date();
   const seconds = Math.floor((now.getTime() - date.getTime()) / 1000);
 
@@ -21,8 +31,10 @@ export function timeAgo(dateStr: string): string {
 }
 
 /** Format a date string to a consistent locale string. */
-export function formatDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleString(undefined, {
+export function formatDate(dateStr?: string | null): string {
+  const date = parseValidDate(dateStr);
+  if (!date) return "—";
+  return date.toLocaleString(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",

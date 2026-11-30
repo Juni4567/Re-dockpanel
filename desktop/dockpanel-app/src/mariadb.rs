@@ -108,6 +108,24 @@ pub fn find_mariadb_install_db_binary() -> Option<PathBuf> {
     None
 }
 
+/// Returns `(client_bin, dump_bin)` locating `mariadb.exe`/`mysql.exe` and `mariadb-dump.exe`/`mysqldump.exe`.
+pub fn find_mariadb_client_binaries() -> (Option<PathBuf>, Option<PathBuf>) {
+    if let Some(daemon) = find_mariadbd_binary() {
+        if let Some(dir) = daemon.parent() {
+            let client = ["mariadb.exe", "mysql.exe"]
+                .iter()
+                .map(|n| dir.join(n))
+                .find(|p| p.is_file());
+            let dump = ["mariadb-dump.exe", "mysqldump.exe"]
+                .iter()
+                .map(|n| dir.join(n))
+                .find(|p| p.is_file());
+            return (client, dump);
+        }
+    }
+    (None, None)
+}
+
 pub fn is_port_accepting_tcp(port: u16) -> bool {
     use std::net::{SocketAddr, TcpStream};
     use std::time::Duration;
@@ -1060,6 +1078,19 @@ pub fn find_mysql_client_binary() -> Option<PathBuf> {
             }
         }
     }
+    for root in [
+        r"C:\xampp\mysql\bin",
+        r"C:\laragon\bin\mysql",
+        r"C:\wamp64\bin\mariadb",
+        r"C:\wamp64\bin\mysql",
+    ] {
+        let p = PathBuf::from(root);
+        if p.is_dir() {
+            if let Some(found) = find_exe_in_tree(&p, &names) {
+                return Some(found);
+            }
+        }
+    }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             for name in names {
@@ -1139,6 +1170,207 @@ where
 {
     import_mysql_dump_with_compat(port, db_name, sql_file, memory_limit_mb, true, on_progress)
         .map_err(|e| e.message().to_string())
+}
+
+pub fn build_php_stream_sql_statements_fn() -> &'static str {
+    r#"function isNonCommentOnlySqlFragment(string $sql): bool {
+    $ltrim = ltrim($sql);
+    if (strncasecmp($ltrim, 'INSERT', 6) === 0 || strncasecmp($ltrim, 'REPLACE', 7) === 0) {
+        return true;
+    }
+    $stripped = preg_replace('/\/\*[^!][\s\S]*?\*\//', '', $sql);
+    if ($stripped === null) {
+        return true;
+    }
+    return trim($stripped) !== '';
+}
+
+function streamSqlStatements(string $path, callable $onStmt, callable $onBytes): void {
+    $fh = fopen($path, 'rb');
+    if ($fh === false) {
+        throw new RuntimeException('Failed opening SQL dump file');
+    }
+    $delimiter = ';';
+    $delimLen = 1;
+    $delimLast = ';';
+    $stmt = '';
+    $inSingle = false;
+    $inDouble = false;
+    $inBacktick = false;
+    $inLineComment = false;
+    $inBlockComment = false;
+    $escaped = false;
+    $bytesRead = 0;
+    $lastReportAt = microtime(true);
+
+    while (!feof($fh)) {
+        $chunk = fread($fh, 262144);
+        if ($chunk === false) {
+            fclose($fh);
+            throw new RuntimeException('Failed reading SQL dump chunk');
+        }
+        if ($chunk === '') {
+            break;
+        }
+        // Never leave a 2-char token (/*, */, --, '', "", ``) split across chunk boundaries.
+        while (!feof($fh)) {
+            $tailCh = $chunk[strlen($chunk) - 1];
+            if ($tailCh === '/' || $tailCh === '-' || $tailCh === '*' || $tailCh === "'" || $tailCh === '"' || $tailCh === '`') {
+                $more = fread($fh, 2);
+                if ($more === false || $more === '') {
+                    break;
+                }
+                $chunk .= $more;
+            } else {
+                break;
+            }
+        }
+        $len = strlen($chunk);
+        $bytesRead += $len;
+        $segStart = 0;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $chunk[$i];
+            $next = ($i + 1 < $len) ? $chunk[$i + 1] : '';
+
+            if ($inLineComment) {
+                if ($ch === "\n") {
+                    $inLineComment = false;
+                    $stmt .= "\n";
+                    $segStart = $i + 1;
+                }
+                continue;
+            }
+
+            if ($inBlockComment) {
+                if ($ch === '*' && $next === '/') {
+                    $stmt .= substr($chunk, $segStart, ($i + 2) - $segStart);
+                    $i++;
+                    $segStart = $i + 1;
+                    $inBlockComment = false;
+                }
+                continue;
+            }
+
+            if ($inSingle) {
+                if ($escaped) {
+                    $escaped = false;
+                } elseif ($ch === '\\') {
+                    $escaped = true;
+                } elseif ($ch === "'") {
+                    if ($next === "'") {
+                        $i++;
+                    } else {
+                        $inSingle = false;
+                    }
+                }
+                continue;
+            }
+
+            if ($inDouble) {
+                if ($escaped) {
+                    $escaped = false;
+                } elseif ($ch === '\\') {
+                    $escaped = true;
+                } elseif ($ch === '"') {
+                    if ($next === '"') {
+                        $i++;
+                    } else {
+                        $inDouble = false;
+                    }
+                }
+                continue;
+            }
+
+            if ($inBacktick) {
+                if ($ch === '`') {
+                    if ($next === '`') {
+                        $i++;
+                    } else {
+                        $inBacktick = false;
+                    }
+                }
+                continue;
+            }
+
+            // Line comment detection at statement/line start
+            if (($ch === '#' ) || ($ch === '-' && $next === '-' && ($i + 2 >= $len || $chunk[$i + 2] === ' ' || $chunk[$i + 2] === "\t" || $chunk[$i + 2] === "\r" || $chunk[$i + 2] === "\n"))) {
+                if ($i > $segStart) {
+                    $stmt .= substr($chunk, $segStart, $i - $segStart);
+                }
+                $inLineComment = true;
+                $segStart = $i + 1;
+                continue;
+            }
+
+            if ($ch === '/' && $next === '*') {
+                if ($i > $segStart) {
+                    $stmt .= substr($chunk, $segStart, $i - $segStart);
+                }
+                $stmt .= '/*';
+                $i++;
+                $segStart = $i + 1;
+                $inBlockComment = true;
+                continue;
+            }
+
+            if ($ch === "'") {
+                $inSingle = true;
+                continue;
+            }
+            if ($ch === '"') {
+                $inDouble = true;
+                continue;
+            }
+            if ($ch === '`') {
+                $inBacktick = true;
+                continue;
+            }
+
+            // Support bare `DELIMITER //` directive lines in dumps
+            if ($ch === "\n") {
+                $stmt .= substr($chunk, $segStart, ($i + 1) - $segStart);
+                $segStart = $i + 1;
+                if (strlen($stmt) <= 128 && preg_match('/^\s*DELIMITER\s+(\S+)\s*$/i', $stmt, $dm)) {
+                    $delimiter = $dm[1];
+                    $delimLen = strlen($delimiter);
+                    $delimLast = $delimLen > 0 ? $delimiter[$delimLen - 1] : '';
+                    $stmt = '';
+                }
+                continue;
+            }
+
+            if ($delimLen > 0 && $ch === $delimLast) {
+                $stmt .= substr($chunk, $segStart, ($i + 1) - $segStart);
+                $segStart = $i + 1;
+                if (strlen($stmt) >= $delimLen && substr($stmt, -$delimLen) === $delimiter) {
+                    $execSql = trim(substr($stmt, 0, -$delimLen));
+                    $stmt = '';
+                    if ($execSql !== '' && isNonCommentOnlySqlFragment($execSql)) {
+                        $onStmt($execSql);
+                    }
+                }
+            }
+        }
+
+        if ($segStart < $len && !$inLineComment) {
+            $stmt .= substr($chunk, $segStart, $len - $segStart);
+        }
+
+        $now = microtime(true);
+        if ($now - $lastReportAt >= 0.25) {
+            $lastReportAt = $now;
+            $onBytes($bytesRead);
+        }
+    }
+    fclose($fh);
+
+    $tail = trim($stmt);
+    if ($tail !== '' && isNonCommentOnlySqlFragment($tail)) {
+        $onStmt($tail);
+    }
+    $onBytes($bytesRead);
+}"#
 }
 
 pub fn import_mysql_dump_with_compat<F>(
@@ -1240,11 +1472,19 @@ where
                 if n == 0 {
                     break;
                 }
+                let trimmed_start = line_buf
+                    .iter()
+                    .position(|b| !b.is_ascii_whitespace())
+                    .map(|idx| &line_buf[idx..])
+                    .unwrap_or(&[]);
                 let maybe_ddl = line_buf.len() <= 16384
-                    && !line_buf
+                    && !trimmed_start
                         .get(..6)
                         .is_some_and(|p| p.eq_ignore_ascii_case(b"insert"))
-                    && !line_buf.starts_with(b"(");
+                    && !trimmed_start
+                        .get(..7)
+                        .is_some_and(|p| p.eq_ignore_ascii_case(b"replace"))
+                    && !trimmed_start.starts_with(b"(");
                 let write_res = if maybe_ddl {
                     let s = String::from_utf8_lossy(&line_buf);
                     let fixed = sanitize_ddl_statement_with_mode(&s, apply_compat_fixes);
@@ -1329,192 +1569,13 @@ where
             mem_label
         ),
     );
-    let script = r#"<?php
-error_reporting(E_ALL & ~E_DEPRECATED);
-$port    = $argv[1];
-$db      = $argv[2];
-$sqlPath = $argv[3];
-
-function streamSqlStatements(string $path, callable $onStmt, callable $onBytes): void {
-    $fh = fopen($path, 'rb');
-    if ($fh === false) {
-        throw new RuntimeException('Failed opening SQL dump file');
-    }
-    $delimiter = ';';
-    $stmt = '';
-    $inSingle = false;
-    $inDouble = false;
-    $inBacktick = false;
-    $inLineComment = false;
-    $inBlockComment = false;
-    $escaped = false;
-    $bytesRead = 0;
-    $lastReportAt = microtime(true);
-
-    while (!feof($fh)) {
-        $chunk = fread($fh, 262144);
-        if ($chunk === false) {
-            fclose($fh);
-            throw new RuntimeException('Failed reading SQL dump chunk');
-        }
-        if ($chunk === '') {
-            break;
-        }
-        // Never leave a 2-char token (/*, */, --, '', "", ``) split across chunk boundaries.
-        while (!feof($fh)) {
-            $tailCh = $chunk[strlen($chunk) - 1];
-            if ($tailCh === '/' || $tailCh === '-' || $tailCh === '*' || $tailCh === "'" || $tailCh === '"' || $tailCh === '`') {
-                $more = fread($fh, 2);
-                if ($more === false || $more === '') {
-                    break;
-                }
-                $chunk .= $more;
-            } else {
-                break;
-            }
-        }
-        $len = strlen($chunk);
-        $bytesRead += $len;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $chunk[$i];
-            $next = ($i + 1 < $len) ? $chunk[$i + 1] : '';
-
-            if ($inLineComment) {
-                if ($ch === "\n") {
-                    $inLineComment = false;
-                    $stmt .= "\n";
-                }
-                continue;
-            }
-
-            if ($inBlockComment) {
-                $stmt .= $ch;
-                if ($ch === '*' && $next === '/') {
-                    $stmt .= '/';
-                    $i++;
-                    $inBlockComment = false;
-                }
-                continue;
-            }
-
-            if ($inSingle) {
-                $stmt .= $ch;
-                if ($escaped) {
-                    $escaped = false;
-                } elseif ($ch === '\\') {
-                    $escaped = true;
-                } elseif ($ch === "'") {
-                    if ($next === "'") {
-                        $stmt .= "'";
-                        $i++;
-                    } else {
-                        $inSingle = false;
-                    }
-                }
-                continue;
-            }
-
-            if ($inDouble) {
-                $stmt .= $ch;
-                if ($escaped) {
-                    $escaped = false;
-                } elseif ($ch === '\\') {
-                    $escaped = true;
-                } elseif ($ch === '"') {
-                    if ($next === '"') {
-                        $stmt .= '"';
-                        $i++;
-                    } else {
-                        $inDouble = false;
-                    }
-                }
-                continue;
-            }
-
-            if ($inBacktick) {
-                $stmt .= $ch;
-                if ($ch === '`') {
-                    if ($next === '`') {
-                        $stmt .= '`';
-                        $i++;
-                    } else {
-                        $inBacktick = false;
-                    }
-                }
-                continue;
-            }
-
-            // Line comment detection at statement/line start
-            if (($ch === '#' ) || ($ch === '-' && $next === '-' && ($i + 2 >= $len || $chunk[$i + 2] === ' ' || $chunk[$i + 2] === "\t" || $chunk[$i + 2] === "\r" || $chunk[$i + 2] === "\n"))) {
-                $inLineComment = true;
-                continue;
-            }
-
-            if ($ch === '/' && $next === '*') {
-                $stmt .= '/*';
-                $i++;
-                $inBlockComment = true;
-                continue;
-            }
-
-            if ($ch === "'") {
-                $inSingle = true;
-                $stmt .= $ch;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                $stmt .= $ch;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                $stmt .= $ch;
-                continue;
-            }
-
-            // Support bare `DELIMITER //` directive lines in dumps
-            if ($ch === "\n" && preg_match('/^\s*DELIMITER\s+(\S+)\s*$/i', $stmt, $dm)) {
-                $delimiter = $dm[1];
-                $stmt = '';
-                continue;
-            }
-
-            $stmt .= $ch;
-            $delimLen = strlen($delimiter);
-            if ($delimLen > 0 && strlen($stmt) >= $delimLen && substr($stmt, -$delimLen) === $delimiter) {
-                $execSql = trim(substr($stmt, 0, -$delimLen));
-                $stmt = '';
-                if ($execSql !== '') {
-                    // Execute unless the fragment contains only non-conditional /* ... */ comments
-                    $stripped = trim((string)preg_replace('/\/\*[^!][\s\S]*?\*\//', '', $execSql));
-                    if ($stripped !== '') {
-                        $onStmt($execSql);
-                    }
-                }
-            }
-        }
-
-        $now = microtime(true);
-        if ($now - $lastReportAt >= 0.25) {
-            $lastReportAt = $now;
-            $onBytes($bytesRead);
-        }
-    }
-    fclose($fh);
-
-    $tail = trim($stmt);
-    if ($tail !== '') {
-        $stripped = trim((string)preg_replace('/\/\*[^!][\s\S]*?\*\//', '', $tail));
-        if ($stripped !== '') {
-            $onStmt($tail);
-        }
-    }
-    $onBytes($bytesRead);
-}
-
-function normalizeDdlStatementForMariaDb(string $sql, bool $applyCompat): string {
+    let mut script = String::from(
+        "<?php\nerror_reporting(E_ALL & ~E_DEPRECATED);\n$port    = $argv[1];\n$db      = $argv[2];\n$sqlPath = $argv[3];\n",
+    );
+    script.push_str(build_php_stream_sql_statements_fn());
+    script.push('\n');
+    script.push_str(
+        r#"function normalizeDdlStatementForMariaDb(string $sql, bool $applyCompat): string {
     $trimmed = ltrim($sql);
     if (strncasecmp($trimmed, 'INSERT', 6) === 0 || strncasecmp($trimmed, 'REPLACE', 7) === 0) {
         return $sql;
@@ -1602,7 +1663,8 @@ try {
 } catch (Throwable $e) {
     echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => false, 'error' => $e->getMessage()]);
 }
-"#;
+"#,
+    );
     let temp_script =
         std::env::temp_dir().join(format!("dockpanel_mysqlimp_{}.php", uuid::Uuid::new_v4()));
     fs::write(&temp_script, script).map_err(|e| SqlImportError::Fatal(e.to_string()))?;
@@ -1852,5 +1914,51 @@ echo json_encode(['count' => count($stmts), 'stmts' => $stmts]);
         assert!(!err_fixes.is_empty());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_php_streaming_sql_splitter_preserves_binary_and_large_insert_with_comments() {
+        let Some(php_exe) = crate::state::find_php_binary(None) else {
+            return;
+        };
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_sqlbin_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let sql_path = temp_dir.join("binary_dump.sql");
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"CREATE TABLE `wp_wfblocks7` (`IP` binary(16) NOT NULL, PRIMARY KEY (`IP`));\n");
+        raw.extend_from_slice(b"INSERT INTO `wp_wfblocks7` VALUES ('f\x80\xd5\xb6*<\xfe\xd9\xb3z\x91');\n");
+        raw.extend_from_slice(b"INSERT INTO `wp_wfblocks7` VALUES ('f\x81\xd5\xb6*<\xff\xd9\xb3z\x92');\n");
+        // Large INSERT (>1.2 MB) containing /* without closing */ inside a CSS/JS string to verify PCRE backtrack_limit cannot drop it!
+        raw.extend_from_slice(b"INSERT INTO `wp_posts` VALUES (1, '/* unclosed css comment ");
+        raw.extend_from_slice(&vec![b'a'; 1_200_000]);
+        raw.extend_from_slice(b"');\n");
+        fs::write(&sql_path, &raw).unwrap();
+
+        let script_path = temp_dir.join("run_split.php");
+        let php_fn = build_php_stream_sql_statements_fn();
+        let harness = format!(
+            "<?php\n{}\n$stmts = [];\nstreamSqlStatements($argv[1], function(string $s) use (&$stmts) {{ $stmts[] = bin2hex($s); }}, function(int $b) {{}});\necho json_encode(['count' => count($stmts), 'hex' => $stmts]);\n",
+            php_fn
+        );
+        fs::write(&script_path, harness).unwrap();
+        let out = std::process::Command::new(&php_exe)
+            .arg("-d")
+            .arg("display_errors=0")
+            .arg(&script_path)
+            .arg(&sql_path)
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&temp_dir);
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(parsed["count"], 4);
+        assert!(parsed["hex"][1]
+            .as_str()
+            .unwrap()
+            .contains("6680d5b62a3cfed9b37a91"));
+        assert!(parsed["hex"][2]
+            .as_str()
+            .unwrap()
+            .contains("6681d5b62a3cffd9b37a92"));
     }
 }

@@ -47,6 +47,8 @@ pub struct LocalSite {
     pub document_root: String,
     pub status: String,
     pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
     pub ssl_enabled: bool,
     #[serde(default)]
     pub php_preset: Option<String>,
@@ -224,6 +226,7 @@ pub struct AppState {
     pub router_handle: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     pub ssl_router_handle: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     pub ssl_port: Arc<Mutex<Option<u16>>>,
+    pub api_port: Arc<Mutex<Option<u16>>>,
     pub cert_resolver: Arc<crate::ssl::DynamicCertResolver>,
     pub mail_catcher: Arc<crate::mail_catcher::MailCatcherStore>,
     pub mariadb_process: Arc<Mutex<Option<(std::process::Child, u16)>>>,
@@ -616,6 +619,7 @@ impl AppState {
             router_handle: Arc::new(tokio::sync::Mutex::new(None)),
             ssl_router_handle: Arc::new(tokio::sync::Mutex::new(None)),
             ssl_port: Arc::new(Mutex::new(None)),
+            api_port: Arc::new(Mutex::new(None)),
             cert_resolver,
             mail_catcher,
             mariadb_process: Arc::new(Mutex::new(None)),
@@ -644,7 +648,13 @@ impl AppState {
     fn load_data(config_dir: &Path) -> AppData {
         let file = config_dir.join("sites.json");
         if let Ok(content) = fs::read_to_string(file) {
-            serde_json::from_str(&content).unwrap_or_default()
+            let mut data: AppData = serde_json::from_str(&content).unwrap_or_default();
+            for site in &mut data.sites {
+                if site.updated_at.trim().is_empty() {
+                    site.updated_at = site.created_at.clone();
+                }
+            }
+            data
         } else {
             AppData::default()
         }
@@ -652,11 +662,14 @@ impl AppState {
 
     fn save_data(&self) {
         let file = self.config_dir.join("sites.json");
-        if let Ok(data) = self.data.lock() {
-            if let Ok(json) = serde_json::to_string_pretty(&*data) {
-                let _ = fs::write(file, json);
+        {
+            if let Ok(data) = self.data.lock() {
+                if let Ok(json) = serde_json::to_string_pretty(&*data) {
+                    let _ = fs::write(file, json);
+                }
             }
         }
+        let _ = self.sync_agent_exposure();
     }
 
     fn load_router_config(config_dir: &Path) -> RouterConfig {
@@ -853,11 +866,30 @@ impl AppState {
         Ok(updated)
     }
 
+    pub fn touch_site_updated_at(&self, id_or_domain: &str) {
+        let clean = id_or_domain.trim().to_lowercase();
+        let mut updated = false;
+        if let Ok(mut data) = self.data.lock() {
+            if let Some(s) = data
+                .sites
+                .iter_mut()
+                .find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean)
+            {
+                s.updated_at = chrono::Utc::now().to_rfc3339();
+                updated = true;
+            }
+        }
+        if updated {
+            self.save_data();
+        }
+    }
+
     pub fn update_site_status(&self, id_or_domain: &str, status: &str) -> bool {
         let clean = id_or_domain.trim().to_lowercase();
         let mut data = self.data.lock().unwrap();
         if let Some(s) = data.sites.iter_mut().find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean) {
             s.status = status.to_string();
+            s.updated_at = chrono::Utc::now().to_rfc3339();
             drop(data);
             self.save_data();
             true
@@ -875,6 +907,7 @@ impl AppState {
         if let Some(s) = data.sites.iter_mut().find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean) {
             s.php_preset = Some(preset.to_string());
             s.runtime = "php".to_string();
+            s.updated_at = chrono::Utc::now().to_rfc3339();
             drop(data);
             self.save_data();
             true
@@ -890,6 +923,7 @@ impl AppState {
             if let Some(s) = data.sites.iter_mut().find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean) {
                 s.php_version = php_version.trim().to_string();
                 s.runtime = "php".to_string();
+                s.updated_at = chrono::Utc::now().to_rfc3339();
                 s.clone()
             } else {
                 return Err(format!("Site '{}' not found", id_or_domain));
@@ -917,6 +951,7 @@ impl AppState {
                 if let Some(ver) = php_version {
                     s.php_version = ver.trim().to_string();
                 }
+                s.updated_at = chrono::Utc::now().to_rfc3339();
                 s.clone()
             } else {
                 return Err(format!("Site '{}' not found", id_or_domain));
@@ -1545,6 +1580,7 @@ server.listen(port, '127.0.0.1', () => {{
             }
         }
 
+        let now = chrono::Utc::now().to_rfc3339();
         let site = LocalSite {
             id,
             domain: clean_domain.clone(),
@@ -1552,7 +1588,8 @@ server.listen(port, '127.0.0.1', () => {{
             php_version: php_version.unwrap_or("8.3").to_string(),
             document_root: site_dir.to_string_lossy().to_string(),
             status: "active".to_string(),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: now.clone(),
+            updated_at: now,
             ssl_enabled: true,
             php_preset: None,
             enabled: true,
@@ -2161,6 +2198,7 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
             let mut data = self.data.lock().unwrap();
             if let Some(s) = data.sites.iter_mut().find(|s| s.id == site.id) {
                 s.status = "active".to_string();
+                s.updated_at = chrono::Utc::now().to_rfc3339();
             }
         }
         self.save_data();
@@ -2195,6 +2233,7 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
             let mut data = self.data.lock().unwrap();
             if let Some(s) = data.sites.iter_mut().find(|s| s.id == site.id) {
                 s.status = "stopped".to_string();
+                s.updated_at = chrono::Utc::now().to_rfc3339();
             }
         }
         self.save_data();
@@ -2283,6 +2322,7 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
                     *guard = Some((child, port));
                 }
                 self.set_startup_phase(Some("ready"), None, None, None);
+                let _ = self.sync_agent_exposure();
                 return Ok(port);
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -2339,6 +2379,7 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
             "not_installed"
         };
         self.set_startup_phase(Some(mdb_state), None, None, None);
+        let _ = self.sync_agent_exposure();
     }
 
     pub fn stop_all_workers(&self) {
@@ -2439,6 +2480,7 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
         #[cfg(test)]
         let startup_default = "false";
         defaults.insert("launch_at_startup".to_string(), startup_default.to_string());
+        defaults.insert("expose_cli_in_path".to_string(), "true".to_string());
 
         let path = self.config_dir.join("desktop_settings.json");
         if let Ok(content) = fs::read_to_string(path) {
@@ -2460,7 +2502,176 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
         if let Ok(json) = serde_json::to_string_pretty(&current) {
             let _ = fs::write(path, json);
         }
+        let _ = self.sync_agent_exposure();
         current
+    }
+
+    pub fn set_api_port(&self, port: Option<u16>) {
+        if let Ok(mut guard) = self.api_port.lock() {
+            *guard = port;
+        }
+    }
+
+    pub fn get_api_port(&self) -> Option<u16> {
+        self.api_port.lock().ok().and_then(|g| *g)
+    }
+
+    pub fn agent_runtime_root(&self) -> PathBuf {
+        #[cfg(test)]
+        {
+            return self
+                .config_dir
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.config_dir.clone());
+        }
+        #[cfg(not(test))]
+        {
+            dockpanel_runtime::dockpanel_root_dir()
+        }
+    }
+
+    pub fn find_dockpanel_cli_exe(&self) -> Option<PathBuf> {
+        let mut candidates = Vec::new();
+        if let Ok(cur) = std::env::current_exe() {
+            if let Some(dir) = cur.parent() {
+                candidates.push(dir.join("dockpanel-cli.exe"));
+            }
+        }
+        candidates.push(PathBuf::from(r"C:\Program Files\DockPanel Desktop\dockpanel-cli.exe"));
+        let root = self.agent_runtime_root();
+        candidates.push(dockpanel_runtime::shims_dir_path(&root).join("dockpanel.exe"));
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    pub fn build_runtime_manifest(&self) -> dockpanel_runtime::RuntimeManifest {
+        use dockpanel_runtime::{
+            MariadbRuntimeEntry, PhpRuntimeEntry, RuntimeManifest, SiteRuntimeEntry,
+        };
+        use std::collections::BTreeMap;
+
+        let root = self.agent_runtime_root();
+        let shims_dir = dockpanel_runtime::shims_dir_path(&root);
+        let settings = self.get_settings();
+        let path_exposed = settings
+            .get("expose_cli_in_path")
+            .map(|v| v != "false" && v != "0")
+            .unwrap_or(true);
+
+        let api_port = self.get_api_port();
+        let api_url = api_port.map(|p| format!("http://127.0.0.1:{}/api", p));
+
+        let mut php = BTreeMap::new();
+        for v in self.list_php_versions() {
+            if v.get("installed").and_then(|x| x.as_bool()) == Some(true) {
+                if let (Some(ver), Some(exe)) = (
+                    v.get("version").and_then(|x| x.as_str()),
+                    v.get("socket").and_then(|x| x.as_str()),
+                ) {
+                    let exe_path = Path::new(exe);
+                    let cgi = exe_path
+                        .parent()
+                        .map(|d| d.join("php-cgi.exe"))
+                        .filter(|p| p.is_file())
+                        .map(|p| p.to_string_lossy().to_string());
+                    let ini = exe_path
+                        .parent()
+                        .map(|d| d.join("php.ini"))
+                        .filter(|p| p.is_file())
+                        .map(|p| p.to_string_lossy().to_string());
+                    php.insert(
+                        ver.to_string(),
+                        PhpRuntimeEntry {
+                            version: ver.to_string(),
+                            php_exe: exe.to_string(),
+                            php_cgi_exe: cgi,
+                            php_ini: ini,
+                        },
+                    );
+                }
+            }
+        }
+
+        let default_php = settings
+            .get("default_php_version")
+            .cloned()
+            .filter(|v| php.contains_key(v))
+            .or_else(|| php.keys().next_back().cloned())
+            .unwrap_or_else(|| "8.3".to_string());
+
+        let mdb_installed = crate::mariadb::find_mariadbd_binary().is_some();
+        let mdb_port = self.get_mariadb_port();
+        let (client_bin, dump_bin) = crate::mariadb::find_mariadb_client_binaries();
+
+        let active_port = self.get_router_config().active_port;
+        let ssl_port = self.get_ssl_port();
+        let sites_list = self.list_sites();
+        let mut sites = Vec::with_capacity(sites_list.len());
+        for s in sites_list {
+            let s_dir = self.site_dir(&s);
+            let db_name = crate::wordpress::read_wp_mysql_db_name(&s_dir);
+            let url = if s.ssl_enabled {
+                match ssl_port {
+                    Some(443) => format!("https://{}", s.domain),
+                    Some(p) => format!("https://{}:{}", s.domain, p),
+                    None if active_port == 80 => format!("http://{}", s.domain),
+                    None => format!("http://{}:{}", s.domain, active_port),
+                }
+            } else if active_port == 80 {
+                format!("http://{}", s.domain)
+            } else {
+                format!("http://{}:{}", s.domain, active_port)
+            };
+            sites.push(SiteRuntimeEntry {
+                id: s.id,
+                domain: s.domain,
+                runtime: s.runtime,
+                php_version: s.php_version,
+                php_preset: s.php_preset,
+                document_root: s_dir.to_string_lossy().to_string(),
+                url,
+                db_name,
+            });
+        }
+
+        RuntimeManifest {
+            schema_version: 1,
+            updated_at: chrono::Utc::now().to_rfc3339(),
+            dockpanel_dir: root.to_string_lossy().to_string(),
+            shims_dir: shims_dir.to_string_lossy().to_string(),
+            path_exposed,
+            api_port,
+            api_url,
+            default_php_version: default_php,
+            php,
+            mariadb: MariadbRuntimeEntry {
+                installed: mdb_installed,
+                running: mdb_port.is_some(),
+                host: "127.0.0.1".to_string(),
+                port: mdb_port.unwrap_or(3306),
+                user: "root".to_string(),
+                password: String::new(),
+                client_bin: client_bin.map(|p| p.to_string_lossy().to_string()),
+                dump_bin: dump_bin.map(|p| p.to_string_lossy().to_string()),
+                data_dir: crate::mariadb::mariadb_data_dir().to_string_lossy().to_string(),
+            },
+            sites,
+        }
+    }
+
+    pub fn sync_agent_exposure(&self) -> Result<(dockpanel_runtime::RuntimeManifest, Vec<String>), String> {
+        let root = self.agent_runtime_root();
+        let manifest_path = dockpanel_runtime::runtime_manifest_path(&root);
+        let shims_dir = dockpanel_runtime::shims_dir_path(&root);
+        let manifest = self.build_runtime_manifest();
+        dockpanel_runtime::write_manifest(&manifest_path, &manifest)?;
+        let cli_exe = self.find_dockpanel_cli_exe();
+        let created = dockpanel_runtime::sync_agent_shims(&shims_dir, cli_exe.as_deref(), &manifest)?;
+        #[cfg(not(test))]
+        {
+            let _ = dockpanel_runtime::sync_windows_user_path(&shims_dir, manifest.path_exposed);
+        }
+        Ok((manifest, created))
     }
 
     /// Terminates stale PHP built-in server processes pointing at `sites_dir` left over from previous sessions.

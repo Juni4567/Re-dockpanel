@@ -2,7 +2,14 @@ import { describe, it, expect, beforeEach } from "vitest";
 import React from "react";
 import { renderToString } from "react-dom/server";
 import { ApiError } from "../api";
-import { NotificationProvider, GlobalNotificationBanner, buildAlertDetails, defaultAutoDismissMs } from "../context/NotificationContext";
+import {
+  NotificationProvider,
+  GlobalNotificationBanner,
+  NotificationCard,
+  coalesceNotificationList,
+  buildAlertDetails,
+  defaultAutoDismissMs,
+} from "../context/NotificationContext";
 import ConfirmDialog from "../components/ConfirmDialog";
 
 describe("NotificationContext & Real-Time Alerts", () => {
@@ -94,5 +101,105 @@ describe("NotificationContext & Real-Time Alerts", () => {
     );
     expect(html).toContain("Delete website folder and files from disk");
     expect(html).toContain("Uncheck to keep files.");
+  });
+
+  it("renders NotificationCard minimized by default until expanded", () => {
+    const now = Date.now();
+    const html = renderToString(
+      React.createElement(NotificationCard, {
+        item: {
+          id: "notif-min-1",
+          type: "success",
+          title: "WordPress Plugin Action",
+          message: "Disabled plugin 'autoptimize/autoptimize.php' directly in database",
+          details: "Plugin: autoptimize/autoptimize.php\nDatabase updated cleanly",
+          logs: [
+            "[07:23:18] Action: deactivate",
+            "[07:23:18] Disabled plugin 'autoptimize/autoptimize.php' directly in database",
+          ],
+          meta: {
+            source: "live-sse",
+            live: true,
+            confirmedByServer: true,
+            category: "site",
+            target: "redesignonlinevignettelocal.local",
+            timestamp: new Date(now).toISOString(),
+          },
+          createdAt: now,
+          updatedAt: now,
+          autoDismissMs: 8000,
+        },
+        nowMs: now,
+        onDismiss: () => {},
+        onTogglePin: () => {},
+      })
+    );
+
+    expect(html).toContain("WordPress Plugin Action");
+    expect(html).toContain("Verified");
+    expect(html).toContain("Expand Details (2 logs)");
+    // Minimized at first: inline log strip, Copy Log button, and preformatted details stay collapsed until clicked
+    expect(html).not.toContain("[07:23:18] Action: deactivate");
+    expect(html).not.toContain("Copy Log");
+    expect(html).not.toContain("Database updated cleanly");
+  });
+
+  it("coalesces matching action and live-sse notifications into a single Verified card across distinct actions", () => {
+    const t0 = 1_700_000_000_000;
+    // 1. Frontend action notification (plugin A)
+    let list = coalesceNotificationList([], {
+      type: "success",
+      title: "WordPress Plugin Action",
+      message: "Disabled plugin 'autoptimize/autoptimize.php' directly in database",
+      details: "Action: deactivate",
+      meta: {
+        source: "action",
+        category: "site",
+        target: "redesignonlinevignettelocal.local",
+        dedupeKey: "wp-plugin:redesignonlinevignettelocal.local:autoptimize/autoptimize.php",
+      },
+      now: t0,
+    });
+    expect(list).toHaveLength(1);
+
+    // 2. Concurrent action notification on SAME site for a DIFFERENT plugin (plugin B) -> must NOT overwrite plugin A
+    list = coalesceNotificationList(list, {
+      type: "success",
+      title: "WordPress Plugin Action",
+      message: "Activated plugin 'hello.php' directly in database",
+      details: "Action: activate",
+      meta: {
+        source: "action",
+        category: "site",
+        target: "redesignonlinevignettelocal.local",
+        dedupeKey: "wp-plugin:redesignonlinevignettelocal.local:hello.php",
+      },
+      now: t0 + 100,
+    });
+    expect(list).toHaveLength(2);
+
+    // 3. Backend SSE confirmation arrives with eventId UUID and no matching semantic dedupeKey
+    list = coalesceNotificationList(list, {
+      type: "success",
+      title: "WordPress Plugin Action",
+      message: "Plugin autoptimize/autoptimize.php -> deactivate on redesignonlinevignettelocal.local",
+      details: "Event: wp_plugin | Target: site (redesignonlinevignettelocal.local)",
+      meta: {
+        source: "live-sse",
+        live: true,
+        eventId: "evt-uuid-999",
+        category: "site",
+        target: "redesignonlinevignettelocal.local",
+        code: "wp_plugin",
+      },
+      now: t0 + 250,
+    });
+
+    // Must update the existing autoptimize card with Verified tag instead of adding a 3rd card!
+    expect(list).toHaveLength(2);
+    const autoptimizeCard = list.find((n) => n.message.includes("autoptimize/autoptimize.php"));
+    expect(autoptimizeCard).toBeDefined();
+    expect(autoptimizeCard!.meta?.live).toBe(true);
+    expect(autoptimizeCard!.meta?.confirmedByServer).toBe(true);
   });
 });

@@ -3,6 +3,7 @@ import React from "react";
 import { renderToString } from "react-dom/server";
 import DesktopSiteActions, {
   toggleDesktopSiteStatus,
+  openSiteFolderWithFeedback,
 } from "../components/DesktopSiteActions";
 import { api } from "../api";
 import {
@@ -198,5 +199,36 @@ describe("DesktopSiteActions Component & Native OS Hooks", () => {
     expect(activeStatus).toBe("active");
 
     postSpy.mockRestore();
+  });
+
+  it("does not emit any notification when opening a site folder succeeds", async () => {
+    const dispatched: string[] = [];
+    const origDispatch = (window as any).dispatchEvent;
+    const origDockpanel = (window as any).__DOCKPANEL__;
+    (window as any).__DOCKPANEL__ = {};
+    (window as any).dispatchEvent = (ev: any) => {
+      dispatched.push(ev?.type || "");
+      return true;
+    };
+    const postSpy = vi.spyOn(api, "post").mockResolvedValueOnce({ ok: true });
+    const onSuccess = vi.fn();
+
+    const ok = await openSiteFolderWithFeedback("quiet.local", onSuccess);
+    expect(ok).toBe(true);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(dispatched).not.toContain("dp:global-notify");
+
+    // Failure still reports error notification
+    postSpy.mockRejectedValueOnce(new Error("boom"));
+    const onErr = vi.fn();
+    const failOk = await openSiteFolderWithFeedback("quiet.local", undefined, onErr);
+    expect(failOk).toBe(false);
+    expect(dispatched).toContain("dp:global-notify");
+    expect(onErr).toHaveBeenCalledTimes(1);
+
+    postSpy.mockRestore();
+    (window as any).dispatchEvent = origDispatch;
+    if (origDockpanel !== undefined) (window as any).__DOCKPANEL__ = origDockpanel;
+    else delete (window as any).__DOCKPANEL__;
   });
 });

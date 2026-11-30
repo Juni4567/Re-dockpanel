@@ -3,12 +3,10 @@ import { useParams, Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import SiteThumbnail from "../components/SiteThumbnail";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
-import ProvisionLog, { type ProvisionCompatMeta } from "../components/ProvisionLog";
-import ConfirmDialog from "../components/ConfirmDialog";
+import ProvisionLog from "../components/ProvisionLog";
+import DatabaseImportPanel from "../components/DatabaseImportPanel";
 import { buildSiteExternalUrl } from "../components/PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
-import DirectoryDbSelector, { type DetectedDbFile } from "../components/DirectoryDbSelector";
-import { MEMORY_LIMIT_OPTIONS } from "../components/DiscoveredFoldersPanel";
 
 interface Site {
   id: string;
@@ -57,6 +55,10 @@ interface WpTheme {
 
 interface WpFeaturesStatus {
   wp_debug: boolean;
+  debug_log?: boolean;
+  wp_debug_log?: boolean;
+  debug_display?: boolean;
+  wp_debug_display?: boolean;
   search_indexing: boolean;
   takeover_cron: boolean;
   maintenance_mode: boolean;
@@ -166,6 +168,7 @@ export default function WordPress() {
   const [passPassword, setPassPassword] = useState("");
 
   // Debug settings modal
+  const [debugEnabledDraft, setDebugEnabledDraft] = useState(false);
   const [debugLog, setDebugLog] = useState(true);
   const [debugDisplay, setDebugDisplay] = useState(false);
 
@@ -234,7 +237,10 @@ export default function WordPress() {
   const loadFeaturesStatus = async () => {
     try {
       const feat = await api.get<WpFeaturesStatus>(`/sites/${id}/wordpress/features-status`);
-      setWpDebug(feat.wp_debug);
+      setWpDebug(Boolean(feat.wp_debug));
+      setDebugEnabledDraft(Boolean(feat.wp_debug));
+      setDebugLog(Boolean(feat.debug_log ?? feat.wp_debug_log));
+      setDebugDisplay(Boolean(feat.debug_display ?? feat.wp_debug_display));
       setSearchIndexing(feat.search_indexing);
       setTakeoverCron(feat.takeover_cron);
       setMaintenanceMode(feat.maintenance_mode);
@@ -286,107 +292,6 @@ export default function WordPress() {
   const [activePort, setActivePort] = useState<number>(80);
   const [sslPort, setSslPort] = useState<number | null>(null);
   const desktop = isDesktopApp();
-
-  // Desktop: Directory SQL discovery & database switch/re-import state
-  const [switchDetectedDbs, setSwitchDetectedDbs] = useState<DetectedDbFile[]>([]);
-  const [switchRootDbs, setSwitchRootDbs] = useState<DetectedDbFile[]>([]);
-  const [switchSitesRootDir, setSwitchSitesRootDir] = useState("");
-  const [switchSiteDir, setSwitchSiteDir] = useState("");
-  const [switchLocalDb, setSwitchLocalDb] = useState<DetectedDbFile | null>(null);
-  const [switchUploadFile, setSwitchUploadFile] = useState<File | null>(null);
-  const [switchSourceUrl, setSwitchSourceUrl] = useState("");
-  const [switchMemoryLimitMb, setSwitchMemoryLimitMb] = useState<number>(1024);
-  const [switchingDb, setSwitchingDb] = useState(false);
-  const [switchSseUrl, setSwitchSseUrl] = useState<string | null>(null);
-  const [switchCompatPrompt, setSwitchCompatPrompt] = useState<{
-    error: string;
-    fixes: string[];
-    targetVersion?: string;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!desktop || tab !== "database" || !id) return;
-    api
-      .post<{
-        dir?: string;
-        sites_dir?: string;
-        files?: DetectedDbFile[];
-        sites_dir_files?: DetectedDbFile[];
-      }>("/desktop/scan-db-files", { site_id: id })
-      .then((res) => {
-        if (res?.dir) setSwitchSiteDir(res.dir);
-        if (res?.sites_dir) setSwitchSitesRootDir(res.sites_dir);
-        setSwitchDetectedDbs(Array.isArray(res?.files) ? res.files : []);
-        setSwitchRootDbs(Array.isArray(res?.sites_dir_files) ? res.sites_dir_files : []);
-      })
-      .catch(() => {});
-  }, [desktop, tab, id]);
-
-  const handleSwitchWordPressDatabase = async (applyCompatFixes = false) => {
-    if (!id || (!switchLocalDb && !switchUploadFile)) return;
-    setSwitchingDb(true);
-    setSwitchSseUrl(null);
-    try {
-      let payload: Record<string, unknown>;
-      if (switchUploadFile) {
-        const contentBase64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-            const raw = typeof reader.result === "string" ? reader.result : "";
-            const idx = raw.indexOf(",");
-            resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
-          };
-          reader.onerror = () => reject(new Error("Failed reading SQL dump"));
-          reader.readAsDataURL(switchUploadFile);
-        });
-        payload = {
-          filename: switchUploadFile.name,
-          content_base64: contentBase64,
-          source_url: switchSourceUrl.trim() || undefined,
-          memory_limit_mb: switchMemoryLimitMb,
-          apply_compat_fixes: applyCompatFixes,
-          stream: true,
-        };
-      } else {
-        payload = {
-          filename: switchLocalDb!.name,
-          local_path: switchLocalDb!.path,
-          source_url: switchSourceUrl.trim() || undefined,
-          memory_limit_mb: switchMemoryLimitMb,
-          apply_compat_fixes: applyCompatFixes,
-          stream: true,
-        };
-      }
-      const res = await api.post<{ ok?: boolean; sse_url?: string }>(
-        `/sites/${id}/wordpress/import-database`,
-        payload
-      );
-      if (res?.sse_url) {
-        setSwitchSseUrl(res.sse_url);
-      } else {
-        showGlobalNotification("success", `Database imported cleanly for ${site?.domain || "site"}`);
-        await loadDbInfo();
-      }
-    } catch (e) {
-      const body = e instanceof ApiError ? (e.body as any) : null;
-      if (body?.requires_compat_confirm) {
-        setSwitchCompatPrompt({
-          error:
-            (body.error as string) ||
-            (e instanceof Error ? e.message : "Database compatibility confirmation required"),
-          fixes: Array.isArray(body.compat_fixes) ? body.compat_fixes : [],
-          targetVersion: body.target_version,
-        });
-      } else {
-        showGlobalNotification(
-          "error",
-          e instanceof Error ? e.message : "Failed importing database"
-        );
-      }
-    } finally {
-      setSwitchingDb(false);
-    }
-  };
 
   useEffect(() => {
     loadData();
@@ -611,9 +516,22 @@ export default function WordPress() {
       if (feature === "pass_protect") setPassProtect(nextVal);
       if (feature === "caching") setNginxCache(nextVal);
       if (feature === "vuln_protect") setVulnProtect(nextVal);
-      showGlobalNotification("success", `${feature.replace(/_/g, " ")} ${nextVal ? "enabled" : "disabled"}`);
+      await loadFeaturesStatus();
+      showGlobalNotification(
+        "success",
+        `${feature.replace(/_/g, " ")} ${nextVal ? "enabled" : "disabled"}`,
+        "WordPress Feature Updated",
+        undefined,
+        { category: "site", target: site?.domain, dedupeKey: `wp-feature:${site?.domain || id}:${feature}` }
+      );
     } catch (e) {
-      showGlobalNotification("error", e instanceof Error ? e.message : `Failed to toggle ${feature}`);
+      showGlobalNotification(
+        "error",
+        e instanceof Error ? e.message : `Failed to toggle ${feature}`,
+        "WordPress Feature Error",
+        undefined,
+        { category: "site", target: site?.domain }
+      );
     }
   };
 
@@ -622,9 +540,16 @@ export default function WordPress() {
     try {
       await api.post(`/sites/${id}/wordpress/maintenance`, { enabled: nextVal });
       setMaintenanceMode(nextVal);
-      showGlobalNotification("success", `Maintenance mode ${nextVal ? "enabled" : "disabled"}`);
+      showGlobalNotification("success", `Maintenance mode ${nextVal ? "enabled" : "disabled"}`, "Maintenance Mode Updated", undefined, {
+        category: "site",
+        target: site?.domain,
+        dedupeKey: `wp-maintenance:${site?.domain || id}`,
+      });
     } catch (e) {
-      showGlobalNotification("error", e instanceof Error ? e.message : "Failed to toggle maintenance mode");
+      showGlobalNotification("error", e instanceof Error ? e.message : "Failed to toggle maintenance mode", "Maintenance Mode Error", undefined, {
+        category: "site",
+        target: site?.domain,
+      });
     }
   };
 
@@ -1309,7 +1234,10 @@ export default function WordPress() {
                           <span className="text-dark-200">Debugging</span>
                           <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="WP_DEBUG directives">ⓘ</span>
                           <button
-                            onClick={() => setShowDebugModal(true)}
+                            onClick={() => {
+                              setDebugEnabledDraft(wpDebug);
+                              setShowDebugModal(true);
+                            }}
                             className="text-dark-400 hover:text-dark-200 transition-colors"
                             title="Debugging settings"
                           >
@@ -1936,110 +1864,24 @@ export default function WordPress() {
                     </div>
                   </div>
 
-                  {desktop && (
-                    <div className="pt-4 border-t border-dark-700/80 space-y-3">
-                      <div>
-                        <h3 className="text-sm font-semibold text-dark-100">
-                          Import or Switch Database from Directories
-                        </h3>
-                        <p className="text-xs text-dark-400 mt-0.5">
-                          Select a different <code className="text-dark-200">.sql</code> / <code className="text-dark-200">.sql.gz</code> / <code className="text-dark-200">.zip</code> / <code className="text-dark-200">.sqlite</code> file from subdirectories or another directory if the current database does not belong to this website.
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <input
-                          type="file"
-                          accept=".sql,.gz,.sql.gz,.zip,.sqlite,.db"
-                          disabled={switchingDb}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0] || null;
-                            setSwitchUploadFile(f);
-                            if (f) setSwitchLocalDb(null);
-                          }}
-                          className="text-xs text-dark-300 file:mr-2.5 file:py-1 file:px-2.5 file:rounded-md file:border file:border-dark-600 file:text-xs file:font-medium file:bg-dark-700 file:text-dark-100 hover:file:bg-dark-600"
-                        />
-                        {switchUploadFile && (
-                          <span className="text-[11px] font-mono text-emerald-300">
-                            {switchUploadFile.name}
-                          </span>
-                        )}
-                      </div>
-
-                      <DirectoryDbSelector
-                        detectedDbFiles={switchDetectedDbs}
-                        otherDirectoryDbFiles={switchRootDbs}
-                        selectedLocalDb={switchLocalDb}
-                        uploadedFile={switchUploadFile}
-                        siteId={id}
-                        siteDir={switchSiteDir}
-                        sitesRootDir={switchSitesRootDir}
-                        disabled={switchingDb}
-                        onSelectLocalDb={(dbItem) => {
-                          setSwitchLocalDb(dbItem);
-                          if (dbItem) {
-                            setSwitchUploadFile(null);
-                            if (!switchSourceUrl && dbItem.detected_site_url) {
-                              setSwitchSourceUrl(dbItem.detected_site_url);
-                            }
-                          }
-                        }}
-                      />
-
-                      {(switchLocalDb || switchUploadFile) && (
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <input
-                            type="url"
-                            value={switchSourceUrl}
-                            onChange={(e) => setSwitchSourceUrl(e.target.value)}
-                            placeholder="Source URL for rewrite (optional)"
-                            className="flex-1 min-w-[200px] px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-100 focus:outline-none focus:border-accent-500"
-                          />
-                          <select
-                            value={switchMemoryLimitMb}
-                            onChange={(e) => setSwitchMemoryLimitMb(parseInt(e.target.value, 10))}
-                            className="px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-100 focus:outline-none focus:border-accent-500"
-                          >
-                            {MEMORY_LIMIT_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {`Memory: ${opt.label}`}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={switchingDb}
-                            onClick={() => handleSwitchWordPressDatabase(false)}
-                            className="px-3.5 py-1.5 rounded bg-rust-500 hover:bg-rust-600 text-white text-xs font-medium disabled:opacity-50"
-                          >
-                            {switchingDb ? "Importing..." : "Import Selected Database"}
-                          </button>
-                        </div>
-                      )}
-
-                      {switchSseUrl && (
-                        <ProvisionLog
-                          sseUrl={switchSseUrl}
-                          title={`Importing Database for ${site?.domain || "WordPress"}...`}
-                          defaultShowLogs={true}
-                          onComplete={(ok, errDetail, compatMeta: ProvisionCompatMeta | undefined) => {
-                            if (ok === false && compatMeta?.requiresCompatConfirm) {
-                              setSwitchCompatPrompt({
-                                error: compatMeta.errorDetail || errDetail || "Compatibility fixes required",
-                                fixes: compatMeta.compatFixes || [],
-                                targetVersion: compatMeta.targetVersion,
-                              });
-                              return;
-                            }
-                            if (ok !== false) {
-                              loadDbInfo();
-                            }
-                          }}
-                          onDismiss={() => setSwitchSseUrl(null)}
-                        />
-                      )}
-                    </div>
-                  )}
+                  <div className="pt-4 border-t border-dark-700/80">
+                    <DatabaseImportPanel
+                      siteId={id!}
+                      domain={site?.domain || ""}
+                      isWordPress={true}
+                      targetUrl={
+                        desktop
+                          ? buildSiteExternalUrl(site?.domain || "", sslPort || activePort, Boolean(sslPort))
+                          : site?.ssl_enabled
+                          ? `https://${site?.domain}`
+                          : `http://${site?.domain}`
+                      }
+                      onImported={() => {
+                        loadData();
+                        loadDbInfo();
+                      }}
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -2749,6 +2591,18 @@ export default function WordPress() {
             <div className="space-y-3 text-xs">
               <label className="flex items-center justify-between p-2 bg-dark-900 rounded border border-dark-700 cursor-pointer">
                 <div>
+                  <div className="font-semibold text-dark-100">WP_DEBUG</div>
+                  <div className="text-[11px] text-dark-400">Enable or disable WordPress debug mode in wp-config.php</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={debugEnabledDraft}
+                  onChange={(e) => setDebugEnabledDraft(e.target.checked)}
+                  className="rounded border-dark-500 bg-dark-800 text-rust-500"
+                />
+              </label>
+              <label className="flex items-center justify-between p-2 bg-dark-900 rounded border border-dark-700 cursor-pointer">
+                <div>
                   <div className="font-semibold text-dark-100">WP_DEBUG_LOG</div>
                   <div className="text-[11px] text-dark-400">Save notices & errors to /wp-content/debug.log</div>
                 </div>
@@ -2781,7 +2635,7 @@ export default function WordPress() {
               </button>
               <button
                 onClick={async () => {
-                  await handleToggleFeature("wp_debug", true, { debug_log: debugLog, debug_display: debugDisplay });
+                  await handleToggleFeature("wp_debug", debugEnabledDraft, { debug_log: debugLog, debug_display: debugDisplay });
                   setShowDebugModal(false);
                 }}
                 className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
@@ -3397,23 +3251,6 @@ export default function WordPress() {
             </div>
           </div>
         </div>
-      )}
-      {switchCompatPrompt && (
-        <ConfirmDialog
-          tone="warn"
-          title="Database Compatibility Confirmation Required"
-          label={`Error on target server${switchCompatPrompt.targetVersion ? ` (${switchCompatPrompt.targetVersion})` : ""}: ${switchCompatPrompt.error}`}
-          consequences={[
-            ...switchCompatPrompt.fixes,
-            "Your original local .sql file is untouched — compatibility fixes apply only to the staged import.",
-          ]}
-          confirmLabel="Apply Compatibility Fixes & Retry"
-          onConfirm={() => {
-            setSwitchCompatPrompt(null);
-            void handleSwitchWordPressDatabase(true);
-          }}
-          onCancel={() => setSwitchCompatPrompt(null)}
-        />
       )}
     </div>
   );

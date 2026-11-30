@@ -184,14 +184,23 @@ function PluginsTab({ sites }: { sites: WPSite[] }) {
     if (siteId) fetchPlugins(siteId);
   }, [siteId, fetchPlugins]);
 
+  const siteDomain = sites.find((s) => s.site_id === siteId)?.domain;
+
   const pluginAction = async (action: "activate" | "deactivate" | "update" | "delete", slug: string) => {
     setActionLoading(`${action}:${slug}`);
     try {
       await api.post(`/sites/${siteId}/wordpress/plugin/${action}`, { name: slug });
-      showGlobalNotification("success", `Plugin ${action}d successfully`);
+      showGlobalNotification("success", `Plugin '${slug}' ${action}d successfully`, "WordPress Plugin Action", undefined, {
+        category: "site",
+        target: siteDomain,
+        dedupeKey: `wp-plugin:${siteDomain || siteId}:${slug}`,
+      });
       await fetchPlugins(siteId);
     } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : `Failed to ${action} plugin`);
+      showGlobalNotification("error", e instanceof ApiError ? e.message : `Failed to ${action} plugin`, "WordPress Plugin Action", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
     } finally {
       setActionLoading(null);
     }
@@ -201,10 +210,17 @@ function PluginsTab({ sites }: { sites: WPSite[] }) {
     setActionLoading("update-all");
     try {
       await api.post(`/sites/${siteId}/wordpress/update/plugins`, {});
-      showGlobalNotification("success", "All plugins updated successfully");
+      showGlobalNotification("success", "All plugins updated successfully", "WordPress Plugin Action", undefined, {
+        category: "site",
+        target: siteDomain,
+        dedupeKey: `wp-plugins-update-all:${siteDomain || siteId}`,
+      });
       await fetchPlugins(siteId);
     } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to update all plugins");
+      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to update all plugins", "WordPress Plugin Action", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
     } finally {
       setActionLoading(null);
     }
@@ -405,14 +421,23 @@ function ThemesTab({ sites }: { sites: WPSite[] }) {
     if (siteId) fetchThemes(siteId);
   }, [siteId, fetchThemes]);
 
+  const siteDomain = sites.find((s) => s.site_id === siteId)?.domain;
+
   const themeAction = async (action: "activate" | "deactivate" | "update" | "delete", slug: string) => {
     setActionLoading(`${action}:${slug}`);
     try {
       const res = await api.post<{ message?: string }>(`/sites/${siteId}/wordpress/theme/${action}`, { name: slug });
-      showGlobalNotification("success", res?.message || `Theme ${action}d successfully`);
+      showGlobalNotification("success", res?.message || `Theme '${slug}' ${action}d successfully`, "WordPress Theme Action", undefined, {
+        category: "site",
+        target: siteDomain,
+        dedupeKey: `wp-theme:${siteDomain || siteId}:${slug}`,
+      });
       await fetchThemes(siteId);
     } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : `Failed to ${action} theme`);
+      showGlobalNotification("error", e instanceof ApiError ? e.message : `Failed to ${action} theme`, "WordPress Theme Action", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
     } finally {
       setActionLoading(null);
     }
@@ -422,10 +447,17 @@ function ThemesTab({ sites }: { sites: WPSite[] }) {
     setActionLoading("update-all");
     try {
       await api.post(`/sites/${siteId}/wordpress/update/themes`, {});
-      showGlobalNotification("success", "All themes updated successfully");
+      showGlobalNotification("success", "All themes updated successfully", "WordPress Theme Action", undefined, {
+        category: "site",
+        target: siteDomain,
+        dedupeKey: `wp-themes-update-all:${siteDomain || siteId}`,
+      });
       await fetchThemes(siteId);
     } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to update all themes");
+      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to update all themes", "WordPress Theme Action", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
     } finally {
       setActionLoading(null);
     }
@@ -638,15 +670,24 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
     setNewPassword("");
   }, [siteId]);
 
+  const siteDomain = sites.find((s) => s.site_id === siteId)?.domain;
+
   const toggleMaintenance = async () => {
     const newState = !maintenanceEnabled;
     setMaintenanceLoading(true);
     try {
       await api.post(`/sites/${siteId}/wordpress/maintenance`, { enabled: newState });
       setMaintenanceEnabled(newState);
-      showGlobalNotification("success", `Maintenance mode ${newState ? "enabled" : "disabled"}`);
+      showGlobalNotification("success", `Maintenance mode ${newState ? "enabled" : "disabled"}`, "Maintenance Mode Updated", undefined, {
+        category: "site",
+        target: siteDomain,
+        dedupeKey: `wp-maintenance:${siteDomain || siteId}`,
+      });
     } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to toggle maintenance mode");
+      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to toggle maintenance mode", "Maintenance Mode Error", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
     } finally {
       setMaintenanceLoading(false);
     }
@@ -658,9 +699,16 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
       await api.post(`/sites/${siteId}/wordpress/clear-cache`, {});
       const now = new Date().toISOString();
       setLastClearedAt(now);
-      showGlobalNotification("success", "All caches cleared successfully");
+      showGlobalNotification("success", "All caches cleared successfully", "Cache Cleared", undefined, {
+        category: "site",
+        target: siteDomain,
+        dedupeKey: `wp-cache:${siteDomain || siteId}`,
+      });
     } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to clear cache");
+      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to clear cache", "Cache Clear Failed", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
     } finally {
       setCacheLoading(false);
     }
@@ -672,9 +720,16 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
     try {
       const res = await api.post<OptimizeResult>(`/sites/${siteId}/wordpress/optimize-db`, {});
       setOptimizeResult(res);
-      showGlobalNotification("success", res.message ?? `Database optimized (${res.tables_optimized ?? 0} tables)`);
+      showGlobalNotification("success", res.message ?? `Database optimized (${res.tables_optimized ?? 0} tables)`, "Database Optimized", undefined, {
+        category: "site",
+        target: siteDomain,
+        dedupeKey: `wp-opt-db:${siteDomain || siteId}`,
+      });
     } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to optimize database");
+      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to optimize database", "Database Optimization Failed", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
     } finally {
       setOptimizeLoading(false);
     }
@@ -695,12 +750,21 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
       });
       setSrResult(res);
       if (srDryRun) {
-        showGlobalNotification("info", `Dry run complete — ${res.matches ?? 0} match(es) found`);
+        showGlobalNotification("info", `Dry run complete — ${res.matches ?? 0} match(es) found`, "Search & Replace", undefined, {
+          category: "site",
+          target: siteDomain,
+        });
       } else {
-        showGlobalNotification("success", `Search & replace complete — ${res.replacements ?? 0} replacement(s) made`);
+        showGlobalNotification("success", `Search & replace complete — ${res.replacements ?? 0} replacement(s) made`, "Search & Replace", undefined, {
+          category: "site",
+          target: siteDomain,
+        });
       }
     } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Search & replace failed");
+      showGlobalNotification("error", e instanceof ApiError ? e.message : "Search & replace failed", "Search & Replace Error", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
     } finally {
       setSrLoading(false);
     }
@@ -722,10 +786,16 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
     setResetLoading(true);
     try {
       await api.post(`/sites/${siteId}/wordpress/reset-admin-password`, { new_password: newPassword });
-      showGlobalNotification("success", "Admin password reset successfully");
+      showGlobalNotification("success", "Admin password reset successfully", "Password Reset", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
       setNewPassword("");
     } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to reset admin password");
+      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to reset admin password", "Password Reset Error", undefined, {
+        category: "site",
+        target: siteDomain,
+      });
     } finally {
       setResetLoading(false);
     }
