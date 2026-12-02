@@ -712,6 +712,36 @@ pub async fn handle_router_request(req: axum::extract::Request, state: Arc<AppSt
     resp
 }
 
+async fn ensure_worker_port_on_demand(
+    state: &Arc<AppState>,
+    site: &crate::state::LocalSite,
+) -> Option<u16> {
+    if let Some(port) = state.get_site_worker_port(&site.domain) {
+        state.touch_site_activity(&site.domain);
+        return Some(port);
+    }
+    if !state.is_on_demand_mode() {
+        return None;
+    }
+    let wake_lock = state.domain_wake_lock(&site.domain);
+    let _guard = wake_lock.lock().await;
+    if let Some(port) = state.get_site_worker_port(&site.domain) {
+        state.touch_site_activity(&site.domain);
+        return Some(port);
+    }
+    let st_clone = state.clone();
+    let site_clone = site.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        st_clone.spawn_site_worker(&site_clone);
+    })
+    .await;
+    let port = state.get_site_worker_port(&site.domain);
+    if port.is_some() {
+        state.touch_site_activity(&site.domain);
+    }
+    port
+}
+
 async fn route_matched_site_request(
     req: axum::extract::Request,
     state: &Arc<AppState>,
@@ -721,6 +751,8 @@ async fn route_matched_site_request(
     if site.status.eq_ignore_ascii_case("stopped") {
         return render_stopped_page(&site.domain);
     }
+
+    state.touch_site_activity(&site.domain);
 
     // 4b. Enforce HTTP Basic Password Protection when enabled for this site
     if let Some((expected_user, expected_hash)) = state.get_site_pass_protect(&site.domain) {
@@ -776,7 +808,12 @@ async fn route_matched_site_request(
 
     // Proxying runtimes (Node.js / Reverse Proxy) forward all requests to their local process/target
     if site.runtime == "node" || site.runtime == "proxy" {
-        if let Some(port) = worker_port {
+        let port_opt = if site.runtime == "node" {
+            ensure_worker_port_on_demand(state, site).await
+        } else {
+            worker_port
+        };
+        if let Some(port) = port_opt {
             return proxy_to_worker(port, &path_and_query_str, req).await;
         } else {
             return render_error_page(
@@ -799,7 +836,7 @@ async fn route_matched_site_request(
             .unwrap_or(false);
 
         if is_php {
-            if let Some(port) = worker_port {
+            if let Some(port) = ensure_worker_port_on_demand(state, site).await {
                 return proxy_to_worker(port, &path_and_query_str, req).await;
             } else {
                 return render_error_page(
@@ -838,7 +875,7 @@ async fn route_matched_site_request(
         let index_html = target_path.join("index.html");
 
         if index_php.is_file() {
-            if let Some(port) = worker_port {
+            if let Some(port) = ensure_worker_port_on_demand(state, site).await {
                 // Preserve the original URI ("/" or "/wp-admin/") instead of rewriting to
                 // "/index.php", otherwise WordPress canonical redirects emit an infinite 301 loop.
                 return proxy_to_worker(port, &path_and_query_str, req).await;
@@ -873,7 +910,12 @@ async fn route_matched_site_request(
     }
 
     // Path does not exist as file or directory on disk
-    if let Some(port) = worker_port {
+    let fallback_port = if site.runtime == "php" {
+        ensure_worker_port_on_demand(state, site).await
+    } else {
+        worker_port
+    };
+    if let Some(port) = fallback_port {
         proxy_to_worker(port, &path_and_query_str, req).await
     } else {
         Response::builder()
@@ -1626,6 +1668,48 @@ Active Connections
         assert!(combined.contains("data: chunk2"));
 
         worker_task.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_on_demand_worker_wake_and_idle_sleep() {
+        use std::sync::Arc;
+        if crate::state::find_php_binary(None).is_none() {
+            return;
+        }
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_ondemand_{}", uuid::Uuid::new_v4()));
+        let state = Arc::new(AppState::new_with_dirs(temp_dir.join("config"), temp_dir.join("sites")));
+        let mut updates = std::collections::HashMap::new();
+        updates.insert("site_startup_mode".to_string(), "on_demand".to_string());
+        state.update_settings(updates);
+
+        let site = state.create_site("lazy-wake.test", Some("8.3")).unwrap();
+        std::fs::write(Path::new(&site.document_root).join("index.php"), "<?php echo 'WOKEN_OK'; ?>").unwrap();
+
+        // Startup reconcile in on_demand mode must NOT spawn workers upfront
+        state.reconcile_startup_sites();
+        assert!(state.get_site_worker_port(&site.domain).is_none());
+        assert_eq!(state.count_running_worker_sites(), (0, 0));
+
+        // First HTTP request transparently wakes the worker
+        let req = axum::http::Request::builder()
+            .header("host", "lazy-wake.test")
+            .uri("/")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = handle_router_request(req, state.clone()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let b = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&b).contains("WOKEN_OK"));
+        assert!(state.get_site_worker_port(&site.domain).is_some());
+
+        // Idle sweep with zero threshold sleeps the running worker while keeping site active
+        let slept = state.sleep_idle_sites(std::time::Duration::ZERO);
+        assert!(slept.contains(&site.domain));
+        assert!(state.get_site_worker_port(&site.domain).is_none());
+        assert_eq!(state.get_site(&site.id).unwrap().status, "active");
+
+        let _ = state.stop_site(&site.id);
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

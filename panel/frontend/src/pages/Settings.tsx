@@ -5,6 +5,7 @@ import { api } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
 import PhpVersionPicker from "../components/PhpVersionPicker";
 import AgentExposureCard from "../components/AgentExposureCard";
+import DesktopStorageCard from "../components/DesktopStorageCard";
 import { isDesktopApp } from "../utils/desktop";
 import UpdatesContent from "./Updates";
 import { timeAgo } from "../utils/format";
@@ -201,9 +202,15 @@ export default function Settings() {
     process_name?: string | null;
     display_name?: string | null;
   } | null>(null);
-  const [clearingCache, setClearingCache] = useState(false);
   const [minimizeToTray, setMinimizeToTray] = useState(true);
   const [launchAtStartup, setLaunchAtStartup] = useState(false);
+  const [autoCleanupSafeFiles, setAutoCleanupSafeFiles] = useState(true);
+  const [autoCleanupDownloadCache, setAutoCleanupDownloadCache] = useState(false);
+  const [autoCleanupWebviewCache, setAutoCleanupWebviewCache] = useState(false);
+  const [storageRefreshTrigger, setStorageRefreshTrigger] = useState(0);
+  const [siteStartupMode, setSiteStartupMode] = useState("on_demand");
+  const [siteIdleSleepMinutes, setSiteIdleSleepMinutes] = useState("15");
+  const [sleepingWorkers, setSleepingWorkers] = useState(false);
   const [desktopUpdateInfo, setDesktopUpdateInfo] = useState<{
     current_version?: string;
     update_available?: boolean;
@@ -340,6 +347,11 @@ export default function Settings() {
       if (desktop) {
         setMinimizeToTray(data.minimize_to_tray !== "false");
         setLaunchAtStartup(data.launch_at_startup === "true");
+        setAutoCleanupSafeFiles(data.auto_cleanup_safe_files !== "false");
+        setAutoCleanupDownloadCache(data.auto_cleanup_download_cache === "true");
+        setAutoCleanupWebviewCache(data.auto_cleanup_webview_cache === "true");
+        if (data.site_startup_mode) setSiteStartupMode(data.site_startup_mode);
+        if (data.site_idle_sleep_minutes) setSiteIdleSleepMinutes(data.site_idle_sleep_minutes);
         api.get<typeof desktopSvcStatus>("/services/install-status").then(setDesktopSvcStatus).catch(() => {});
         api.get<typeof desktopPortInfo>("/system/ports/conflict").then(setDesktopPortInfo).catch(() => {});
         api.get<typeof desktopUpdateInfo>("/telemetry/update-status").then(setDesktopUpdateInfo).catch(() => {});
@@ -575,6 +587,9 @@ export default function Settings() {
         payload.default_sites_dir = defaultSitesDir.trim();
       }
       await api.put("/settings", payload);
+      if (desktop) {
+        setStorageRefreshTrigger((n) => n + 1);
+      }
       setMessage({ text: "General settings saved", type: "success" });
     } catch (e) {
       setMessage({
@@ -808,7 +823,7 @@ export default function Settings() {
                   placeholder="C:\Users\...\DockPanel\sites"
                 />
                 <p className="text-xs text-dark-300 mt-1">
-                  Default parent folder where new local websites are created on disk (you can also override per site).
+                  Default parent folder where local websites and all database files (<code>.dockpanel-db</code>) are stored. Changing this folder moves your databases automatically.
                 </p>
               </div>
             )}
@@ -1281,37 +1296,34 @@ export default function Settings() {
           </div>
         </div>
 
-        {/* Feature #9: Disk Cleanup / Desktop Download Cache */}
+        {/* Feature #9: Disk Cleanup / Desktop Storage, Cache & Auto-Cleanup */}
         {desktop ? (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
-          <div className="px-5 py-3 border-b border-dark-600">
-            <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Download Cache</h3>
-          </div>
-          <div className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-sm text-dark-100">Clear WordPress &amp; PHP download cache</p>
-              <p className="text-xs text-dark-300 mt-0.5">Removes cached WordPress/PHP archives in %APPDATA%\DockPanel\cache</p>
-            </div>
-            <button
-              disabled={clearingCache}
-              onClick={async () => {
-                setClearingCache(true);
-                try {
-                  const res = await api.post<{ cleared_bytes?: number }>("/desktop/clear-cache", {});
-                  const kb = Math.round((res?.cleared_bytes || 0) / 1024);
-                  setMessage({ text: `Cleared ${kb} KB from DockPanel download cache`, type: "success" });
-                } catch (e) {
-                  setMessage({ text: e instanceof Error ? e.message : "Failed to clear cache", type: "error" });
-                } finally {
-                  setClearingCache(false);
-                }
-              }}
-              className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50"
-            >
-              {clearingCache ? "Clearing..." : "Clear Cache"}
-            </button>
-          </div>
-        </div>
+        <DesktopStorageCard
+          autoCleanupSafeFiles={autoCleanupSafeFiles}
+          autoCleanupDownloadCache={autoCleanupDownloadCache}
+          autoCleanupWebviewCache={autoCleanupWebviewCache}
+          refreshTrigger={storageRefreshTrigger}
+          onMessage={setMessage}
+          onToggleSetting={async (key, next) => {
+            const setters: Record<string, (v: boolean) => void> = {
+              auto_cleanup_safe_files: setAutoCleanupSafeFiles,
+              auto_cleanup_download_cache: setAutoCleanupDownloadCache,
+              auto_cleanup_webview_cache: setAutoCleanupWebviewCache,
+            };
+            const apply = setters[key];
+            apply?.(next);
+            try {
+              await api.put("/settings", { [key]: next ? "true" : "false" });
+              setMessage({ text: "Auto-cleanup preference saved", type: "success" });
+            } catch (err) {
+              apply?.(!next);
+              setMessage({
+                text: err instanceof Error ? err.message : "Failed saving preference",
+                type: "error",
+              });
+            }
+          }}
+        />
         ) : (<>
         {/* Feature #9: Disk Cleanup */}
         <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
@@ -3015,6 +3027,105 @@ export default function Settings() {
                     :{p}
                   </button>
                 ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
+            <div className="px-5 py-3 border-b border-dark-600 flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Site Workers &amp; Resource Optimization</h3>
+                <p className="text-xs text-dark-200 mt-0.5">Save CPU &amp; RAM by starting PHP/Node workers only when visited and sleeping idle sites automatically</p>
+              </div>
+              <button
+                type="button"
+                disabled={sleepingWorkers}
+                onClick={async () => {
+                  setSleepingWorkers(true);
+                  try {
+                    const res = await api.post<{ slept_sites?: number }>("/desktop/sleep-workers", {});
+                    setMessage({
+                      text: `Put ${res?.slept_sites ?? 0} running site(s) to sleep (auto-wakes on next visit)`,
+                      type: "success",
+                    });
+                  } catch (e) {
+                    setMessage({ text: e instanceof Error ? e.message : "Failed sleeping workers", type: "error" });
+                  } finally {
+                    setSleepingWorkers(false);
+                  }
+                }}
+                className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded-lg text-xs font-medium disabled:opacity-50"
+              >
+                {sleepingWorkers ? "Sleeping..." : "Sleep All Workers Now"}
+              </button>
+            </div>
+            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="border border-dark-500 bg-dark-900/50 p-4 rounded-lg space-y-1.5">
+                <label htmlFor="site_startup_mode" className="block text-sm font-medium text-dark-50">
+                  Site Startup Mode
+                </label>
+                <select
+                  id="site_startup_mode"
+                  value={siteStartupMode}
+                  onChange={async (e) => {
+                    const next = e.target.value;
+                    setSiteStartupMode(next);
+                    try {
+                      await api.put("/settings", { site_startup_mode: next });
+                      setMessage({
+                        text:
+                          next === "on_demand"
+                            ? "On-demand mode enabled: sites wake automatically on first visit"
+                            : "All-active mode enabled: active sites start at app launch",
+                        type: "success",
+                      });
+                    } catch (err) {
+                      setMessage({ text: err instanceof Error ? err.message : "Failed saving startup mode", type: "error" });
+                    }
+                  }}
+                  className="w-full px-3 py-1.5 bg-dark-800 border border-dark-600 rounded-lg text-xs text-dark-100"
+                >
+                  <option value="on_demand">On-Demand (Recommended — 0 idle RAM at launch)</option>
+                  <option value="all_active">Start All Active Sites at Launch</option>
+                </select>
+                <p className="text-[11px] text-dark-300">
+                  On-demand launches PHP/Node processes only when a site is requested in your browser.
+                </p>
+              </div>
+              <div className="border border-dark-500 bg-dark-900/50 p-4 rounded-lg space-y-1.5">
+                <label htmlFor="site_idle_sleep_minutes" className="block text-sm font-medium text-dark-50">
+                  Auto-Sleep Idle Sites After
+                </label>
+                <select
+                  id="site_idle_sleep_minutes"
+                  value={siteIdleSleepMinutes}
+                  onChange={async (e) => {
+                    const next = e.target.value;
+                    setSiteIdleSleepMinutes(next);
+                    try {
+                      await api.put("/settings", { site_idle_sleep_minutes: next });
+                      setMessage({
+                        text:
+                          next === "0"
+                            ? "Idle auto-sleep disabled"
+                            : `Idle sites will auto-sleep after ${next} minutes`,
+                        type: "success",
+                      });
+                    } catch (err) {
+                      setMessage({ text: err instanceof Error ? err.message : "Failed saving idle timeout", type: "error" });
+                    }
+                  }}
+                  className="w-full px-3 py-1.5 bg-dark-800 border border-dark-600 rounded-lg text-xs text-dark-100"
+                >
+                  <option value="5">5 minutes</option>
+                  <option value="15">15 minutes (Recommended)</option>
+                  <option value="30">30 minutes</option>
+                  <option value="60">60 minutes</option>
+                  <option value="0">Never</option>
+                </select>
+                <p className="text-[11px] text-dark-300">
+                  Frees PHP/Node worker RAM when idle without stopping the site (wakes automatically on visit).
+                </p>
               </div>
             </div>
           </div>

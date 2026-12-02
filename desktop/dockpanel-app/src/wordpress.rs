@@ -140,6 +140,10 @@ fn parse_php_quoted_literal(content: &str, start: usize) -> Option<(String, usiz
     None
 }
 
+pub fn has_wp_config_constant(content: &str, key: &str) -> bool {
+    !find_wp_config_define_spans(content, key).is_empty()
+}
+
 fn find_wp_config_define_spans(content: &str, key: &str) -> Vec<WpDefineSpan> {
     let bytes = content.as_bytes();
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';

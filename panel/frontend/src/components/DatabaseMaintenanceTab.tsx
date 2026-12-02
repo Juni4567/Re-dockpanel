@@ -68,6 +68,25 @@ interface PruneReport {
   breakdown: Record<string, number>;
 }
 
+interface DeepBloatAnalysis {
+  database_id: string;
+  database_name: string;
+  engine: string;
+  total_bytes: number;
+  wp_detected: boolean;
+  table_prefix?: string;
+  post_types: Array<{ post_type: string; post_status: string; count: number }>;
+  top_meta_keys: Array<{ meta_key: string; count: number; value_bytes: number }>;
+  categories: Array<{
+    id: string;
+    label: string;
+    count: number;
+    total_completed?: number;
+    safe_for_local_dev: boolean;
+    description: string;
+  }>;
+}
+
 function fmtBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
   if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`;
@@ -107,6 +126,17 @@ export default function DatabaseMaintenanceTab({
   const [keepDumps, setKeepDumps] = useState(3);
   const [olderThanDays, setOlderThanDays] = useState(30);
   const [confirmTruncate, setConfirmTruncate] = useState(false);
+  const [deepAnalysis, setDeepAnalysis] = useState<DeepBloatAnalysis | null>(null);
+  const [deepLoading, setDeepLoading] = useState(false);
+  const [keepRecentOrders, setKeepRecentOrders] = useState(100);
+  const [deepSelected, setDeepSelected] = useState<string[]>([
+    "wc_cancelled_failed_orders",
+    "wc_order_notes",
+    "plugin_locks",
+    "action_scheduler",
+    "wc_sessions",
+  ]);
+  const [confirmDeepClean, setConfirmDeepClean] = useState(false);
 
   const loadHealth = useCallback(async () => {
     setLoading(true);
@@ -161,6 +191,66 @@ export default function DatabaseMaintenanceTab({
         target: databaseName,
       });
       showGlobalNotification("error", info.message, "Optimization Failed", info.details, info.meta);
+    } finally {
+      setRunningAction(null);
+    }
+  };
+
+  const runDeepAnalyze = async () => {
+    setDeepLoading(true);
+    try {
+      const data = await api.get<DeepBloatAnalysis>(
+        `/databases/${databaseId}/analyze-bloat?keep_recent_orders=${keepRecentOrders}`
+      );
+      setDeepAnalysis(data);
+    } catch (err) {
+      const info = buildAlertDetails(err, {
+        context: `Deep bloat analysis for ${databaseName}`,
+        fallback: "Deep bloat analysis failed",
+        category: "database",
+        target: databaseName,
+      });
+      showGlobalNotification("error", info.message, "Analysis Failed", info.details, info.meta);
+    } finally {
+      setDeepLoading(false);
+    }
+  };
+
+  const runDeepPrune = async (dryRun: boolean) => {
+    if (deepSelected.length === 0) return;
+    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    setRunningAction(dryRun ? "deep-dry" : "deep-prune");
+    try {
+      const res = await api.post<PruneReport>(`/databases/${databaseId}/prune`, {
+        dry_run: dryRun,
+        categories: deepSelected,
+        keep_recent_orders: keepRecentOrders,
+        optimize_after: !dryRun && optimizeAfterPrune,
+      });
+      const durationMs = Math.max(1, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt));
+      setLastPruneReport(res);
+      showGlobalNotification(
+        dryRun ? "info" : "success",
+        dryRun
+          ? `Dry-run: ${res.rows_deleted.toLocaleString()} item(s) matched in ${databaseName}`
+          : `Deep-cleaned ${res.rows_deleted.toLocaleString()} row(s) in ${databaseName} (reclaimed ${fmtBytes(res.reclaimed_bytes)})`,
+        dryRun ? "Deep Cleanup Preview" : "Deep Table Cleanup Done",
+        `Database:  ${databaseName}\nRows:      ${res.rows_deleted.toLocaleString()}\nReclaimed: ${fmtBytes(res.reclaimed_bytes)}\nOptimized: ${res.optimized ? "Yes" : "No"}\nBreakdown: ${JSON.stringify(res.breakdown)}\nElapsed:   ${durationMs}ms`,
+        { category: "database", target: databaseName, statusCode: 200, durationMs }
+      );
+      if (!dryRun) {
+        await loadHealth();
+        await runDeepAnalyze();
+        onChanged?.();
+      }
+    } catch (err) {
+      const info = buildAlertDetails(err, {
+        context: `Deep cleanup on ${databaseName}`,
+        fallback: "Deep cleanup failed",
+        category: "database",
+        target: databaseName,
+      });
+      showGlobalNotification("error", info.message, "Deep Cleanup Failed", info.details, info.meta);
     } finally {
       setRunningAction(null);
     }
@@ -456,7 +546,143 @@ export default function DatabaseMaintenanceTab({
           {lastPruneReport && (
             <div className="p-2.5 rounded bg-dark-800 border border-dark-600 text-xs font-mono text-dark-200">
               {lastPruneReport.dry_run ? "[DRY RUN] " : ""}
-              Rows: {lastPruneReport.rows_deleted} · Dumps pruned: {lastPruneReport.dumps_deleted} · Reclaimed: {fmtBytes(lastPruneReport.reclaimed_bytes)}
+              Rows: {lastPruneReport.rows_deleted.toLocaleString()} · Dumps pruned: {lastPruneReport.dumps_deleted} · Reclaimed: {fmtBytes(lastPruneReport.reclaimed_bytes)}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Deep Large-Table & WooCommerce Analyzer */}
+      {wp.detected && (
+        <div className="p-4 rounded-lg bg-dark-900/60 border border-dark-700 space-y-3">
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div>
+              <h3 className="text-sm font-semibold text-dark-100">
+                Deep Large-Table &amp; WooCommerce Bloat Analyzer
+              </h3>
+              <p className="text-xs text-dark-400 mt-0.5">
+                Inspects multi-million-row <code>wp_postmeta</code>, order notes, plugin locks &amp; WooCommerce orders for safe local-dev cleanup.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <label className="flex items-center gap-1.5 text-xs text-dark-300">
+                Keep newest orders:
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={keepRecentOrders}
+                  onChange={(e) => setKeepRecentOrders(Math.max(0, parseInt(e.target.value) || 0))}
+                  className="w-20 px-2 py-1 bg-dark-800 border border-dark-600 rounded text-dark-100 font-mono text-xs"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={deepLoading || !!runningAction}
+                onClick={runDeepAnalyze}
+                className="px-3.5 py-1.5 rounded-lg bg-rust-500 hover:bg-rust-600 text-white text-xs font-medium disabled:opacity-50"
+              >
+                {deepLoading ? "Analyzing..." : deepAnalysis ? "Re-Analyze Tables" : "Analyze Large Tables"}
+              </button>
+            </div>
+          </div>
+
+          {deepAnalysis && (
+            <div className="space-y-3 pt-1">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div className="p-3 rounded-lg bg-dark-850 border border-dark-700 space-y-1.5">
+                  <div className="text-[11px] font-mono uppercase text-dark-400">Top Post Types &amp; Statuses</div>
+                  <div className="max-h-40 overflow-y-auto divide-y divide-dark-800 text-xs">
+                    {deepAnalysis.post_types.map((pt, i) => (
+                      <div key={i} className="py-1 flex items-center justify-between gap-2 font-mono">
+                        <span className="text-dark-200 truncate">
+                          {pt.post_type} <span className="text-dark-400">({pt.post_status})</span>
+                        </span>
+                        <span className="text-dark-100 shrink-0">{pt.count.toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-dark-850 border border-dark-700 space-y-1.5">
+                  <div className="text-[11px] font-mono uppercase text-dark-400">Top wp_postmeta Keys</div>
+                  <div className="max-h-40 overflow-y-auto divide-y divide-dark-800 text-xs">
+                    {deepAnalysis.top_meta_keys.map((mk, i) => (
+                      <div key={i} className="py-1 flex items-center justify-between gap-2 font-mono">
+                        <span className="text-dark-200 truncate">{mk.meta_key || "(empty)"}</span>
+                        <span className="text-dark-300 shrink-0">
+                          {mk.count.toLocaleString()} ({fmtBytes(mk.value_bytes)})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-mono uppercase text-dark-400">
+                  Safe Local-Dev Cleanup Targets (Cascades &amp; Compacts Automatically)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {deepAnalysis.categories.map((cat) => {
+                    const checked = deepSelected.includes(cat.id);
+                    return (
+                      <label
+                        key={cat.id}
+                        className={`flex items-start justify-between gap-2 p-2.5 rounded-lg border text-xs cursor-pointer ${
+                          checked
+                            ? "bg-dark-800 border-rust-500/40 text-dark-100"
+                            : "bg-dark-900/70 border-dark-700 text-dark-400"
+                        }`}
+                      >
+                        <span className="flex items-start gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setDeepSelected((prev) =>
+                                prev.includes(cat.id)
+                                  ? prev.filter((x) => x !== cat.id)
+                                  : [...prev, cat.id]
+                              )
+                            }
+                            className="mt-0.5 rounded border-dark-600 bg-dark-800 text-rust-500"
+                          />
+                          <span className="min-w-0">
+                            <span className="block font-medium text-dark-100">{cat.label}</span>
+                            <span className="block text-[11px] text-dark-400 mt-0.5">{cat.description}</span>
+                          </span>
+                        </span>
+                        <span
+                          className={`font-mono px-1.5 py-0.5 rounded text-[11px] shrink-0 ${
+                            cat.count > 0 ? "bg-warn-500/15 text-warn-400" : "bg-dark-700 text-dark-400"
+                          }`}
+                        >
+                          {cat.count.toLocaleString()}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={!!runningAction || deepSelected.length === 0}
+                    onClick={() => runDeepPrune(true)}
+                    className="px-3 py-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 border border-dark-600 text-dark-200 text-xs disabled:opacity-50"
+                  >
+                    {runningAction === "deep-dry" ? "Scanning..." : "Preview Dry-Run"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!!runningAction || deepSelected.length === 0}
+                    onClick={() => setConfirmDeepClean(true)}
+                    className="px-3.5 py-1.5 rounded-lg bg-rust-500 hover:bg-rust-600 text-white text-xs font-medium disabled:opacity-50"
+                  >
+                    {runningAction === "deep-prune" ? "Cleaning & Compacting..." : "Clean Selected & Compact"}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -620,6 +846,29 @@ export default function DatabaseMaintenanceTab({
             runPrune(false, { truncateSelected: true });
           }}
           onCancel={() => setConfirmTruncate(false)}
+        />
+      )}
+
+      {confirmDeepClean && (
+        <ConfirmDialog
+          title="Clean WooCommerce & Large-Table Bloat"
+          label={`Delete selected bloat categories from ${databaseName}?`}
+          consequences={[
+            `Selected targets: ${deepSelected.join(", ")}`,
+            deepSelected.includes("wc_old_completed_orders")
+              ? `Keeps only the newest ${keepRecentOrders} completed orders; older orders and their postmeta/items will be deleted.`
+              : "Pages, blog posts, products, users, and active settings are preserved.",
+            optimizeAfterPrune
+              ? "OPTIMIZE TABLE will run automatically afterward to shrink .ibd files on disk."
+              : "Run Optimize afterward to shrink .ibd files on disk.",
+          ]}
+          confirmLabel="Clean & Compact"
+          tone="danger"
+          onConfirm={() => {
+            setConfirmDeepClean(false);
+            runDeepPrune(false);
+          }}
+          onCancel={() => setConfirmDeepClean(false)}
         />
       )}
     </div>

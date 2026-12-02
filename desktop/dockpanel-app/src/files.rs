@@ -195,17 +195,87 @@ pub fn delete_entry(base_dir: &Path, rel_path: &str) -> Result<(), String> {
     }
 }
 
-pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+fn should_skip_clone_rel_path(rel_unix: &str, name: &str, is_dir: bool, skip_caches: bool) -> bool {
+    let lower_name = name.to_ascii_lowercase();
+    if is_dir && lower_name == ".dockpanel-db" {
+        return true;
+    }
+    if !skip_caches {
+        return false;
+    }
+    let lower_rel = rel_unix.to_ascii_lowercase();
+    if is_dir {
+        const SKIP_DIR_SUFFIXES: &[&str] = &[
+            "wp-content/cache",
+            "wp-content/litespeed",
+            "wp-content/wp-rocket-config",
+            "wp-content/et-cache",
+            "storage/framework/cache/data",
+            "storage/framework/views",
+            "storage/logs",
+            ".next/cache",
+            "node_modules/.cache",
+        ];
+        if SKIP_DIR_SUFFIXES.iter().any(|p| lower_rel == *p) {
+            return true;
+        }
+    } else if lower_name.ends_with(".tmp")
+        || lower_name.ends_with(".log")
+        || lower_rel == "wp-content/debug.log"
+    {
+        return true;
+    }
+    false
+}
+
+fn copy_dir_filtered_inner(
+    root: &Path,
+    src: &Path,
+    dst: &Path,
+    skip_caches: bool,
+) -> Result<(usize, u64), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Failed creating '{}': {}", dst.display(), e))?;
+    let mut files_copied = 0usize;
+    let mut bytes_copied = 0u64;
+    let entries = fs::read_dir(src).map_err(|e| format!("Failed reading '{}': {}", src.display(), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed reading directory entry in '{}': {}", src.display(), e))?;
+        let path = entry.path();
+        let ftype = entry.file_type().map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        let rel_unix = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        let is_dir = ftype.is_dir();
+        if should_skip_clone_rel_path(&rel_unix, &name, is_dir, skip_caches) {
+            continue;
+        }
+
         let target = dst.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), target).map_err(|e| e.to_string())?;
+        if is_dir {
+            let (sub_files, sub_bytes) = copy_dir_filtered_inner(root, &path, &target, skip_caches)?;
+            files_copied += sub_files;
+            bytes_copied = bytes_copied.saturating_add(sub_bytes);
+        } else if ftype.is_file() {
+            let n = fs::copy(&path, &target).map_err(|e| {
+                format!("Failed copying '{}' -> '{}': {}", path.display(), target.display(), e)
+            })?;
+            files_copied += 1;
+            bytes_copied = bytes_copied.saturating_add(n);
         }
     }
-    Ok(())
+    Ok((files_copied, bytes_copied))
+}
+
+pub fn copy_dir_filtered(src: &Path, dst: &Path, skip_caches: bool) -> Result<(usize, u64), String> {
+    copy_dir_filtered_inner(src, src, dst, skip_caches)
+}
+
+pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_dir_filtered(src, dst, false).map(|_| ())
 }
 
 pub fn copy_or_move(base_dir: &Path, sources: &[String], dest_dir: &str, move_items: bool) -> Result<(), String> {
@@ -345,6 +415,33 @@ mod tests {
 
         delete_entry(&temp_dir, "assets").unwrap();
         assert!(list_dir(&temp_dir, ".").unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_copy_dir_filtered_skips_caches_logs_and_internal_db_dir() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_copy_filter_{}", uuid::Uuid::new_v4()));
+        let src = temp_dir.join("src");
+        let dst = temp_dir.join("dst");
+        fs::create_dir_all(src.join("wp-content/uploads/2026")).unwrap();
+        fs::create_dir_all(src.join("wp-content/cache/page")).unwrap();
+        fs::create_dir_all(src.join(".dockpanel-db/mariadb-data")).unwrap();
+
+        fs::write(src.join("wp-config.php"), "<?php // cfg").unwrap();
+        fs::write(src.join("wp-content/uploads/2026/hero.jpg"), b"imgbytes").unwrap();
+        fs::write(src.join("wp-content/cache/page/cached.html"), "cached").unwrap();
+        fs::write(src.join("wp-content/debug.log"), "noisy log").unwrap();
+        fs::write(src.join(".dockpanel-db/mariadb-data/ibdata1"), "db").unwrap();
+
+        let (count, bytes) = copy_dir_filtered(&src, &dst, true).unwrap();
+        assert_eq!(count, 2);
+        assert!(bytes > 0);
+        assert!(dst.join("wp-config.php").is_file());
+        assert!(dst.join("wp-content/uploads/2026/hero.jpg").is_file());
+        assert!(!dst.join("wp-content/cache").exists());
+        assert!(!dst.join("wp-content/debug.log").exists());
+        assert!(!dst.join(".dockpanel-db").exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

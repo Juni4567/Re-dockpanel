@@ -223,6 +223,8 @@ pub struct AppState {
     pub worker_ports: Arc<Mutex<HashMap<String, Vec<u16>>>>,
     pub worker_processes: Arc<Mutex<HashMap<String, Vec<std::process::Child>>>>,
     pub worker_rr_cursor: Arc<std::sync::atomic::AtomicUsize>,
+    pub site_last_activity: Arc<Mutex<HashMap<String, std::time::Instant>>>,
+    pub wake_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     pub router_handle: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     pub ssl_router_handle: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     pub ssl_port: Arc<Mutex<Option<u16>>>,
@@ -575,6 +577,59 @@ pub fn find_php_binary(version_hint: Option<&str>) -> Option<PathBuf> {
     collect_standalone_php_paths().into_iter().next()
 }
 
+fn default_clone_db_mode() -> String {
+    "clone".to_string()
+}
+
+fn default_true_clone() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloneSiteOptions {
+    pub domain: String,
+    #[serde(default = "default_clone_db_mode")]
+    pub db_mode: String,
+    #[serde(default = "default_true_clone")]
+    pub rewrite_urls: bool,
+    #[serde(default)]
+    pub skip_caches: bool,
+    #[serde(default)]
+    pub custom_db_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloneSiteSummary {
+    pub files_copied: usize,
+    pub bytes_copied: u64,
+    pub db_mode: String,
+    pub db_type: Option<String>,
+    pub source_db: Option<String>,
+    pub target_db: Option<String>,
+    pub urls_rewritten: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloneSiteResult {
+    #[serde(flatten)]
+    pub site: LocalSite,
+    pub clone_summary: CloneSiteSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloneSitePreview {
+    pub source_domain: String,
+    pub files_bytes: u64,
+    pub db_type: Option<String>,
+    pub source_db: Option<String>,
+    pub db_bytes: u64,
+    pub mariadb_running: bool,
+    pub available_disk_bytes: Option<u64>,
+    pub suggested_domain: String,
+    pub suggested_db_name: Option<String>,
+}
+
 impl AppState {
     pub fn new() -> Self {
         let app_data = std::env::var("APPDATA")
@@ -616,6 +671,8 @@ impl AppState {
             worker_ports: Arc::new(Mutex::new(HashMap::new())),
             worker_processes: Arc::new(Mutex::new(HashMap::new())),
             worker_rr_cursor: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            site_last_activity: Arc::new(Mutex::new(HashMap::new())),
+            wake_locks: Arc::new(Mutex::new(HashMap::new())),
             router_handle: Arc::new(tokio::sync::Mutex::new(None)),
             ssl_router_handle: Arc::new(tokio::sync::Mutex::new(None)),
             ssl_port: Arc::new(Mutex::new(None)),
@@ -1294,18 +1351,791 @@ impl AppState {
         }
     }
 
-    pub fn clone_site(&self, id_or_domain: &str, new_domain: &str) -> Result<LocalSite, String> {
-        let src = self.get_site(id_or_domain).ok_or_else(|| "Site not found".to_string())?;
-        let cloned = self.create_site(new_domain, Some(&src.php_version))?;
-        let src_dir = self.site_dir(&src);
-        let dst_dir = self.site_dir(&cloned);
-        if src_dir.exists() {
-            let _ = crate::files::copy_dir_recursive(&src_dir, &dst_dir);
+    /// Returns all MariaDB database names referenced by a site's `wp-config.php`
+    /// or `.env` (`DB_DATABASE` when `DB_CONNECTION` is mysql/mariadb/empty).
+    pub fn site_mariadb_db_names(doc_root: &Path) -> Vec<String> {
+        let mut dbs = Vec::new();
+        if let Some(wp_db) = crate::wordpress::read_wp_mysql_db_name(doc_root) {
+            let trimmed = wp_db.trim().to_string();
+            if !trimmed.is_empty() {
+                dbs.push(trimmed);
+            }
         }
+        let env_vars = Self::load_site_env_vars(doc_root);
+        let conn = env_vars
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("DB_CONNECTION"))
+            .map(|(_, v)| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let is_mysql_conn = conn.is_empty() || conn == "mysql" || conn == "mariadb";
+        if is_mysql_conn {
+            for (k, v) in &env_vars {
+                if k.eq_ignore_ascii_case("DB_DATABASE") {
+                    let trimmed = v.trim().to_string();
+                    if !trimmed.is_empty()
+                        && !dbs.iter().any(|d| d.eq_ignore_ascii_case(&trimmed))
+                    {
+                        dbs.push(trimmed);
+                    }
+                }
+            }
+        }
+        dbs
+    }
+
+    pub fn is_mariadb_db_used_by_any_site(&self, db_name: &str) -> bool {
+        let target = db_name.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return false;
+        }
+        for site in self.list_sites() {
+            let doc_root = self.site_dir(&site);
+            if Self::site_mariadb_db_names(&doc_root)
+                .iter()
+                .any(|d| d.trim().to_ascii_lowercase() == target)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn detect_wp_prefix_in_mariadb(port: u16, db_name: &str) -> Option<String> {
+        let rows = crate::mariadb::run_mysql_query(
+            port,
+            Some(db_name),
+            "SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'",
+        )
+        .ok()
+        .and_then(|v| v["rows"].as_array().cloned())?;
+        let tables: Vec<String> = rows
+            .into_iter()
+            .filter_map(|r| r.as_array()?.first()?.as_str().map(|s| s.to_string()))
+            .collect();
+        let lower_set: std::collections::HashSet<String> =
+            tables.iter().map(|t| t.to_ascii_lowercase()).collect();
+        for t in &tables {
+            let low = t.to_ascii_lowercase();
+            if let Some(prefix) = low.strip_suffix("options") {
+                if lower_set.contains(&format!("{}posts", prefix))
+                    && lower_set.contains(&format!("{}postmeta", prefix))
+                    && prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    return Some(t[..prefix.len()].to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn sanitize_clone_db_name(raw: &str, suffix: &str) -> String {
+        let mut clean: String = raw
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+            .collect();
+        while clean.contains("__") {
+            clean = clean.replace("__", "_");
+        }
+        let trimmed = clean.trim_matches('_');
+        let base = if trimmed.is_empty() { "site" } else { trimmed };
+        let max_prefix = 52usize;
+        let prefix: String = base.chars().take(max_prefix).collect();
+        let prefix = prefix.trim_matches('_');
+        let prefix = if prefix.is_empty() { "site" } else { prefix };
+        if suffix.is_empty() {
+            prefix.to_string()
+        } else {
+            format!("{}_{}", prefix, suffix)
+        }
+    }
+
+    fn pick_unique_mariadb_name(
+        domain: &str,
+        suffix: &str,
+        custom: Option<&str>,
+        existing: &[String],
+    ) -> Result<String, String> {
+        if let Some(req) = custom.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let clean = crate::mariadb::sanitize_mysql_ident(req)?;
+            let reserved = ["mysql", "information_schema", "performance_schema", "sys"];
+            if reserved.iter().any(|r| r.eq_ignore_ascii_case(&clean)) {
+                return Err(format!("Database name '{}' is reserved", clean));
+            }
+            if existing.iter().any(|d| d.eq_ignore_ascii_case(&clean)) {
+                return Err(format!("Target database '{}' already exists", clean));
+            }
+            return Ok(clean);
+        }
+
+        let base = Self::sanitize_clone_db_name(domain, suffix);
+        let mut candidate = base.clone();
+        let mut idx = 2usize;
+        while existing.iter().any(|d| d.eq_ignore_ascii_case(&candidate)) {
+            let tag = format!("_{}", idx);
+            let stem: String = base.chars().take(64usize.saturating_sub(tag.len())).collect();
+            candidate = format!("{}{}", stem, tag);
+            idx += 1;
+        }
+        Ok(candidate)
+    }
+
+    fn rewrite_clone_env_file(
+        env_path: &Path,
+        old_db: Option<&str>,
+        new_db: Option<&str>,
+        src_dir: &Path,
+        dst_dir: &Path,
+        pairs: &[(String, String)],
+        target_base_url: &str,
+        rewrite_urls: bool,
+    ) {
+        let Ok(content) = fs::read_to_string(env_path) else {
+            return;
+        };
+        let src_dir_str = src_dir.to_string_lossy().to_string();
+        let dst_dir_str = dst_dir.to_string_lossy().to_string();
+        let src_dir_slash = src_dir_str.replace('\\', "/");
+        let dst_dir_slash = dst_dir_str.replace('\\', "/");
+
+        let mut changed = false;
+        let mut out_lines = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                out_lines.push(line.to_string());
+                continue;
+            }
+            let has_export = trimmed.starts_with("export ");
+            let body = if has_export {
+                trimmed.strip_prefix("export ").unwrap_or(trimmed).trim()
+            } else {
+                trimmed
+            };
+            let Some((raw_k, raw_v)) = body.split_once('=') else {
+                out_lines.push(line.to_string());
+                continue;
+            };
+            let key = raw_k.trim();
+            let raw_v_trim = raw_v.trim();
+            let quote = if raw_v_trim.len() >= 2
+                && ((raw_v_trim.starts_with('"') && raw_v_trim.ends_with('"'))
+                    || (raw_v_trim.starts_with('\'') && raw_v_trim.ends_with('\'')))
+            {
+                Some(raw_v_trim.chars().next().unwrap())
+            } else {
+                None
+            };
+            let mut val = quote
+                .map(|_| raw_v_trim[1..raw_v_trim.len() - 1].to_string())
+                .unwrap_or_else(|| raw_v_trim.to_string());
+
+            let mut line_changed = false;
+            if key.eq_ignore_ascii_case("DB_DATABASE") {
+                if let Some(ndb) = new_db {
+                    if old_db.map(|o| val.eq_ignore_ascii_case(o)).unwrap_or(true) && val != ndb {
+                        val = ndb.to_string();
+                        line_changed = true;
+                    }
+                } else if val.contains(&src_dir_str) || val.contains(&src_dir_slash) {
+                    val = val
+                        .replace(&src_dir_str, &dst_dir_str)
+                        .replace(&src_dir_slash, &dst_dir_slash);
+                    line_changed = true;
+                }
+            } else if rewrite_urls
+                && (key.eq_ignore_ascii_case("APP_URL")
+                    || key.eq_ignore_ascii_case("WP_HOME")
+                    || key.eq_ignore_ascii_case("WP_SITEURL")
+                    || key.eq_ignore_ascii_case("SITE_URL")
+                    || key.eq_ignore_ascii_case("NEXT_PUBLIC_SITE_URL")
+                    || key.eq_ignore_ascii_case("VITE_APP_URL")
+                    || key.eq_ignore_ascii_case("NUXT_PUBLIC_SITE_URL"))
+            {
+                let mut next = val.clone();
+                for (s, d) in pairs {
+                    if next.contains(s) {
+                        next = next.replace(s, d);
+                    }
+                }
+                if next == val && (val.starts_with("http://") || val.starts_with("https://")) {
+                    next = target_base_url.to_string();
+                }
+                if next != val {
+                    val = next;
+                    line_changed = true;
+                }
+            }
+
+            if line_changed {
+                changed = true;
+                let formatted_val = match quote {
+                    Some(q) => format!("{q}{val}{q}"),
+                    None if val.contains(' ') => format!("\"{val}\""),
+                    None => val,
+                };
+                if has_export {
+                    out_lines.push(format!("export {key}={formatted_val}"));
+                } else {
+                    out_lines.push(format!("{key}={formatted_val}"));
+                }
+            } else {
+                out_lines.push(line.to_string());
+            }
+        }
+        if changed {
+            let mut joined = out_lines.join("\n");
+            if content.ends_with('\n') {
+                joined.push('\n');
+            }
+            let _ = fs::write(env_path, joined);
+        }
+    }
+
+    fn rewrite_clone_wp_config(
+        cfg_path: &Path,
+        new_db: Option<&str>,
+        new_domain: &str,
+        target_base_url: &str,
+        rewrite_urls: bool,
+    ) {
+        let Ok(cfg) = fs::read_to_string(cfg_path) else {
+            return;
+        };
+        let mut next_cfg = cfg.clone();
+        if let Some(ndb) = new_db {
+            next_cfg = crate::wordpress::upsert_wp_config_constant(
+                &next_cfg,
+                "DB_NAME",
+                &format!("'{}'", ndb.replace('\'', "\\'")),
+            );
+        }
+        if rewrite_urls {
+            let escaped_url = target_base_url.replace('\'', "\\'");
+            let escaped_dom = new_domain.replace('\'', "\\'");
+            for (key, val) in [
+                ("WP_HOME", format!("'{}'", escaped_url)),
+                ("WP_SITEURL", format!("'{}'", escaped_url)),
+                ("DOMAIN_CURRENT_SITE", format!("'{}'", escaped_dom)),
+                ("WP_CACHE_KEY_SALT", format!("'{}:'", escaped_dom)),
+            ] {
+                if crate::wordpress::has_wp_config_constant(&next_cfg, key) {
+                    next_cfg = crate::wordpress::upsert_wp_config_constant(&next_cfg, key, &val);
+                }
+            }
+        }
+        if next_cfg != cfg {
+            let _ = fs::write(cfg_path, next_cfg);
+        }
+    }
+
+    fn rewrite_clone_htaccess(
+        doc_root: &Path,
+        pairs: &[(String, String)],
+        src_domain: &str,
+        dst_domain: &str,
+    ) {
+        let htaccess = doc_root.join(".htaccess");
+        let Ok(content) = fs::read_to_string(&htaccess) else {
+            return;
+        };
+        let mut next = content.clone();
+        for (s, d) in pairs {
+            if next.contains(s) {
+                next = next.replace(s, d);
+            }
+        }
+        let escaped_src = src_domain.replace('.', "\\.");
+        let escaped_dst = dst_domain.replace('.', "\\.");
+        if escaped_src != src_domain && next.contains(&escaped_src) {
+            next = next.replace(&escaped_src, &escaped_dst);
+        }
+        if next != content {
+            let _ = fs::write(&htaccess, next);
+        }
+    }
+
+    fn rewrite_clone_sqlite_wp(
+        sqlite_path: &Path,
+        target_base_url: &str,
+        src_domain: &str,
+        dst_domain: &str,
+    ) -> Result<usize, String> {
+        let tables_res = crate::databases::run_sqlite_query(
+            sqlite_path,
+            "SELECT name FROM sqlite_master WHERE type='table'",
+        )?;
+        let tables: Vec<String> = tables_res["rows"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| r.as_array()?.first()?.as_str().map(|s| s.to_string()))
+            .collect();
+        let lower_set: std::collections::HashSet<String> =
+            tables.iter().map(|t| t.to_ascii_lowercase()).collect();
+        let mut updated = 0usize;
+        for t in &tables {
+            let low = t.to_ascii_lowercase();
+            if let Some(prefix) = low.strip_suffix("options") {
+                if lower_set.contains(&format!("{}posts", prefix))
+                    && prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    let real_prefix = &t[..prefix.len()];
+                    let esc_url = target_base_url.replace('\'', "''");
+                    let esc_src = src_domain.replace('\'', "''");
+                    let esc_dst = dst_domain.replace('\'', "''");
+                    let opt_sql = format!(
+                        "UPDATE \"{real_prefix}options\" SET option_value = '{esc_url}' WHERE option_name IN ('siteurl', 'home')"
+                    );
+                    if let Ok(r) = crate::databases::run_sqlite_query(sqlite_path, &opt_sql) {
+                        updated += r["affected_rows"].as_u64().unwrap_or(0) as usize;
+                    }
+                    let guid_sql = format!(
+                        "UPDATE \"{real_prefix}posts\" SET guid = REPLACE(guid, '{esc_src}', '{esc_dst}'), post_content = REPLACE(post_content, '{esc_src}', '{esc_dst}') WHERE guid LIKE '%{esc_src}%' OR post_content LIKE '%{esc_src}%'"
+                    );
+                    if let Ok(r) = crate::databases::run_sqlite_query(sqlite_path, &guid_sql) {
+                        updated += r["affected_rows"].as_u64().unwrap_or(0) as usize;
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(updated)
+    }
+
+    pub fn preview_clone_site(&self, id_or_domain: &str) -> Result<CloneSitePreview, String> {
+        let src = self
+            .get_site(id_or_domain)
+            .ok_or_else(|| "Site not found".to_string())?;
+        let src_dir = self.site_dir(&src);
+        let files_bytes = if src_dir.is_dir() {
+            crate::mariadb::dir_size_bytes(&src_dir)
+        } else {
+            0
+        };
+
+        let wp_sqlite = src_dir.join("wp-content").join("database").join(".ht.sqlite");
+        let mariadb_dbs = Self::site_mariadb_db_names(&src_dir);
+        let port = self.get_mariadb_port();
+        let mariadb_running = port.is_some();
+
+        let (db_type, source_db, db_bytes, suffix) = if !mariadb_dbs.is_empty() {
+            let db_name = mariadb_dbs[0].clone();
+            let bytes = if let Some(p) = port {
+                crate::mariadb::run_mysql_query(
+                    p,
+                    None,
+                    &format!(
+                        "SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.TABLES WHERE table_schema='{}'",
+                        db_name.replace('\'', "''")
+                    ),
+                )
+                .ok()
+                .and_then(|v| v["rows"][0][0].as_str().and_then(|s| s.parse::<u64>().ok()))
+                .unwrap_or(0)
+            } else {
+                0
+            };
+            let is_wp = crate::wordpress::read_wp_mysql_db_name(&src_dir).is_some();
+            (
+                Some("mariadb".to_string()),
+                Some(db_name),
+                bytes,
+                if is_wp { "wp" } else { "db" },
+            )
+        } else if wp_sqlite.is_file() {
+            (
+                Some("sqlite".to_string()),
+                Some(format!("{} (SQLite)", src.domain)),
+                fs::metadata(&wp_sqlite).map(|m| m.len()).unwrap_or(0),
+                "wp",
+            )
+        } else {
+            (None, None, 0, "db")
+        };
+
+        let suggested_domain = format!("clone-{}", src.domain);
+        let suggested_db_name = if db_type.as_deref() == Some("mariadb") {
+            let existing = port
+                .and_then(|p| crate::mariadb::list_user_databases(p).ok())
+                .unwrap_or_default();
+            Self::pick_unique_mariadb_name(&suggested_domain, suffix, None, &existing).ok()
+        } else {
+            None
+        };
+
+        let default_base = self.get_default_sites_dir();
+        let available_disk_bytes = crate::mariadb::available_disk_bytes(&default_base);
+
+        Ok(CloneSitePreview {
+            source_domain: src.domain,
+            files_bytes,
+            db_type,
+            source_db,
+            db_bytes,
+            mariadb_running,
+            available_disk_bytes,
+            suggested_domain,
+            suggested_db_name,
+        })
+    }
+
+    pub fn clone_site(&self, id_or_domain: &str, new_domain: &str) -> Result<LocalSite, String> {
+        let res = self.clone_site_with_options(
+            id_or_domain,
+            CloneSiteOptions {
+                domain: new_domain.to_string(),
+                db_mode: "clone".to_string(),
+                rewrite_urls: true,
+                skip_caches: false,
+                custom_db_name: None,
+            },
+        )?;
+        Ok(res.site)
+    }
+
+    pub fn clone_site_with_options(
+        &self,
+        id_or_domain: &str,
+        opts: CloneSiteOptions,
+    ) -> Result<CloneSiteResult, String> {
+        let src = self
+            .get_site(id_or_domain)
+            .ok_or_else(|| "Site not found".to_string())?;
+        let src_dir = self.site_dir(&src);
+        if !src_dir.is_dir() {
+            return Err(format!("Source site directory '{}' does not exist", src_dir.display()));
+        }
+
+        let db_mode = match opts.db_mode.trim().to_ascii_lowercase().as_str() {
+            "fresh" => "fresh".to_string(),
+            "none" | "files_only" => "none".to_string(),
+            _ => "clone".to_string(),
+        };
+
+        let mariadb_dbs = Self::site_mariadb_db_names(&src_dir);
+        let primary_src_db = mariadb_dbs.first().cloned();
+        let is_wp = src_dir.join("wp-config.php").is_file();
+        let wp_sqlite_rel = Path::new("wp-content").join("database").join(".ht.sqlite");
+        let has_wp_sqlite = src_dir.join(&wp_sqlite_rel).is_file();
+
+        // Check disk space before creating anything
+        let default_base = self.get_default_sites_dir();
+        let src_files_bytes = crate::mariadb::dir_size_bytes(&src_dir);
+        let mut src_db_bytes = 0u64;
+        let port_opt = self.get_mariadb_port();
+
+        if let Some(ref src_db) = primary_src_db {
+            if db_mode == "clone" {
+                let port = port_opt.ok_or_else(|| {
+                    format!(
+                        "Cannot clone database '{}': local MariaDB is not running. Start MariaDB or choose 'Files Only' mode.",
+                        src_db
+                    )
+                })?;
+                src_db_bytes = crate::mariadb::run_mysql_query(
+                    port,
+                    None,
+                    &format!(
+                        "SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.TABLES WHERE table_schema='{}'",
+                        src_db.replace('\'', "''")
+                    ),
+                )
+                .ok()
+                .and_then(|v| v["rows"][0][0].as_str().and_then(|s| s.parse::<u64>().ok()))
+                .unwrap_or(0);
+            } else if db_mode == "fresh" && port_opt.is_none() {
+                return Err("Cannot create fresh isolated database: local MariaDB is not running.".to_string());
+            }
+        }
+
+        if let Some(avail) = crate::mariadb::available_disk_bytes(&default_base) {
+            let needed = src_files_bytes
+                .saturating_add(src_db_bytes.saturating_mul(2))
+                .saturating_add(32 * 1024 * 1024);
+            if avail < needed {
+                return Err(format!(
+                    "Insufficient disk space in '{}': {:.1} MB available, ~{:.1} MB needed to safely clone files and isolate the database.",
+                    default_base.display(),
+                    avail as f64 / (1024.0 * 1024.0),
+                    needed as f64 / (1024.0 * 1024.0),
+                ));
+            }
+        }
+
+        let cloned = self.create_site(&opts.domain, Some(&src.php_version))?;
+        let dst_dir = self.site_dir(&cloned);
         if let Some(preset) = src.php_preset.as_deref() {
             self.update_site_preset(&cloned.id, preset);
         }
-        self.start_site(&cloned.id)
+
+        let rollback_site = |created_db: Option<&str>, err_msg: String| -> String {
+            if let (Some(db), Some(p)) = (created_db, port_opt) {
+                let _ = crate::mariadb::drop_database(p, db);
+            }
+            let _ = self.delete_site(&cloned.id);
+            err_msg
+        };
+
+        let (files_copied, bytes_copied) =
+            match crate::files::copy_dir_filtered(&src_dir, &dst_dir, opts.skip_caches) {
+                Ok(counts) => counts,
+                Err(e) => return Err(rollback_site(None, format!("Failed copying site files: {e}"))),
+            };
+
+        let scheme = if cloned.ssl_enabled { "https" } else { "http" };
+        let target_base_url = format!("{}://{}", scheme, cloned.domain);
+        let pairs = crate::live_sync::build_clone_domain_pairs(
+            &src.domain,
+            src.ssl_enabled,
+            &cloned.domain,
+            cloned.ssl_enabled,
+        );
+
+        let mut target_db: Option<String> = None;
+        let mut db_type: Option<String> = None;
+        let mut urls_rewritten = 0usize;
+        let mut warnings: Vec<String> = Vec::new();
+
+        if let Some(ref src_db) = primary_src_db {
+            db_type = Some("mariadb".to_string());
+            if db_mode == "clone" || db_mode == "fresh" {
+                let port = match port_opt {
+                    Some(p) => p,
+                    None => {
+                        return Err(rollback_site(
+                            None,
+                            "Local MariaDB became unavailable during clone.".to_string(),
+                        ))
+                    }
+                };
+                let existing = crate::mariadb::list_user_databases(port).unwrap_or_default();
+                let suffix = if is_wp { "wp" } else { "db" };
+                let candidate = match Self::pick_unique_mariadb_name(
+                    &cloned.domain,
+                    suffix,
+                    opts.custom_db_name.as_deref(),
+                    &existing,
+                ) {
+                    Ok(c) => c,
+                    Err(e) => return Err(rollback_site(None, e)),
+                };
+
+                if db_mode == "clone" {
+                    let src_exists = existing.iter().any(|d| d.eq_ignore_ascii_case(src_db));
+                    if !src_exists {
+                        return Err(rollback_site(
+                            None,
+                            format!(
+                                "Configured source database '{}' was not found in local MariaDB. Aborted so clone does not reference a missing or shared DB.",
+                                src_db
+                            ),
+                        ));
+                    }
+
+                    // Keep temporary SQL dumps inside <default_sites_dir>\.dockpanel-db\.clone-tmp so C: doesn't fill up
+                    let tmp_root = default_base.join(".dockpanel-db").join(".clone-tmp");
+                    let _ = fs::create_dir_all(&tmp_root);
+                    let run_id = uuid::Uuid::new_v4();
+                    let raw_dump = tmp_root.join(format!("clone_{}_raw.sql", run_id));
+                    let rewritten_dump = tmp_root.join(format!("clone_{}_rewritten.sql", run_id));
+
+                    let clone_db_res: Result<usize, String> = (|| {
+                        crate::mariadb::export_mysql_dump(port, src_db, &raw_dump)?;
+                        let import_path = if opts.rewrite_urls && !pairs.is_empty() {
+                            let total_bytes = fs::metadata(&raw_dump).map(|m| m.len()).unwrap_or(0);
+                            let r_file = fs::File::open(&raw_dump).map_err(|e| e.to_string())?;
+                            let w_file = fs::File::create(&rewritten_dump).map_err(|e| e.to_string())?;
+                            let reader = std::io::BufReader::with_capacity(256 * 1024, r_file);
+                            let writer = std::io::BufWriter::with_capacity(256 * 1024, w_file);
+                            let count = crate::live_sync::rewrite_domains_pairs_stream(
+                                reader,
+                                writer,
+                                total_bytes,
+                                &pairs,
+                                |_, _, _| {},
+                            )
+                            .map_err(|e| format!("Failed rewriting SQL domains: {e}"))?;
+                            urls_rewritten += count;
+                            &rewritten_dump
+                        } else {
+                            &raw_dump
+                        };
+
+                        crate::mariadb::create_database(port, &candidate)?;
+                        if let Err(e) = crate::mariadb::import_mysql_dump_with_compat(
+                            port,
+                            &candidate,
+                            import_path,
+                            Some(-1),
+                            true,
+                            |_, _, _| {},
+                        ) {
+                            let _ = crate::mariadb::drop_database(port, &candidate);
+                            return Err(format!("Database import failed: {:?}", e));
+                        }
+
+                        // Explicitly update WordPress siteurl/home in case scheme/port or serialized edge cases differed
+                        if opts.rewrite_urls {
+                            if let Some(prefix) = Self::detect_wp_prefix_in_mariadb(port, &candidate) {
+                                let esc_url = target_base_url.replace('\'', "''");
+                                let upd = format!(
+                                    "UPDATE `{prefix}options` SET option_value='{esc_url}' WHERE option_name IN ('siteurl', 'home')"
+                                );
+                                if crate::mariadb::run_mysql_query(port, Some(&candidate), &upd).is_ok() {
+                                    urls_rewritten += 2;
+                                }
+                            }
+                        }
+                        Ok(urls_rewritten)
+                    })();
+
+                    let _ = fs::remove_file(&raw_dump);
+                    let _ = fs::remove_file(&rewritten_dump);
+                    let _ = fs::remove_dir(&tmp_root);
+
+                    if let Err(e) = clone_db_res {
+                        return Err(rollback_site(Some(&candidate), e));
+                    }
+                } else {
+                    // Fresh empty isolated DB
+                    if let Err(e) = crate::mariadb::create_database(port, &candidate) {
+                        return Err(rollback_site(None, e));
+                    }
+                }
+
+                Self::rewrite_clone_wp_config(
+                    &dst_dir.join("wp-config.php"),
+                    Some(&candidate),
+                    &cloned.domain,
+                    &target_base_url,
+                    opts.rewrite_urls,
+                );
+                Self::rewrite_clone_env_file(
+                    &dst_dir.join(".env"),
+                    Some(src_db),
+                    Some(&candidate),
+                    &src_dir,
+                    &dst_dir,
+                    &pairs,
+                    &target_base_url,
+                    opts.rewrite_urls,
+                );
+                target_db = Some(candidate);
+            } else {
+                // Files only: keep source config intact, protect source DB via delete_site guard
+                warnings.push(format!(
+                    "Files-only clone keeps referencing parent database '{}'. Deleting this clone will never drop '{}'.",
+                    src_db, src_db
+                ));
+            }
+        } else if has_wp_sqlite {
+            db_type = Some("sqlite".to_string());
+            let dst_sqlite = dst_dir.join(&wp_sqlite_rel);
+            if db_mode == "fresh" {
+                let _ = fs::remove_file(&dst_sqlite);
+                target_db = Some(format!("{} (fresh SQLite)", cloned.domain));
+            } else {
+                target_db = Some(format!("{} (SQLite)", cloned.domain));
+                if opts.rewrite_urls && dst_sqlite.is_file() {
+                    match Self::rewrite_clone_sqlite_wp(
+                        &dst_sqlite,
+                        &target_base_url,
+                        &src.domain,
+                        &cloned.domain,
+                    ) {
+                        Ok(n) => urls_rewritten += n,
+                        Err(e) => warnings.push(format!("SQLite URL rewrite skipped: {e}")),
+                    }
+                }
+            }
+            Self::rewrite_clone_wp_config(
+                &dst_dir.join("wp-config.php"),
+                None,
+                &cloned.domain,
+                &target_base_url,
+                opts.rewrite_urls,
+            );
+            Self::rewrite_clone_env_file(
+                &dst_dir.join(".env"),
+                None,
+                None,
+                &src_dir,
+                &dst_dir,
+                &pairs,
+                &target_base_url,
+                opts.rewrite_urls,
+            );
+        } else {
+            // Static / generic PHP / Node / Laravel .env (e.g. external DB or standalone SQLite)
+            let env_vars = Self::load_site_env_vars(&dst_dir);
+            let sqlite_env_path = env_vars
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("DB_DATABASE"))
+                .map(|(_, v)| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            let mut new_sqlite_path: Option<String> = None;
+            if let Some(ref db_val) = sqlite_env_path {
+                let p = Path::new(db_val);
+                let db_dir = crate::databases::databases_dir_for(&default_base);
+                if p.is_file() && p.starts_with(&db_dir) {
+                    db_type = Some("sqlite".to_string());
+                    let stem = Self::sanitize_clone_db_name(&cloned.domain, "db");
+                    let mut cand = db_dir.join(format!("{}.sqlite", stem));
+                    let mut idx = 2usize;
+                    while cand.exists() {
+                        cand = db_dir.join(format!("{}_{}.sqlite", stem, idx));
+                        idx += 1;
+                    }
+                    if db_mode == "clone" {
+                        if let Err(e) = fs::copy(p, &cand) {
+                            return Err(rollback_site(None, format!("Failed cloning SQLite database: {e}")));
+                        }
+                        target_db = cand.file_name().map(|n| n.to_string_lossy().to_string());
+                        new_sqlite_path = Some(cand.to_string_lossy().to_string());
+                    } else if db_mode == "fresh" {
+                        let _ = fs::write(&cand, b"");
+                        target_db = cand.file_name().map(|n| n.to_string_lossy().to_string());
+                        new_sqlite_path = Some(cand.to_string_lossy().to_string());
+                    }
+                }
+            }
+            Self::rewrite_clone_env_file(
+                &dst_dir.join(".env"),
+                sqlite_env_path.as_deref(),
+                new_sqlite_path.as_deref(),
+                &src_dir,
+                &dst_dir,
+                &pairs,
+                &target_base_url,
+                opts.rewrite_urls,
+            );
+        }
+
+        if opts.rewrite_urls && !pairs.is_empty() {
+            Self::rewrite_clone_htaccess(&dst_dir, &pairs, &src.domain, &cloned.domain);
+        }
+
+        let started = self.start_site(&cloned.id)?;
+        Ok(CloneSiteResult {
+            site: started,
+            clone_summary: CloneSiteSummary {
+                files_copied,
+                bytes_copied,
+                db_mode,
+                db_type,
+                source_db: primary_src_db.or_else(|| {
+                    if has_wp_sqlite {
+                        Some(format!("{} (SQLite)", src.domain))
+                    } else {
+                        None
+                    }
+                }),
+                target_db,
+                urls_rewritten,
+                warnings,
+            },
+        })
     }
 
     pub fn update_site_limits(
@@ -1636,10 +2466,15 @@ server.listen(port, '127.0.0.1', () => {{
                 let _ = crate::hosts_manager::remove_domain_from_hosts(alias);
             }
 
-            // Clean up any per-site MariaDB database if present in wp-config.php
-            if let Some(wp_db) = crate::wordpress::read_wp_mysql_db_name(&doc_root) {
+            // Clean up any per-site MariaDB databases only if no remaining site still references them
+            let site_dbs = Self::site_mariadb_db_names(&doc_root);
+            if !site_dbs.is_empty() {
                 if let Some(port) = self.get_mariadb_port() {
-                    let _ = crate::mariadb::drop_database(port, &wp_db);
+                    for db_name in site_dbs {
+                        if !self.is_mariadb_db_used_by_any_site(&db_name) {
+                            let _ = crate::mariadb::drop_database(port, &db_name);
+                        }
+                    }
                 }
             }
 
@@ -1921,6 +2756,7 @@ server.listen(port, '127.0.0.1', () => {{
             .unwrap()
             .insert(clean.clone(), spawned_children);
         self.set_site_worker_ports(&clean, spawned_ports);
+        self.touch_site_activity(&clean);
         Some(first_port)
     }
 
@@ -2158,6 +2994,7 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
                     .unwrap()
                     .insert(clean.clone(), vec![child]);
                 self.set_site_worker_port(&clean, worker_port);
+                self.touch_site_activity(&clean);
 
                 // Briefly wait up to 1.5s for Node.js to bind its port so immediate requests succeed
                 for _ in 0..30 {
@@ -2242,6 +3079,138 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
             .ok_or_else(|| "Failed to retrieve updated site".to_string())
     }
 
+    pub fn is_on_demand_mode(&self) -> bool {
+        self.get_settings()
+            .get("site_startup_mode")
+            .map(|v| v.eq_ignore_ascii_case("on_demand"))
+            .unwrap_or(cfg!(not(test)))
+    }
+
+    pub fn touch_site_activity(&self, domain: &str) {
+        let clean = domain.trim().to_lowercase();
+        if clean.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.site_last_activity.lock() {
+            guard.insert(clean, std::time::Instant::now());
+        }
+    }
+
+    pub fn domain_wake_lock(&self, domain: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let clean = domain.trim().to_lowercase();
+        let mut guard = self.wake_locks.lock().unwrap();
+        guard
+            .entry(clean)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    pub fn sleep_domain_workers(&self, domain: &str) -> bool {
+        let clean = domain.trim().to_lowercase();
+        let had_worker = self
+            .worker_processes
+            .lock()
+            .map(|m| m.contains_key(&clean))
+            .unwrap_or(false)
+            || self.get_site_worker_port(&clean).is_some();
+        if had_worker {
+            self.stop_domain_workers(&clean);
+        }
+        had_worker
+    }
+
+    pub fn sleep_idle_sites(&self, max_idle: std::time::Duration) -> Vec<String> {
+        let now = std::time::Instant::now();
+        let running_domains: Vec<String> = self
+            .worker_processes
+            .lock()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut to_sleep = Vec::new();
+        {
+            let activity = self.site_last_activity.lock().unwrap();
+            for dom in running_domains {
+                let elapsed = activity
+                    .get(&dom)
+                    .map(|t| now.saturating_duration_since(*t))
+                    .unwrap_or(max_idle);
+                if elapsed >= max_idle {
+                    to_sleep.push(dom);
+                }
+            }
+        }
+        let mut slept = Vec::new();
+        for dom in to_sleep {
+            if self.sleep_domain_workers(&dom) {
+                slept.push(dom);
+            }
+        }
+        slept
+    }
+
+    pub fn sleep_all_workers(&self) -> usize {
+        let domains: Vec<String> = self
+            .worker_processes
+            .lock()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut count = 0usize;
+        for dom in domains {
+            if self.sleep_domain_workers(&dom) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn count_running_worker_sites(&self) -> (usize, usize) {
+        if let Ok(mut procs) = self.worker_processes.lock() {
+            let mut sites = 0usize;
+            let mut processes = 0usize;
+            for children in procs.values_mut() {
+                let mut alive = 0usize;
+                for c in children.iter_mut() {
+                    if matches!(c.try_wait(), Ok(None)) {
+                        alive += 1;
+                    }
+                }
+                if alive > 0 {
+                    sites += 1;
+                    processes += alive;
+                }
+            }
+            (sites, processes)
+        } else {
+            (0, 0)
+        }
+    }
+
+    pub fn reconcile_startup_sites(&self) {
+        let on_demand = self.is_on_demand_mode();
+        let active_sites: Vec<LocalSite> = {
+            let data = self.data.lock().unwrap();
+            data.sites
+                .iter()
+                .filter(|s| s.status.eq_ignore_ascii_case("active"))
+                .cloned()
+                .collect()
+        };
+
+        for site in active_sites {
+            if !on_demand {
+                self.spawn_site_worker(&site);
+            }
+            let _ = crate::hosts_manager::sync_domain_to_hosts(&site.domain);
+            for alias in &site.aliases {
+                let _ = crate::hosts_manager::sync_domain_to_hosts(alias);
+            }
+            #[cfg(not(test))]
+            {
+                let _ = self.ensure_site_ssl(&site.domain);
+            }
+        }
+    }
+
     pub fn reconcile_active_sites(&self) {
         let active_sites: Vec<LocalSite> = {
             let data = self.data.lock().unwrap();
@@ -2281,6 +3250,76 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
         None
     }
 
+    pub fn get_db_root_dir(&self) -> PathBuf {
+        self.get_default_sites_dir().join(".dockpanel-db")
+    }
+
+    pub fn get_mariadb_data_dir(&self) -> PathBuf {
+        crate::mariadb::mariadb_data_dir_for(&self.get_default_sites_dir())
+    }
+
+    pub fn get_databases_dir(&self) -> PathBuf {
+        crate::databases::databases_dir_for(&self.get_default_sites_dir())
+    }
+
+    /// Migrates database storage (`mariadb-data` and `databases`) from `old_sites_dir`
+    /// into `new_sites_dir\.dockpanel-db\`.
+    pub fn migrate_db_storage_between(
+        &self,
+        old_sites_dir: &Path,
+        new_sites_dir: &Path,
+    ) -> Result<Vec<String>, String> {
+        let mut migrated = Vec::new();
+        let old_mdb = crate::mariadb::mariadb_data_dir_for(old_sites_dir);
+        let new_mdb = crate::mariadb::mariadb_data_dir_for(new_sites_dir);
+        if crate::mariadb::migrate_dir_safely(&old_mdb, &new_mdb, Some("mysql"))? {
+            migrated.push(format!("{} -> {}", old_mdb.display(), new_mdb.display()));
+        }
+
+        let old_sqlite = crate::databases::databases_dir_for(old_sites_dir);
+        let new_sqlite = crate::databases::databases_dir_for(new_sites_dir);
+        if crate::mariadb::migrate_dir_safely(&old_sqlite, &new_sqlite, None)? {
+            migrated.push(format!("{} -> {}", old_sqlite.display(), new_sqlite.display()));
+        }
+
+        // Remove empty legacy .dockpanel-db wrapper folder if everything moved out
+        let old_wrapper = old_sites_dir.join(".dockpanel-db");
+        if old_wrapper.is_dir() {
+            let _ = fs::remove_dir(&old_wrapper);
+        }
+        Ok(migrated)
+    }
+
+    /// Migrates legacy `%USERPROFILE%\DockPanel\{mariadb-data,databases}` into the active
+    /// Default Websites Directory (`<default_sites_dir>\.dockpanel-db\`) when the new location
+    /// has not been initialized yet.
+    pub fn migrate_legacy_db_storage(&self) -> Result<Vec<String>, String> {
+        #[cfg(test)]
+        {
+            return Ok(Vec::new());
+        }
+        #[cfg(not(test))]
+        {
+            let mut migrated = Vec::new();
+            let legacy_mdb = crate::mariadb::legacy_mariadb_data_dir();
+            let target_mdb = self.get_mariadb_data_dir();
+            if crate::mariadb::migrate_dir_safely(&legacy_mdb, &target_mdb, Some("mysql"))? {
+                migrated.push(format!("{} -> {}", legacy_mdb.display(), target_mdb.display()));
+            }
+
+            let legacy_sqlite = crate::databases::legacy_databases_dir();
+            let target_sqlite = self.get_databases_dir();
+            if crate::mariadb::migrate_dir_safely(&legacy_sqlite, &target_sqlite, None)? {
+                migrated.push(format!(
+                    "{} -> {}",
+                    legacy_sqlite.display(),
+                    target_sqlite.display()
+                ));
+            }
+            Ok(migrated)
+        }
+    }
+
     pub fn start_mariadb(&self) -> Result<u16, String> {
         if let Some(existing) = self.get_mariadb_port() {
             return Ok(existing);
@@ -2289,8 +3328,23 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
             "MariaDB is not installed yet. Install MariaDB from Settings -> PHP & Services or Databases."
                 .to_string()
         })?;
+        if let Ok(moved) = self.migrate_legacy_db_storage() {
+            if !moved.is_empty() {
+                self.record_event(
+                    "migrate_db_storage",
+                    "database",
+                    "mariadb",
+                    "Database Storage Moved",
+                    &format!(
+                        "Moved database files into Default Websites Directory ({})",
+                        self.get_db_root_dir().display()
+                    ),
+                    "info",
+                );
+            }
+        }
         let port = crate::mariadb::select_mariadb_port(3306);
-        let data_dir = crate::mariadb::mariadb_data_dir();
+        let data_dir = self.get_mariadb_data_dir();
         crate::mariadb::ensure_data_dir_initialized(&data_dir, port)?;
 
         let mut cmd = std::process::Command::new(&daemon);
@@ -2298,6 +3352,9 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
             &format!("--datadir={}", data_dir.to_string_lossy()),
             &format!("--port={}", port),
             "--bind-address=127.0.0.1",
+            "--skip-log-bin",
+            "--innodb-file-per-table=1",
+            "--innodb-temp-data-file-path=ibtmp1:12M:autoextend:max:512M",
             "--console",
         ]);
         #[cfg(windows)]
@@ -2367,10 +3424,25 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
     }
 
     pub fn stop_mariadb(&self) {
+        let active_port = self.get_mariadb_port();
+        if let Some(port) = active_port {
+            // Request a clean SQL shutdown first so InnoDB flushes tablespaces/redo logs.
+            let _ = crate::mariadb::run_mysql_query(port, None, "SHUTDOWN;");
+        }
         if let Ok(mut guard) = self.mariadb_process.lock() {
             if let Some((mut child, _)) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+                let mut exited = false;
+                for _ in 0..32 {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        exited = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                if !exited {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
             }
         }
         let mdb_state = if crate::mariadb::find_mariadbd_binary().is_some() {
@@ -2481,6 +3553,14 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
         let startup_default = "false";
         defaults.insert("launch_at_startup".to_string(), startup_default.to_string());
         defaults.insert("expose_cli_in_path".to_string(), "true".to_string());
+        defaults.insert("auto_cleanup_safe_files".to_string(), "true".to_string());
+        defaults.insert("auto_cleanup_download_cache".to_string(), "false".to_string());
+        defaults.insert("auto_cleanup_webview_cache".to_string(), "false".to_string());
+        defaults.insert(
+            "site_startup_mode".to_string(),
+            if cfg!(test) { "all_active" } else { "on_demand" }.to_string(),
+        );
+        defaults.insert("site_idle_sleep_minutes".to_string(), "15".to_string());
 
         let path = self.config_dir.join("desktop_settings.json");
         if let Ok(content) = fs::read_to_string(path) {
@@ -2653,7 +3733,7 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
                 password: String::new(),
                 client_bin: client_bin.map(|p| p.to_string_lossy().to_string()),
                 dump_bin: dump_bin.map(|p| p.to_string_lossy().to_string()),
-                data_dir: crate::mariadb::mariadb_data_dir().to_string_lossy().to_string(),
+                data_dir: self.get_mariadb_data_dir().to_string_lossy().to_string(),
             },
             sites,
         }
@@ -3046,6 +4126,126 @@ mod tests {
         let hist = state.get_metrics_history();
         assert_eq!(hist.len(), 120);
         assert_eq!(hist[0]["cpu"], 10);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_shared_db_guard_protects_original_database_on_clone_delete() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_shared_db_{}", uuid::Uuid::new_v4()));
+        let state = AppState::new_with_dirs(temp_dir.join("config"), temp_dir.join("sites"));
+
+        let orig = state.create_site("orig.local", Some("8.3")).unwrap();
+        let orig_dir = state.site_dir(&orig);
+        fs::create_dir_all(orig_dir.join("wp-includes")).unwrap();
+        fs::write(orig_dir.join("wp-includes/version.php"), "<?php $wp_version = '6.7';\n").unwrap();
+        fs::write(
+            orig_dir.join("wp-config.php"),
+            "<?php\ndefine('DB_NAME', 'shared_wp_db');\n",
+        )
+        .unwrap();
+
+        let clone = state.create_site("clone.local", Some("8.3")).unwrap();
+        let clone_dir = state.site_dir(&clone);
+        fs::create_dir_all(clone_dir.join("wp-includes")).unwrap();
+        fs::write(clone_dir.join("wp-includes/version.php"), "<?php $wp_version = '6.7';\n").unwrap();
+        fs::write(
+            clone_dir.join("wp-config.php"),
+            "<?php\ndefine('DB_NAME', 'shared_wp_db');\n",
+        )
+        .unwrap();
+
+        assert!(state.is_mariadb_db_used_by_any_site("shared_wp_db"));
+        // After deleting the clone, orig.local still references 'shared_wp_db'
+        assert!(state.delete_site(&clone.id));
+        assert!(state.is_mariadb_db_used_by_any_site("shared_wp_db"));
+
+        // After deleting orig.local too, nothing references 'shared_wp_db'
+        assert!(state.delete_site(&orig.id));
+        assert!(!state.is_mariadb_db_used_by_any_site("shared_wp_db"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_clone_site_db_naming_isolation_env_and_rollback_safety() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_clone_pow_{}", uuid::Uuid::new_v4()));
+        let sites_root = temp_dir.join("sites");
+        let state = AppState::new_with_dirs(temp_dir.join("config"), sites_root.clone());
+
+        // 1. Validate 64-char MySQL identifier clamping & uniqueness
+        let long_dom = "very-long-staging-subdomain-name.with-many-segments.example-local.test";
+        let cand1 = AppState::pick_unique_mariadb_name(long_dom, "wp", None, &[]).unwrap();
+        assert!(cand1.len() <= 64 && cand1.ends_with("_wp"));
+        let cand2 = AppState::pick_unique_mariadb_name(long_dom, "wp", None, &[cand1.clone()]).unwrap();
+        assert!(cand2.len() <= 64 && cand2.ends_with("_2"));
+        assert!(AppState::pick_unique_mariadb_name(long_dom, "wp", Some("mysql"), &[]).is_err());
+
+        // 2. Standalone SQLite + .env app cloning keeps files & DB completely independent
+        let app = state.create_site("laravelapp.local", Some("8.3")).unwrap();
+        let app_dir = state.site_dir(&app);
+        let db_dir = crate::databases::databases_dir_for(&sites_root);
+        fs::create_dir_all(&db_dir).unwrap();
+        let src_sqlite = db_dir.join("laravel_main.sqlite");
+        fs::write(&src_sqlite, b"SQLite format 3\0orig").unwrap();
+        fs::create_dir_all(app_dir.join("storage/logs")).unwrap();
+        fs::write(app_dir.join("storage/logs/laravel.log"), "ignore me").unwrap();
+        fs::write(app_dir.join("index.php"), "<?php echo 'parent';").unwrap();
+        fs::write(app_dir.join(".htaccess"), "RewriteCond %{HTTP_HOST} ^laravelapp\\.local$\n").unwrap();
+        fs::write(
+            app_dir.join(".env"),
+            format!(
+                "APP_URL=https://laravelapp.local\nDB_CONNECTION=sqlite\nDB_DATABASE=\"{}\"\n",
+                src_sqlite.display()
+            ),
+        )
+        .unwrap();
+
+        let cloned = state
+            .clone_site_with_options(
+                &app.id,
+                CloneSiteOptions {
+                    domain: "clone-laravel.local".to_string(),
+                    db_mode: "clone".to_string(),
+                    rewrite_urls: true,
+                    skip_caches: true,
+                    custom_db_name: None,
+                },
+            )
+            .expect("SQLite/.env clone should succeed");
+
+        let clone_dir = state.site_dir(&cloned.site);
+        let cloned_env = fs::read_to_string(clone_dir.join(".env")).unwrap();
+        assert!(cloned_env.contains("clone-laravel.local"));
+        assert!(!cloned_env.contains("laravel_main.sqlite"));
+        assert!(cloned.clone_summary.target_db.is_some());
+        let cloned_sqlite = db_dir.join(cloned.clone_summary.target_db.unwrap());
+        assert!(cloned_sqlite.is_file());
+        assert!(!clone_dir.join("storage/logs/laravel.log").exists());
+        assert!(fs::read_to_string(clone_dir.join(".htaccess"))
+            .unwrap()
+            .contains("clone-laravel"));
+
+        // Modifying & deleting clone must leave parent files & DB untouched
+        fs::write(clone_dir.join("index.php"), "<?php echo 'mutated clone';").unwrap();
+        assert_eq!(fs::read_to_string(app_dir.join("index.php")).unwrap(), "<?php echo 'parent';");
+        assert!(state.delete_site(&cloned.site.id));
+        assert!(app_dir.join(".env").is_file());
+        assert!(src_sqlite.is_file());
+
+        // 3. When a WP site uses MariaDB and MariaDB is unavailable, db_mode="clone"
+        // MUST abort and roll back cleanly instead of leaving a clone linked to the parent DB.
+        let wp = state.create_site("wp-parent.local", Some("8.3")).unwrap();
+        let wp_dir = state.site_dir(&wp);
+        fs::create_dir_all(wp_dir.join("wp-includes")).unwrap();
+        fs::write(wp_dir.join("wp-includes/version.php"), "<?php $wp_version = '6.7';\n").unwrap();
+        fs::write(wp_dir.join("wp-config.php"), "<?php\ndefine('DB_NAME', 'parent_live_wp');\n").unwrap();
+        assert!(state.is_mariadb_db_used_by_any_site("parent_live_wp"));
+
+        let err = state.clone_site("wp-parent.local", "wp-abort.local").unwrap_err();
+        assert!(err.contains("MariaDB is not running") || err.contains("MariaDB"));
+        assert!(state.get_site("wp-abort.local").is_none());
+        assert!(!sites_root.join("wp-abort.local").exists());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -101,6 +101,43 @@ pub fn build_domain_pairs(source: &str, target: &str) -> Vec<(String, String)> {
     pairs
 }
 
+/// Builds replacement pairs for site cloning, mapping both plain and JSON-escaped
+/// `http://` / `https://` source URLs to the target site's active scheme & domain,
+/// followed by bare domain replacement.
+pub fn build_clone_domain_pairs(
+    source_domain: &str,
+    _source_ssl: bool,
+    target_domain: &str,
+    target_ssl: bool,
+) -> Vec<(String, String)> {
+    let s_bare = source_domain
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("//")
+        .trim_end_matches('/');
+    let t_bare = target_domain
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("//")
+        .trim_end_matches('/');
+    if s_bare.is_empty() || t_bare.is_empty() || s_bare.eq_ignore_ascii_case(t_bare) {
+        return Vec::new();
+    }
+    let dst_scheme = if target_ssl { "https" } else { "http" };
+    let mut pairs = vec![
+        (format!("https://{s_bare}"), format!("{dst_scheme}://{t_bare}")),
+        (format!("http://{s_bare}"), format!("{dst_scheme}://{t_bare}")),
+        (format!("https:\\/\\/{s_bare}"), format!("{dst_scheme}:\\/\\/{t_bare}")),
+        (format!("http:\\/\\/{s_bare}"), format!("{dst_scheme}:\\/\\/{t_bare}")),
+        (s_bare.to_string(), t_bare.to_string()),
+    ];
+    pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    pairs.dedup_by(|a, b| a.0 == b.0);
+    pairs
+}
+
 fn build_start_byte_table(pairs: &[(String, String)], include_serialized: bool) -> [bool; 256] {
     let mut table = [false; 256];
     if include_serialized {
@@ -204,26 +241,23 @@ fn try_parse_serialized_string_bytes(bytes: &[u8]) -> Option<(usize, &'static [u
     None
 }
 
-/// Byte-exact serialization-safe domain rewrite engine for SQL dumps.
-/// Preserves arbitrary non-UTF-8/binary bytes (such as BINARY(16) primary keys or latin1 rows)
-/// without `U+FFFD` replacement while updating ASCII URLs and PHP `s:<len>:"..."` byte counts.
-pub fn rewrite_domains_bytes_with_progress<F>(
+/// Byte-exact serialization-safe domain rewrite engine for explicit `(src, dst)` pairs.
+/// Preserves arbitrary non-UTF-8/binary bytes while updating ASCII URLs and PHP `s:<len>:"..."` byte counts.
+pub fn rewrite_domains_pairs_bytes_with_progress<F>(
     bytes: &[u8],
-    source_domain: &str,
-    target_domain: &str,
+    pairs: &[(String, String)],
     mut on_progress: F,
 ) -> (Vec<u8>, usize)
 where
     F: FnMut(usize, usize, usize),
 {
     let total_len = bytes.len();
-    if source_domain.is_empty() || source_domain == target_domain {
+    if pairs.is_empty() {
         on_progress(total_len, total_len, 0);
         return (bytes.to_vec(), 0);
     }
 
-    let pairs = build_domain_pairs(source_domain, target_domain);
-    let can_start = build_start_byte_table(&pairs, true);
+    let can_start = build_start_byte_table(pairs, true);
     let mut result = Vec::with_capacity(total_len + 128);
     let mut i = 0;
     let mut replacements = 0usize;
@@ -240,7 +274,7 @@ where
             if let Some((old_len, q_bytes, content, match_len)) =
                 try_parse_serialized_string_bytes(&bytes[i..])
             {
-                let (new_content, changed) = replace_domain_content_single_pass_bytes(content, &pairs);
+                let (new_content, changed) = replace_domain_content_single_pass_bytes(content, pairs);
                 if changed {
                     let old_content_len = content.len();
                     let new_content_len = new_content.len();
@@ -265,7 +299,7 @@ where
 
         let mut replaced_plain = false;
         if can_start[bytes[i] as usize] {
-            for (src, dst) in &pairs {
+            for (src, dst) in pairs {
                 let src_bytes = src.as_bytes();
                 if bytes[i..].starts_with(src_bytes) {
                     result.extend_from_slice(dst.as_bytes());
@@ -291,14 +325,32 @@ where
     (result, replacements)
 }
 
-/// Streams a raw SQL file through `rewrite_domains_bytes_with_progress` line/statement-by-statement
-/// so multi-GB dumps rewrite with bounded memory and zero non-UTF-8 corruption.
-pub fn rewrite_domains_stream<R, W, F>(
+/// Byte-exact serialization-safe domain rewrite engine for SQL dumps.
+pub fn rewrite_domains_bytes_with_progress<F>(
+    bytes: &[u8],
+    source_domain: &str,
+    target_domain: &str,
+    mut on_progress: F,
+) -> (Vec<u8>, usize)
+where
+    F: FnMut(usize, usize, usize),
+{
+    if source_domain.is_empty() || source_domain == target_domain {
+        let total_len = bytes.len();
+        on_progress(total_len, total_len, 0);
+        return (bytes.to_vec(), 0);
+    }
+    let pairs = build_domain_pairs(source_domain, target_domain);
+    rewrite_domains_pairs_bytes_with_progress(bytes, &pairs, on_progress)
+}
+
+/// Streams a raw SQL file through `rewrite_domains_pairs_bytes_with_progress`
+/// line/statement-by-statement so multi-GB dumps rewrite with bounded memory.
+pub fn rewrite_domains_pairs_stream<R, W, F>(
     mut reader: R,
     mut writer: W,
     total_bytes: u64,
-    source_domain: &str,
-    target_domain: &str,
+    pairs: &[(String, String)],
     mut on_progress: F,
 ) -> std::io::Result<usize>
 where
@@ -306,7 +358,7 @@ where
     W: std::io::Write,
     F: FnMut(u64, u64, usize),
 {
-    if source_domain.is_empty() || source_domain == target_domain {
+    if pairs.is_empty() {
         let written = std::io::copy(&mut reader, &mut writer)?;
         on_progress(written, total_bytes.max(written), 0);
         return Ok(0);
@@ -350,7 +402,7 @@ where
 
         if (!in_single && !in_double) || buf.len() >= MAX_MULTILINE_BUF {
             let (out, count) =
-                rewrite_domains_bytes_with_progress(&buf, source_domain, target_domain, |_, _, _| {});
+                rewrite_domains_pairs_bytes_with_progress(&buf, pairs, |_, _, _| {});
             writer.write_all(&out)?;
             total_replacements += count;
             buf.clear();
@@ -363,13 +415,36 @@ where
 
     if !buf.is_empty() {
         let (out, count) =
-            rewrite_domains_bytes_with_progress(&buf, source_domain, target_domain, |_, _, _| {});
+            rewrite_domains_pairs_bytes_with_progress(&buf, pairs, |_, _, _| {});
         writer.write_all(&out)?;
         total_replacements += count;
     }
     writer.flush()?;
     on_progress(total_bytes.max(processed), total_bytes.max(processed), total_replacements);
     Ok(total_replacements)
+}
+
+/// Streams a raw SQL file through `rewrite_domains_bytes_with_progress` line/statement-by-statement
+/// so multi-GB dumps rewrite with bounded memory and zero non-UTF-8 corruption.
+pub fn rewrite_domains_stream<R, W, F>(
+    reader: R,
+    writer: W,
+    total_bytes: u64,
+    source_domain: &str,
+    target_domain: &str,
+    on_progress: F,
+) -> std::io::Result<usize>
+where
+    R: std::io::BufRead,
+    W: std::io::Write,
+    F: FnMut(u64, u64, usize),
+{
+    let pairs = if source_domain.is_empty() || source_domain == target_domain {
+        Vec::new()
+    } else {
+        build_domain_pairs(source_domain, target_domain)
+    };
+    rewrite_domains_pairs_stream(reader, writer, total_bytes, &pairs, on_progress)
 }
 
 /// Serialization-safe domain rewrite engine for SQL dumps (updates PHP `s:<len>:"..."` byte counts)
@@ -1570,5 +1645,26 @@ mod tests {
         assert!(!names.iter().any(|n| n == "wp-config.php"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_build_clone_domain_pairs_rewrites_scheme_json_and_serialized_php() {
+        let pairs = build_clone_domain_pairs("parent.local", false, "clone-parent.local", true);
+        let sample = br#"INSERT INTO `wp_options` VALUES (1,'home','http://parent.local'),(2,'meta','https:\/\/parent.local\/img.png'),(3,'ser','a:1:{s:3:"url";s:19:"http://parent.local";}');"#;
+        let mut out = Vec::new();
+        let count = rewrite_domains_pairs_stream(
+            std::io::BufReader::new(std::io::Cursor::new(&sample[..])),
+            &mut out,
+            sample.len() as u64,
+            &pairs,
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert!(count >= 3);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("'https://clone-parent.local'"));
+        assert!(text.contains(r"https:\/\/clone-parent.local\/img.png"));
+        // "https://clone-parent.local" is 26 chars (updated from s:19:"http://parent.local")
+        assert!(text.contains(r#"s:26:"https://clone-parent.local";"#));
     }
 }

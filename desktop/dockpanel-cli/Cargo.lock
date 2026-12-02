@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "dockpanel-cli"
-version = "2.259.0"
+version = "2.260.0"
 dependencies = [
  "dockpanel-runtime",
  "reqwest",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "dockpanel-runtime"
-version = "2.259.0"
+version = "2.260.0"
 dependencies = [
  "chrono",
  "serde",

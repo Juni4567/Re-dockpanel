@@ -8,6 +8,7 @@ import PhpVersionPicker from "../components/PhpVersionPicker";
 import ConfirmDialog from "../components/ConfirmDialog";
 import SiteThumbnail from "../components/SiteThumbnail";
 import InstallWordPressModal from "../components/InstallWordPressModal";
+import CloneSiteModal, { type CloneSiteResponse } from "../components/CloneSiteModal";
 import DesktopSiteActions from "../components/DesktopSiteActions";
 import DatabaseImportPanel from "../components/DatabaseImportPanel";
 import { buildSiteExternalUrl } from "../components/PortConflictModal";
@@ -214,10 +215,9 @@ export default function SiteDetail() {
   } | null>(null);
 
   // Site Cloning
-  const [cloning, setCloning] = useState(false);
   const [cloneMsg, setCloneMsg] = useState("");
-  const [showCloneInput, setShowCloneInput] = useState(false);
-  const [cloneDomainValue, setCloneDomainValue] = useState("");
+  const [clonedTargetId, setClonedTargetId] = useState<string | null>(null);
+  const [showCloneModal, setShowCloneModal] = useState(false);
   const [showTransfer, setShowTransfer] = useState(false);
   const [transferEmail, setTransferEmail] = useState("");
   const [transferring, setTransferring] = useState(false);
@@ -969,46 +969,7 @@ export default function SiteDetail() {
                 )
               )}
               {/* Clone */}
-              {showCloneInput ? (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={cloneDomainValue}
-                    onChange={(e) => setCloneDomainValue(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && cloneDomainValue) {
-                        setShowCloneInput(false);
-                        setCloning(true);
-                        setCloneMsg("");
-                        api.post(`/sites/${id}/clone`, { domain: cloneDomainValue })
-                          .then(() => setCloneMsg(`Site cloned to ${cloneDomainValue}`))
-                          .catch((err) => setCloneMsg(err instanceof Error ? err.message : "Clone failed"))
-                          .finally(() => setCloning(false));
-                      }
-                      if (e.key === "Escape") setShowCloneInput(false);
-                    }}
-                    autoFocus
-                    className="w-48 px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-100"
-                    placeholder="Clone to domain"
-                  />
-                  <button
-                    disabled={!cloneDomainValue || cloning}
-                    onClick={() => {
-                      setShowCloneInput(false);
-                      setCloning(true);
-                      setCloneMsg("");
-                      api.post(`/sites/${id}/clone`, { domain: cloneDomainValue })
-                        .then(() => setCloneMsg(`Site cloned to ${cloneDomainValue}`))
-                        .catch((err) => setCloneMsg(err instanceof Error ? err.message : "Clone failed"))
-                        .finally(() => setCloning(false));
-                    }}
-                    className="px-3 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium disabled:opacity-50"
-                  >
-                    {cloning ? "Cloning..." : "Clone"}
-                  </button>
-                  <button onClick={() => setShowCloneInput(false)} className="px-3 py-2 bg-dark-600 text-dark-200 rounded-lg text-sm font-medium">Cancel</button>
-                </div>
-              ) : (
+              {
                 /* Clone, Create Staging and Add Alias all end in
                    `domain_claim::ensure_claimable`, so all three are refusals for a
                    `client` — on the site they DO own, which is what made them read
@@ -1016,12 +977,18 @@ export default function SiteDetail() {
                    disabled control still says "this is for you, later", and for
                    this role there is no later. */
                 !isClient && (
-                  <button disabled={cloning} onClick={() => { setCloneDomainValue(`clone-${site?.domain}`); setShowCloneInput(true); }}
-                    className="px-4 py-2 bg-dark-700 text-dark-100 rounded-lg text-sm font-medium hover:bg-dark-600 disabled:opacity-50 transition-colors">
-                    {cloning ? "Cloning..." : "Clone"}
+                  <button
+                    onClick={() => {
+                      setCloneMsg("");
+                      setClonedTargetId(null);
+                      setShowCloneModal(true);
+                    }}
+                    className="px-4 py-2 bg-dark-700 text-dark-100 rounded-lg text-sm font-medium hover:bg-dark-600 transition-colors"
+                  >
+                    Clone
                   </button>
                 )
-              )}
+              }
               {!desktop && user?.role === "admin" && (
                 showTransfer ? (
                   <div className="flex items-center gap-2">
@@ -1185,9 +1152,19 @@ export default function SiteDetail() {
       )}
 
       {cloneMsg && (
-        <div className={`mb-4 px-4 py-3 rounded-lg text-sm ${
+        <div className={`mb-4 px-4 py-3 rounded-lg text-sm flex items-center justify-between gap-3 ${
           cloneMsg.includes("cloned") ? "bg-rust-500/10 text-rust-400 border border-rust-500/20" : "bg-danger-500/10 text-danger-400 border border-danger-500/20"
-        }`}>{cloneMsg}</div>
+        }`}>
+          <span>{cloneMsg}</span>
+          {clonedTargetId && (
+            <button
+              onClick={() => navigate(`/sites/${clonedTargetId}`)}
+              className="px-3 py-1 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 shrink-0"
+            >
+              Open Cloned Site &rarr;
+            </button>
+          )}
+        </div>
       )}
       {transferMsg && (
         <div className={`mb-4 px-4 py-3 rounded-lg text-sm ${
@@ -3646,6 +3623,33 @@ export default function SiteDetail() {
           siteId={id!}
           domain={site.domain}
           onSuccess={fetchSite}
+        />
+      )}
+      {site && (
+        <CloneSiteModal
+          isOpen={showCloneModal}
+          onClose={() => setShowCloneModal(false)}
+          siteId={id!}
+          domain={site.domain}
+          onCloned={(res: CloneSiteResponse) => {
+            const sum = res.clone_summary;
+            const newId = res.id || res.site_id || null;
+            setClonedTargetId(newId);
+            if (sum) {
+              const dbPart = sum.target_db
+                ? ` with isolated DB "${sum.target_db}"`
+                : sum.db_mode === "none"
+                ? " (files only)"
+                : "";
+              const urlPart =
+                sum.urls_rewritten > 0 ? `, ${sum.urls_rewritten} URLs updated` : "";
+              setCloneMsg(
+                `Site cloned to ${res.domain}${dbPart} (${sum.files_copied} files${urlPart}).`
+              );
+            } else {
+              setCloneMsg(`Site cloned to ${res.domain}`);
+            }
+          }}
         />
       )}
     </div>

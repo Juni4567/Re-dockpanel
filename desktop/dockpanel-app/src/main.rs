@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backups;
+mod cleanup;
 mod databases;
 mod downloads;
 mod files;
@@ -2470,25 +2471,90 @@ async fn rename_site_handler(
     }
 }
 
+async fn clone_site_preview_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || st.preview_clone_site(&id)).await;
+    match res {
+        Ok(Ok(preview)) => Json(preview).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
 async fn clone_site_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
-    let new_domain = payload.get("domain").and_then(|v| v.as_str()).unwrap_or("");
-    match state.clone_site(&id, new_domain) {
-        Ok(site) => {
+    let new_domain = payload
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let explicit_clone_db = payload.get("clone_db").and_then(|v| v.as_bool());
+    let db_mode = payload
+        .get("db_mode")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| match explicit_clone_db {
+            Some(false) => "none".to_string(),
+            _ => "clone".to_string(),
+        });
+    let rewrite_urls = payload
+        .get("rewrite_urls")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let skip_caches = payload
+        .get("skip_caches")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let custom_db_name = payload
+        .get("custom_db_name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let opts = crate::state::CloneSiteOptions {
+        domain: new_domain,
+        db_mode,
+        rewrite_urls,
+        skip_caches,
+        custom_db_name,
+    };
+    let st_clone = state.clone();
+    let id_clone = id.clone();
+    let res = tokio::task::spawn_blocking(move || st_clone.clone_site_with_options(&id_clone, opts)).await;
+    match res {
+        Ok(Ok(result)) => {
+            let detail = match result.clone_summary.target_db.as_deref() {
+                Some(tdb) => format!(
+                    "Cloned site to {} ({} files, isolated DB '{}', {} URL rewrites)",
+                    result.site.domain,
+                    result.clone_summary.files_copied,
+                    tdb,
+                    result.clone_summary.urls_rewritten,
+                ),
+                None => format!(
+                    "Cloned site to {} ({} files, mode: {})",
+                    result.site.domain,
+                    result.clone_summary.files_copied,
+                    result.clone_summary.db_mode,
+                ),
+            };
             state.record_event(
                 "clone_site",
                 "site",
-                &site.domain,
+                &result.site.domain,
                 "Site Cloned",
-                &format!("Cloned site to {}", site.domain),
+                &detail,
                 "success",
             );
-            Json(site).into_response()
+            Json(result).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
     }
 }
 
@@ -3633,31 +3699,93 @@ async fn desktop_open_vscode_handler(
     .into_response()
 }
 
-async fn desktop_clear_cache_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let app_data = std::env::var("APPDATA")
-        .unwrap_or_else(|_| std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()));
-    let cache_dir = PathBuf::from(app_data).join("DockPanel").join("cache");
-    let mut cleared_bytes: u64 = 0;
-    if let Ok(rd) = std::fs::read_dir(&cache_dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_file() {
-                if let Ok(m) = entry.metadata() {
-                    cleared_bytes += m.len();
-                }
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
+async fn desktop_clear_cache_handler(
+    State(state): State<Arc<AppState>>,
+    payload: Option<Json<serde_json::Value>>,
+) -> Json<serde_json::Value> {
+    let categories: Vec<String> = payload
+        .and_then(|Json(v)| {
+            v.get("categories").and_then(|arr| arr.as_array()).map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+
+    let st_clone = state.clone();
+    let res = tokio::task::spawn_blocking(move || cleanup::clean_safe_files(&st_clone, &categories, false))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "ok": true, "cleared_bytes": 0 }));
+
+    let cleared_bytes = res["cleared_bytes"].as_u64().unwrap_or(0);
     state.record_event(
         "clear_cache",
         "system",
         "cache",
-        "Download Cache Cleared",
-        &format!("Cleared {} KB from DockPanel download cache", cleared_bytes / 1024),
+        "Safe Cache & Temp Files Cleared",
+        &format!("Reclaimed {} KB from DockPanel caches & safe temp files", cleared_bytes / 1024),
         "info",
     );
-    Json(serde_json::json!({ "ok": true, "cleared_bytes": cleared_bytes }))
+    Json(res)
+}
+
+async fn desktop_storage_summary_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let st_clone = state.clone();
+    let summary = tokio::task::spawn_blocking(move || cleanup::compute_storage_summary(&st_clone))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "total_reclaimable_bytes": 0 }));
+    Json(summary)
+}
+
+async fn desktop_migrate_db_storage_handler(State(state): State<Arc<AppState>>) -> Response {
+    let st_clone = state.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let was_running = st_clone.get_mariadb_port().is_some();
+        if was_running {
+            st_clone.stop_mariadb();
+        }
+        let mig = st_clone.migrate_legacy_db_storage();
+        if was_running {
+            let _ = st_clone.start_mariadb();
+        }
+        mig
+    })
+    .await;
+
+    match res {
+        Ok(Ok(moved)) => {
+            if !moved.is_empty() {
+                state.record_event(
+                    "migrate_db_storage",
+                    "database",
+                    "mariadb",
+                    "Database Storage Migrated",
+                    &format!(
+                        "Moved database storage into {}",
+                        state.get_db_root_dir().display()
+                    ),
+                    "success",
+                );
+            }
+            Json(serde_json::json!({
+                "ok": true,
+                "migrated": moved,
+                "db_storage_dir": state.get_db_root_dir().to_string_lossy().to_string(),
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn desktop_pick_folder_handler(
@@ -3928,6 +4056,9 @@ fn should_skip_scan_subdir(lower_name: &str) -> bool {
                 | "vendor"
                 | "wp-includes"
                 | "wp-admin"
+                | ".dockpanel-db"
+                | "mariadb-data"
+                | "databases"
                 | ".git"
                 | ".svn"
                 | ".hg"
@@ -6309,7 +6440,7 @@ async fn create_database_handler(
                     container_id: None,
                     port: Some(port as i32),
                     created_at: chrono::Utc::now().to_rfc3339(),
-                    file_path: mariadb::mariadb_data_dir(),
+                    file_path: state.get_mariadb_data_dir(),
                 };
                 (StatusCode::CREATED, Json(db)).into_response()
             }
@@ -6318,7 +6449,7 @@ async fn create_database_handler(
         };
     }
 
-    match databases::create_local_sqlite_db(name) {
+    match databases::create_local_sqlite_db_in(&state.get_databases_dir(), name) {
         Ok(db) => {
             state.record_event(
                 "create_database",
@@ -6849,6 +6980,44 @@ async fn database_download_dump_handler(
         .header(axum::http::header::CONTENT_DISPOSITION, disp)
         .body(axum::body::Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn desktop_sleep_workers_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let st_clone = state.clone();
+    let slept = tokio::task::spawn_blocking(move || st_clone.sleep_all_workers())
+        .await
+        .unwrap_or(0);
+    if slept > 0 {
+        state.record_event(
+            "sleep_workers",
+            "system",
+            "workers",
+            "Idle Site Workers Slept",
+            &format!("Stopped workers for {} site(s) (will auto-wake on visit)", slept),
+            "info",
+        );
+    }
+    Json(serde_json::json!({ "ok": true, "slept_sites": slept }))
+}
+
+async fn database_analyze_bloat_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(db) = find_database_by_id(&state, &id) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+    };
+    let keep_recent = q
+        .get("keep_recent_orders")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(100);
+    let res = tokio::task::spawn_blocking(move || databases::analyze_database_deep_bloat(&db, keep_recent)).await;
+    match res {
+        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+    }
 }
 
 async fn database_health_handler(
@@ -7586,6 +7755,87 @@ async fn update_settings_handler(
         }
         let _ = enabled;
     }
+
+    let old_sites_dir = state.get_default_sites_dir();
+    let new_sites_dir_opt = updates
+        .get("default_sites_dir")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if let Some(ref new_dir) = new_sites_dir_opt {
+        if !new_dir.is_absolute() || new_dir.parent().is_none() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "Default Websites Directory must be an absolute path"})),
+            )
+                .into_response();
+        }
+        if new_dir != &old_sites_dir {
+            let st_mig = state.clone();
+            let old_cl = old_sites_dir.clone();
+            let new_cl = new_dir.clone();
+            let mig_res = tokio::task::spawn_blocking(move || {
+                let was_running = st_mig.get_mariadb_port().is_some();
+                if was_running {
+                    st_mig.stop_mariadb();
+                }
+                let res = st_mig.migrate_db_storage_between(&old_cl, &new_cl);
+                (res, was_running)
+            })
+            .await;
+
+            match mig_res {
+                Ok((Ok(moved), was_running)) => {
+                    let updated = state.update_settings(updates);
+                    if was_running {
+                        let st_start = state.clone();
+                        let _ = tokio::task::spawn_blocking(move || st_start.start_mariadb()).await;
+                    }
+                    if !moved.is_empty() {
+                        state.record_event(
+                            "migrate_db_storage",
+                            "database",
+                            "mariadb",
+                            "Database Storage Relocated",
+                            &format!(
+                                "Moved database files to {}",
+                                state.get_db_root_dir().display()
+                            ),
+                            "success",
+                        );
+                    }
+                    state.record_event(
+                        "update_settings",
+                        "settings",
+                        "desktop",
+                        "Settings Saved",
+                        "Updated DockPanel Desktop configuration",
+                        "info",
+                    );
+                    return Json(serde_json::json!(updated)).into_response();
+                }
+                Ok((Err(e), was_running)) => {
+                    if was_running {
+                        let st_start = state.clone();
+                        let _ = tokio::task::spawn_blocking(move || st_start.start_mariadb()).await;
+                    }
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": format!("Could not move database files to new folder: {}", e)})),
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({"error": e.to_string()})),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+
     let updated = state.update_settings(updates);
     state.record_event(
         "update_settings",
@@ -7740,6 +7990,16 @@ async fn system_services_status_handler(State(state): State<Arc<AppState>>) -> J
         .lock()
         .map(|m| m.values().filter(|p| !p.is_empty()).count())
         .unwrap_or(0);
+    let (running_worker_sites, running_worker_processes) = state.count_running_worker_sites();
+    let cur_settings = state.get_settings();
+    let site_startup_mode = cur_settings
+        .get("site_startup_mode")
+        .cloned()
+        .unwrap_or_else(|| "on_demand".to_string());
+    let site_idle_sleep_minutes = cur_settings
+        .get("site_idle_sleep_minutes")
+        .cloned()
+        .unwrap_or_else(|| "15".to_string());
 
     let mdb_installed = mariadb::find_mariadbd_binary().is_some();
     let mariadb_status = if mdb_port.is_some() {
@@ -7778,9 +8038,12 @@ async fn system_services_status_handler(State(state): State<Arc<AppState>>) -> J
         format!("Starting workers ({}/{})...", active_workers, active_sites)
     } else {
         format!(
-            "PHP {} · {} active site worker(s)",
+            "PHP {} · {}/{} active ({} process{})",
             php_versions.join(", "),
-            active_workers
+            running_worker_sites,
+            active_sites,
+            running_worker_processes,
+            if running_worker_processes == 1 { "" } else { "es" }
         )
     };
 
@@ -7845,6 +8108,10 @@ async fn system_services_status_handler(State(state): State<Arc<AppState>>) -> J
                 "versions": php_versions,
                 "active_workers": active_workers,
                 "active_sites": active_sites,
+                "running_worker_sites": running_worker_sites,
+                "running_worker_processes": running_worker_processes,
+                "site_startup_mode": site_startup_mode,
+                "site_idle_sleep_minutes": site_idle_sleep_minutes,
             },
             {
                 "id": "http_router",
@@ -7949,7 +8216,7 @@ async fn mariadb_status_handler(State(state): State<Arc<AppState>>) -> Json<serd
         "running": port.is_some(),
         "port": port.unwrap_or(3306),
         "bin_path": bin.map(|p| p.to_string_lossy().to_string()),
-        "data_dir": mariadb::mariadb_data_dir().to_string_lossy().to_string(),
+        "data_dir": state.get_mariadb_data_dir().to_string_lossy().to_string(),
     }))
 }
 
@@ -8905,6 +9172,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/health-summary", get(site_health_summary_handler))
         .route("/sites/{id}/toggle", put(toggle_site_handler))
         .route("/sites/{id}/domain", put(rename_site_handler))
+        .route("/sites/{id}/clone-preview", get(clone_site_preview_handler))
         .route("/sites/{id}/clone", post(clone_site_handler))
         .route("/sites/{id}/limits", put(update_site_limits_handler))
         .route("/sites/{id}/env", get(site_env_get_handler).put(site_env_put_handler))
@@ -9094,6 +9362,9 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/desktop/inspect-folder", post(desktop_inspect_folder_handler))
         .route("/desktop/discover-folders", get(desktop_discover_folders_handler))
         .route("/desktop/scan-db-files", post(desktop_scan_db_files_handler))
+        .route("/desktop/storage-summary", get(desktop_storage_summary_handler))
+        .route("/desktop/migrate-db-storage", post(desktop_migrate_db_storage_handler))
+        .route("/desktop/sleep-workers", post(desktop_sleep_workers_handler))
         .route("/desktop/clear-cache", post(desktop_clear_cache_handler))
         .route(
             "/sites/{id}/wordpress/import-database",
@@ -9235,6 +9506,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/databases/maintenance/cleanup", post(databases_maintenance_cleanup_handler))
         .route("/databases/{id}", delete(delete_database_handler))
         .route("/databases/{id}/health", get(database_health_handler))
+        .route("/databases/{id}/analyze-bloat", get(database_analyze_bloat_handler))
         .route("/databases/{id}/optimize", post(database_optimize_handler))
         .route("/databases/{id}/prune", post(database_prune_handler))
         .route("/databases/{id}/credentials", get(database_credentials_handler))
@@ -9614,7 +9886,7 @@ fn start_embedded_server(state: Arc<AppState>) -> u16 {
                     reconcile_state.set_startup_phase(Some("not_installed"), None, None, None);
                 }
                 reconcile_state.set_startup_phase(None, None, Some("starting"), None);
-                reconcile_state.reconcile_active_sites();
+                reconcile_state.reconcile_startup_sites();
                 reconcile_state.set_startup_phase(None, None, Some("ready"), None);
                 let mdb_port = reconcile_state.get_mariadb_port();
                 let r_port = reconcile_state.get_router_config().active_port;
@@ -9632,6 +9904,28 @@ fn start_embedded_server(state: Arc<AppState>) -> u16 {
                     ),
                     "success",
                 );
+            });
+
+            // Idle-sleep sweep: stop workers for active sites with no HTTP traffic within site_idle_sleep_minutes
+            let idle_state = state.clone();
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+                loop {
+                    ticker.tick().await;
+                    let mins: u64 = idle_state
+                        .get_settings()
+                        .get("site_idle_sleep_minutes")
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                        .unwrap_or(15);
+                    if mins == 0 {
+                        continue;
+                    }
+                    let st_cl = idle_state.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        st_cl.sleep_idle_sites(std::time::Duration::from_secs(mins.saturating_mul(60)))
+                    })
+                    .await;
+                }
             });
 
             axum::serve(
@@ -9752,6 +10046,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     "#;
 
     let target_url = format!("http://127.0.0.1:{}/", port);
+
+    // Run safe auto-cleanup on startup before WebView2 opens locks on cache files
+    let _ = cleanup::run_startup_auto_cleanup(&state);
 
     let data_dir = state.config_dir.join("webview2");
     std::fs::create_dir_all(&data_dir).ok();
@@ -11980,6 +12277,91 @@ mod tests {
         assert_eq!(rt_res["manifest"]["path_exposed"], false);
 
         let _ = state.stop_site(&site.id);
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_storage_summary_clear_cache_and_sites_dir_relocates_db() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_stor_test_{}", uuid::Uuid::new_v4()));
+        let config_dir = temp_dir.join("config");
+        let sites_a = temp_dir.join("sites_a");
+        let sites_b = temp_dir.join("sites_b");
+        std::fs::create_dir_all(&sites_a).unwrap();
+        std::fs::create_dir_all(&sites_b).unwrap();
+
+        let state = Arc::new(AppState::new_with_dirs(config_dir.clone(), sites_a.clone()));
+        // Populate DB files inside sites_a/.dockpanel-db
+        let mdb_a = state.get_mariadb_data_dir();
+        std::fs::create_dir_all(mdb_a.join("mysql")).unwrap();
+        std::fs::write(mdb_a.join("mysql").join("user.frm"), b"grant-row").unwrap();
+        let sqlite_a = state.get_databases_dir();
+        std::fs::create_dir_all(&sqlite_a).unwrap();
+        std::fs::write(sqlite_a.join("app.sqlite"), b"sqlite-bytes").unwrap();
+
+        // Populate download cache
+        let dl_cache = config_dir.join("cache");
+        std::fs::create_dir_all(&dl_cache).unwrap();
+        std::fs::write(dl_cache.join("wordpress-latest.zip"), vec![b'a'; 2048]).unwrap();
+
+        let app = build_api_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://127.0.0.1:{}", port);
+        let c = reqwest::Client::new();
+
+        // 1. Check storage summary
+        let sum: serde_json::Value = c
+            .get(format!("{}/desktop/storage-summary", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(sum["mariadb_bytes"].as_u64().unwrap() > 0);
+        assert!(sum["sqlite_bytes"].as_u64().unwrap() > 0);
+        assert!(sum["caches"]["download_cache"]["bytes"].as_u64().unwrap() >= 2048);
+
+        // 2. Clear download cache
+        let clr: serde_json::Value = c
+            .post(format!("{}/desktop/clear-cache", base))
+            .json(&serde_json::json!({ "categories": ["download_cache"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(clr["ok"], true);
+        assert!(clr["cleared_bytes"].as_u64().unwrap() >= 2048);
+        assert!(!dl_cache.join("wordpress-latest.zip").exists());
+
+        // 3. Updating default_sites_dir relocates .dockpanel-db into sites_b
+        let upd = c
+            .put(format!("{}/settings", base))
+            .json(&serde_json::json!({ "default_sites_dir": sites_b.to_string_lossy().to_string() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(upd.status(), StatusCode::OK);
+        assert!(sites_b.join(".dockpanel-db").join("mariadb-data").join("mysql").join("user.frm").is_file());
+        assert!(sites_b.join(".dockpanel-db").join("databases").join("app.sqlite").is_file());
+        assert!(!sites_a.join(".dockpanel-db").exists());
+
+        // 4. Discover folders must ignore .dockpanel-db
+        let disc: serde_json::Value = c
+            .get(format!("{}/desktop/discover-folders", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let folders = disc["folders"].as_array().unwrap();
+        assert!(!folders.iter().any(|f| f["name"].as_str() == Some(".dockpanel-db")));
+
         srv.abort();
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

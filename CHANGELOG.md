@@ -4,6 +4,30 @@ All notable changes to DockPanel / Re-dockpanel will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [2.260.0] - 2026-12-02
+
+### Release: Re-dockpanel v2.260.0 — Unified DB Storage, Safe Auto-Cleanup, On-Demand Site Workers, Deep WooCommerce Bloat Analyzer & Clone-Delete DB Safety
+*Unifies all Cloud/Server crates (`panel/backend`, `panel/agent`, `panel/cli`, `panel/mcp`), `panel/frontend`, and Desktop (`desktop/dockpanel-app`, `desktop/dockpanel-cli`, `desktop/dockpanel-runtime`, `desktop/host-helper`, installers) to `v2.260.0`.*
+
+#### Added & Changed
+- **Unified Database Storage in Default Websites Directory (`mariadb.rs`, `databases.rs`, `state.rs`, `main.rs`):**
+  - Relocated MariaDB `--datadir` and standalone SQLite/dump storage into `<default_sites_dir>\.dockpanel-db\{mariadb-data,databases}` so website files and database storage stay together on the user's configured drive.
+  - Added space-checked safe directory migration (`migrate_dir_safely`, `migrate_legacy_db_storage`, `migrate_db_storage_between`) on MariaDB startup, via Settings when changing **Default Websites Directory**, and via `POST /api/desktop/migrate-db-storage`.
+  - Added `--skip-log-bin`, `--innodb-file-per-table=1`, and `--innodb-temp-data-file-path=ibtmp1:12M:autoextend:max:512M` flags on `mariadbd` startup to prevent unbounded local binary/temp tablespace growth, and excluded `.dockpanel-db` from folder discovery and SQL dump scanning.
+- **Safe Cache Cleaner & Startup Auto-Cleanup (`cleanup.rs`, `main.rs`, `DesktopStorageCard.tsx`, `Settings.tsx`):**
+  - Added `GET /api/desktop/storage-summary` and enhanced `POST /api/desktop/clear-cache` with per-category safe cleanup (`download_cache`, `temp_files`, `update_installers`, `thumbnails`, `logs`, `webview_cache`).
+  - Added startup auto-cleanup (`run_startup_auto_cleanup`) before WebView2 initialization controlled by persisted settings (`auto_cleanup_safe_files`, `auto_cleanup_download_cache`, `auto_cleanup_webview_cache`) and surfaced in `DesktopStorageCard.tsx`.
+- **On-Demand Site Workers & Idle Auto-Sleep (`state.rs`, `router.rs`, `main.rs`, `Settings.tsx`):**
+  - Added `site_startup_mode` (`on_demand` by default in Desktop, skipping eager PHP/Node worker spawns at launch) and `site_idle_sleep_minutes` (default `15` min) with a 60-second idle sweep (`sleep_idle_sites`).
+  - Added per-domain synchronized transparent worker wake (`ensure_worker_port_on_demand`) in `router.rs` so sleeping/on-demand sites start automatically on HTTP visit, plus `POST /api/desktop/sleep-workers` and Settings controls.
+- **Deep WordPress / WooCommerce Large-Table Analyzer & Chunked Pruner (`databases.rs`, `main.rs`, `DatabaseMaintenanceTab.tsx`):**
+  - Added `GET /api/databases/{id}/analyze-bloat` to inspect top post types/statuses, top `wp_postmeta` keys, WooCommerce order/note bloat, `updraft_lock_*` option bloat, Action Scheduler logs, and `woocommerce_sessions`.
+  - Added chunked cascade cleanup in `prune_database` (`wc_cancelled_failed_orders`, `wc_old_completed_orders` keeping newest `keep_recent_orders`, `wc_order_notes`, `plugin_locks`, `action_scheduler`, `wc_sessions`) plus `OPTIMIZE TABLE` compaction.
+- **Clone-Site Database Isolation & Shared-DB Delete Protection (`state.rs`, `files.rs`, `mariadb.rs`, `live_sync.rs`, `main.rs`, `CloneSiteModal.tsx`, `SiteDetail.tsx`):**
+  - Guarded `delete_site()` with `is_mariadb_db_used_by_any_site()` across both `wp-config.php` (`DB_NAME`) and `.env` (`DB_DATABASE`) so deleting a cloned or shared-DB website never drops a database still referenced by any remaining site.
+  - Replaced the size-capped in-memory clone step with a streaming zero-cap clone engine (`clone_site_with_options`): native `mariadb-dump.exe`/`mysqldump.exe` streaming export (with unbuffered PHP PDO fallback), bounded-memory streaming SQL domain rewriting (`rewrite_domains_pairs_stream` updating serialized PHP `s:<len>:` lengths and JSON-escaped URLs), streaming SQL import (`import_mysql_dump_with_compat`), explicit `wp_options` `siteurl`/`home` update, WordPress SQLite (`.ht.sqlite`) & `.env` SQLite cloning, `.env`/`.htaccess`/`wp-config.php` (`WP_HOME`, `WP_SITEURL`, `DOMAIN_CURRENT_SITE`, `WP_CACHE_KEY_SALT`) rewriting, disk-space prechecks, and atomic rollback on DB failure.
+  - Added optional cache/temp exclusion (`skip_caches` in `copy_dir_filtered`), `GET /api/sites/{id}/clone-preview`, and a full `CloneSiteModal` UI in `SiteDetail.tsx` with DB mode selection (`Clone & Isolate DB`, `Fresh Empty DB`, `Files Only`), custom DB name override, URL rewrite toggle, and direct navigation to the cloned site.
+
 ## [2.259.0] - 2026-11-30
 
 ### Release: Re-dockpanel v2.259.0 — Agent CLI/MCP Runtime Exposure, Binary-Safe SQL Import & Reusable DB Switcher

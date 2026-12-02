@@ -20,9 +20,17 @@ pub struct LocalDatabase {
     pub file_path: PathBuf,
 }
 
-pub fn databases_dir() -> PathBuf {
+pub fn legacy_databases_dir() -> PathBuf {
     let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
     PathBuf::from(user_profile).join("DockPanel").join("databases")
+}
+
+pub fn databases_dir_for(sites_dir: &std::path::Path) -> PathBuf {
+    sites_dir.join(".dockpanel-db").join("databases")
+}
+
+pub fn databases_dir() -> PathBuf {
+    legacy_databases_dir()
 }
 
 pub fn sanitize_db_name(name: &str) -> Result<String, String> {
@@ -42,6 +50,8 @@ pub fn discover_databases_with_mariadb(
     sites_dir: &std::path::Path,
     mariadb_port: Option<u16>,
 ) -> Vec<LocalDatabase> {
+    let mariadb_dir = crate::mariadb::mariadb_data_dir_for(sites_dir);
+    let sqlite_root = databases_dir_for(sites_dir);
     let mut list = Vec::new();
     let mut wp_mariadb_map: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new();
@@ -91,15 +101,14 @@ pub fn discover_databases_with_mariadb(
                     container_id: None,
                     port: Some(port as i32),
                     created_at,
-                    file_path: crate::mariadb::mariadb_data_dir(),
+                    file_path: mariadb_dir.clone(),
                 });
             }
         }
     }
 
-    // 3. Discover standalone local SQLite databases in %USERPROFILE%\DockPanel\databases
-    let db_root = databases_dir();
-    if let Ok(rd) = fs::read_dir(&db_root) {
+    // 3. Discover standalone local SQLite databases in <sites_dir>\.dockpanel-db\databases
+    if let Ok(rd) = fs::read_dir(&sqlite_root) {
         for entry in rd.flatten() {
             let p = entry.path();
             if p.is_file()
@@ -138,10 +147,9 @@ pub fn discover_databases(sites: &[LocalSite], sites_dir: &std::path::Path) -> V
     discover_databases_with_mariadb(sites, sites_dir, None)
 }
 
-pub fn create_local_sqlite_db(name: &str) -> Result<LocalDatabase, String> {
+pub fn create_local_sqlite_db_in(root: &std::path::Path, name: &str) -> Result<LocalDatabase, String> {
     let clean = sanitize_db_name(name)?;
-    let root = databases_dir();
-    fs::create_dir_all(&root).map_err(|e| format!("Failed creating databases folder: {e}"))?;
+    fs::create_dir_all(root).map_err(|e| format!("Failed creating databases folder: {e}"))?;
     let file_name = format!("{clean}.sqlite");
     let path = root.join(&file_name);
     if path.exists() {
@@ -160,6 +168,11 @@ pub fn create_local_sqlite_db(name: &str) -> Result<LocalDatabase, String> {
         created_at: chrono::Utc::now().to_rfc3339(),
         file_path: path,
     })
+}
+
+#[allow(dead_code)]
+pub fn create_local_sqlite_db(name: &str) -> Result<LocalDatabase, String> {
+    create_local_sqlite_db_in(&databases_dir(), name)
 }
 
 /// Parses JSON emitted by PHP helper scripts even when row values contain `{...}`,
@@ -302,7 +315,33 @@ pub fn database_dumps_dir(db: &LocalDatabase) -> PathBuf {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    databases_dir().join("dumps").join(safe_id)
+    let base = if db.engine == "mariadb"
+        && db.file_path.file_name().and_then(|n| n.to_str()) == Some("mariadb-data")
+    {
+        db.file_path
+            .parent()
+            .map(|p| p.join("databases"))
+            .unwrap_or_else(databases_dir)
+    } else if db.id.starts_with("local:") {
+        db.file_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(databases_dir)
+    } else if db.id.starts_with("wp:") {
+        // wp:<id> lives at <site_dir>/wp-content/database/.ht.sqlite -> store dumps inside
+        // <site_dir>/wp-content/database/dumps or sibling .dockpanel-db if under sites_dir.
+        db.file_path
+            .parent()
+            .map(|p| p.join("dumps"))
+            .unwrap_or_else(databases_dir)
+    } else {
+        databases_dir()
+    };
+    if db.id.starts_with("wp:") {
+        base.join(safe_id)
+    } else {
+        base.join("dumps").join(safe_id)
+    }
 }
 
 pub fn list_dumps(db: &LocalDatabase) -> Vec<serde_json::Value> {
@@ -587,6 +626,10 @@ pub struct DbOptimizeReport {
     pub results: Vec<DbOptimizeTableResult>,
 }
 
+fn default_keep_recent_orders() -> u64 {
+    100
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DbPruneRequest {
     #[serde(default)]
@@ -601,6 +644,8 @@ pub struct DbPruneRequest {
     pub optimize_after: bool,
     #[serde(default)]
     pub truncate_tables: Vec<String>,
+    #[serde(default = "default_keep_recent_orders")]
+    pub keep_recent_orders: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1256,6 +1301,36 @@ pub fn prune_database(db: &LocalDatabase, req: &DbPruneRequest) -> Result<DbPrun
                     &format!("DELETE FROM {options} WHERE option_name LIKE '\\_transient\\_%' ESCAPE '\\' OR option_name LIKE '\\_site\\_transient\\_%' ESCAPE '\\'"),
                     req.dry_run,
                 )?,
+                "wc_cancelled_failed_orders" => prune_wc_orders(
+                    db,
+                    &health_before,
+                    prefix,
+                    &["wc-cancelled", "wc-failed", "wc-trash", "trash"],
+                    0,
+                    req.dry_run,
+                )?,
+                "wc_old_completed_orders" => prune_wc_orders(
+                    db,
+                    &health_before,
+                    prefix,
+                    &["wc-completed", "wc-refunded"],
+                    req.keep_recent_orders,
+                    req.dry_run,
+                )?,
+                "wc_order_notes" if has_comments => prune_wc_order_notes(
+                    db,
+                    prefix,
+                    has_commentmeta,
+                    req.dry_run,
+                )?,
+                "plugin_locks" => run_db_dml_count_chunked(
+                    db,
+                    &format!("SELECT COUNT(*) FROM {options} WHERE option_name LIKE '\\_updraft\\_lock\\_%' ESCAPE '\\' OR option_name LIKE 'updraft\\_lock\\_%' ESCAPE '\\'"),
+                    &format!("DELETE FROM {options} WHERE option_name LIKE '\\_updraft\\_lock\\_%' ESCAPE '\\' OR option_name LIKE 'updraft\\_lock\\_%' ESCAPE '\\'"),
+                    req.dry_run,
+                )?,
+                "action_scheduler" => prune_action_scheduler(db, &health_before, prefix, req.dry_run)?,
+                "wc_sessions" => prune_wc_sessions(db, &health_before, prefix, req.dry_run)?,
                 _ => 0,
             };
             rows_deleted += deleted;
@@ -1326,6 +1401,521 @@ pub fn prune_database(db: &LocalDatabase, req: &DbPruneRequest) -> Result<DbPrun
         optimized,
         breakdown: serde_json::Value::Object(breakdown),
     })
+}
+
+fn has_table(health: &DbHealthReport, name: &str) -> bool {
+    health.tables.iter().any(|t| t.name.eq_ignore_ascii_case(name))
+}
+
+fn run_db_dml_count_chunked(
+    db: &LocalDatabase,
+    count_sql: &str,
+    delete_sql: &str,
+    dry_run: bool,
+) -> Result<u64, String> {
+    let count = run_db_scalar_u64(db, count_sql);
+    if dry_run || count == 0 {
+        return Ok(count);
+    }
+    if db.engine == "mariadb" {
+        let port = db
+            .port
+            .and_then(|p| u16::try_from(p).ok())
+            .ok_or_else(|| "MariaDB port unavailable".to_string())?;
+        let php_exe = crate::state::find_php_binary(None)
+            .ok_or_else(|| "No PHP runtime with PDO_MySQL installed".to_string())?;
+        let script = r#"<?php
+$port = $argv[1];
+$db   = $argv[2];
+$del  = $argv[3];
+try {
+    $pdo = new PDO("mysql:host=127.0.0.1;port={$port};dbname={$db};charset=utf8mb4", "root", "");
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $total = 0;
+    while (true) {
+        $affected = $pdo->exec($del . " LIMIT 25000");
+        if (!$affected) break;
+        $total += $affected;
+        if ($affected < 25000) break;
+    }
+    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => true, 'deleted' => $total]);
+} catch (Throwable $e) {
+    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => false, 'error' => $e->getMessage()]);
+}
+"#;
+        let tmp = std::env::temp_dir().join(format!("dockpanel_chunk_{}.php", uuid::Uuid::new_v4()));
+        fs::write(&tmp, script).map_err(|e| e.to_string())?;
+        let mut cmd = std::process::Command::new(&php_exe);
+        cmd.arg(&tmp)
+            .arg(port.to_string())
+            .arg(&db.name)
+            .arg(delete_sql);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output();
+        let _ = fs::remove_file(&tmp);
+        let output = out.map_err(|e| e.to_string())?;
+        let parsed = parse_php_json_output(&String::from_utf8_lossy(&output.stdout))?;
+        if parsed["ok"].as_bool() == Some(true) {
+            return Ok(parsed["deleted"].as_u64().unwrap_or(count));
+        }
+        return Err(parsed["error"].as_str().unwrap_or("Chunked delete failed").to_string());
+    }
+    run_db_dml_count(db, count_sql, delete_sql, false)
+}
+
+fn prune_wc_order_notes(
+    db: &LocalDatabase,
+    prefix: &str,
+    has_commentmeta: bool,
+    dry_run: bool,
+) -> Result<u64, String> {
+    let q = if db.engine == "mariadb" { '`' } else { '"' };
+    let comments = format!("{q}{}comments{q}", prefix);
+    let commentmeta = format!("{q}{}commentmeta{q}", prefix);
+    let cnt = run_db_scalar_u64(
+        db,
+        &format!("SELECT COUNT(*) FROM {comments} WHERE comment_type = 'order_note'"),
+    );
+    if dry_run || cnt == 0 {
+        return Ok(cnt);
+    }
+    let del_c = run_db_dml_count_chunked(
+        db,
+        &format!("SELECT COUNT(*) FROM {comments} WHERE comment_type = 'order_note'"),
+        &format!("DELETE FROM {comments} WHERE comment_type = 'order_note'"),
+        false,
+    )?;
+    if has_commentmeta {
+        let _ = run_db_dml_count_chunked(
+            db,
+            &format!("SELECT COUNT(*) FROM {commentmeta} cm LEFT JOIN {comments} c ON c.comment_ID = cm.comment_id WHERE c.comment_ID IS NULL"),
+            &format!("DELETE FROM {commentmeta} WHERE comment_id NOT IN (SELECT comment_ID FROM {comments})"),
+            false,
+        );
+    }
+    Ok(del_c)
+}
+
+fn prune_action_scheduler(
+    db: &LocalDatabase,
+    health: &DbHealthReport,
+    prefix: &str,
+    dry_run: bool,
+) -> Result<u64, String> {
+    let actions_tbl = format!("{}actionscheduler_actions", prefix);
+    let logs_tbl = format!("{}actionscheduler_logs", prefix);
+    let has_actions = has_table(health, &actions_tbl);
+    let has_logs = has_table(health, &logs_tbl);
+    if !has_actions && !has_logs {
+        return Ok(0);
+    }
+    let q = if db.engine == "mariadb" { '`' } else { '"' };
+    let mut total = 0u64;
+    if has_actions {
+        let a_q = format!("{q}{actions_tbl}{q}");
+        let del = run_db_dml_count_chunked(
+            db,
+            &format!("SELECT COUNT(*) FROM {a_q} WHERE status IN ('complete', 'canceled', 'failed')"),
+            &format!("DELETE FROM {a_q} WHERE status IN ('complete', 'canceled', 'failed')"),
+            dry_run,
+        )?;
+        total += del;
+    }
+    if has_logs {
+        let l_q = format!("{q}{logs_tbl}{q}");
+        let del = if has_actions {
+            let a_q = format!("{q}{actions_tbl}{q}");
+            run_db_dml_count_chunked(
+                db,
+                &format!("SELECT COUNT(*) FROM {l_q} l LEFT JOIN {a_q} a ON a.action_id = l.action_id WHERE a.action_id IS NULL"),
+                &format!("DELETE FROM {l_q} WHERE action_id NOT IN (SELECT action_id FROM {a_q})"),
+                dry_run,
+            )?
+        } else {
+            run_db_dml_count_chunked(
+                db,
+                &format!("SELECT COUNT(*) FROM {l_q}"),
+                &format!("DELETE FROM {l_q}"),
+                dry_run,
+            )?
+        };
+        total += del;
+    }
+    Ok(total)
+}
+
+fn prune_wc_sessions(
+    db: &LocalDatabase,
+    health: &DbHealthReport,
+    prefix: &str,
+    dry_run: bool,
+) -> Result<u64, String> {
+    let sess_tbl = format!("{}woocommerce_sessions", prefix);
+    if !has_table(health, &sess_tbl) {
+        return Ok(0);
+    }
+    let q = if db.engine == "mariadb" { '`' } else { '"' };
+    let s_q = format!("{q}{sess_tbl}{q}");
+    run_db_dml_count(
+        db,
+        &format!("SELECT COUNT(*) FROM {s_q}"),
+        if db.engine == "mariadb" {
+            format!("TRUNCATE TABLE {s_q}")
+        } else {
+            format!("DELETE FROM {s_q}")
+        }
+        .as_str(),
+        dry_run,
+    )
+}
+
+fn prune_wc_orders(
+    db: &LocalDatabase,
+    health: &DbHealthReport,
+    prefix: &str,
+    statuses: &[&str],
+    keep_recent: u64,
+    dry_run: bool,
+) -> Result<u64, String> {
+    let q = if db.engine == "mariadb" { '`' } else { '"' };
+    let posts = format!("{q}{}posts{q}", prefix);
+    let status_list = statuses
+        .iter()
+        .map(|s| format!("'{}'", s.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let cutoff_id: Option<u64> = if keep_recent > 0 {
+        let min_kept = run_db_scalar_u64(
+            db,
+            &format!(
+                "SELECT COALESCE(MIN(ID), 0) FROM (SELECT ID FROM {posts} WHERE post_type IN ('shop_order', 'shop_order_refund') AND post_status IN ({status_list}) ORDER BY ID DESC LIMIT {keep_recent}) t"
+            ),
+        );
+        if min_kept == 0 {
+            return Ok(0);
+        }
+        Some(min_kept)
+    } else {
+        None
+    };
+
+    let id_filter = cutoff_id
+        .map(|cid| format!(" AND ID < {cid}"))
+        .unwrap_or_default();
+    let order_count = run_db_scalar_u64(
+        db,
+        &format!(
+            "SELECT COUNT(*) FROM {posts} WHERE post_type IN ('shop_order', 'shop_order_refund') AND post_status IN ({status_list}){id_filter}"
+        ),
+    );
+    if dry_run || order_count == 0 {
+        return Ok(order_count);
+    }
+
+    if db.engine != "mariadb" {
+        return run_db_dml_count(
+            db,
+            &format!(
+                "SELECT COUNT(*) FROM {posts} WHERE post_type IN ('shop_order', 'shop_order_refund') AND post_status IN ({status_list}){id_filter}"
+            ),
+            &format!(
+                "DELETE FROM {posts} WHERE post_type IN ('shop_order', 'shop_order_refund') AND post_status IN ({status_list}){id_filter}"
+            ),
+            false,
+        );
+    }
+
+    let port = db
+        .port
+        .and_then(|p| u16::try_from(p).ok())
+        .ok_or_else(|| "MariaDB port unavailable".to_string())?;
+    let php_exe = crate::state::find_php_binary(None)
+        .ok_or_else(|| "No PHP runtime with PDO_MySQL installed".to_string())?;
+
+    let has_comments = has_table(health, &format!("{}comments", prefix));
+    let has_commentmeta = has_table(health, &format!("{}commentmeta", prefix));
+    let has_order_items = has_table(health, &format!("{}woocommerce_order_items", prefix));
+    let has_order_itemmeta = has_table(health, &format!("{}woocommerce_order_itemmeta", prefix));
+    let has_order_stats = has_table(health, &format!("{}wc_order_stats", prefix));
+    let has_prod_lookup = has_table(health, &format!("{}wc_order_product_lookup", prefix));
+    let has_tax_lookup = has_table(health, &format!("{}wc_order_tax_lookup", prefix));
+    let has_coupon_lookup = has_table(health, &format!("{}wc_order_coupon_lookup", prefix));
+
+    let script = format!(
+        r#"<?php
+$port = $argv[1];
+$db   = $argv[2];
+$prefix = $argv[3];
+$statusSql = $argv[4];
+$cutoffId = (int)$argv[5];
+try {{
+    $pdo = new PDO("mysql:host=127.0.0.1;port={{$port}};dbname={{$db}};charset=utf8mb4", "root", "");
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $deleted = 0;
+    $idCond = $cutoffId > 0 ? " AND ID < {{$cutoffId}}" : "";
+    while (true) {{
+        $ids = $pdo->query("SELECT ID FROM `{{$prefix}}posts` WHERE post_type IN ('shop_order','shop_order_refund') AND post_status IN ({{$statusSql}}){{$idCond}} ORDER BY ID ASC LIMIT 2000")->fetchAll(PDO::FETCH_COLUMN);
+        if (!$ids || count($ids) === 0) break;
+        $in = implode(',', array_map('intval', $ids));
+        $deleted += $pdo->exec("DELETE FROM `{{$prefix}}postmeta` WHERE post_id IN ({{$in}})");
+        if ({has_comments}) {{
+            if ({has_commentmeta}) {{
+                $deleted += $pdo->exec("DELETE cm FROM `{{$prefix}}commentmeta` cm JOIN `{{$prefix}}comments` c ON c.comment_ID = cm.comment_id WHERE c.comment_post_ID IN ({{$in}})");
+            }}
+            $deleted += $pdo->exec("DELETE FROM `{{$prefix}}comments` WHERE comment_post_ID IN ({{$in}})");
+        }}
+        if ({has_order_items}) {{
+            if ({has_order_itemmeta}) {{
+                $deleted += $pdo->exec("DELETE oim FROM `{{$prefix}}woocommerce_order_itemmeta` oim JOIN `{{$prefix}}woocommerce_order_items` oi ON oi.order_item_id = oim.order_item_id WHERE oi.order_id IN ({{$in}})");
+            }}
+            $deleted += $pdo->exec("DELETE FROM `{{$prefix}}woocommerce_order_items` WHERE order_id IN ({{$in}})");
+        }}
+        if ({has_order_stats}) $deleted += $pdo->exec("DELETE FROM `{{$prefix}}wc_order_stats` WHERE order_id IN ({{$in}})");
+        if ({has_prod_lookup}) $deleted += $pdo->exec("DELETE FROM `{{$prefix}}wc_order_product_lookup` WHERE order_id IN ({{$in}})");
+        if ({has_tax_lookup}) $deleted += $pdo->exec("DELETE FROM `{{$prefix}}wc_order_tax_lookup` WHERE order_id IN ({{$in}})");
+        if ({has_coupon_lookup}) $deleted += $pdo->exec("DELETE FROM `{{$prefix}}wc_order_coupon_lookup` WHERE order_id IN ({{$in}})");
+        $deleted += $pdo->exec("DELETE FROM `{{$prefix}}posts` WHERE ID IN ({{$in}})");
+    }}
+    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => true, 'deleted' => $deleted]);
+}} catch (Throwable $e) {{
+    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => false, 'error' => $e->getMessage()]);
+}}
+"#,
+        has_comments = if has_comments { "true" } else { "false" },
+        has_commentmeta = if has_commentmeta { "true" } else { "false" },
+        has_order_items = if has_order_items { "true" } else { "false" },
+        has_order_itemmeta = if has_order_itemmeta { "true" } else { "false" },
+        has_order_stats = if has_order_stats { "true" } else { "false" },
+        has_prod_lookup = if has_prod_lookup { "true" } else { "false" },
+        has_tax_lookup = if has_tax_lookup { "true" } else { "false" },
+        has_coupon_lookup = if has_coupon_lookup { "true" } else { "false" },
+    );
+    let tmp = std::env::temp_dir().join(format!("dockpanel_wc_prune_{}.php", uuid::Uuid::new_v4()));
+    fs::write(&tmp, script).map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(&php_exe);
+    cmd.arg(&tmp)
+        .arg(port.to_string())
+        .arg(&db.name)
+        .arg(prefix)
+        .arg(&status_list)
+        .arg(cutoff_id.unwrap_or(0).to_string());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output();
+    let _ = fs::remove_file(&tmp);
+    let output = out.map_err(|e| e.to_string())?;
+    let parsed = parse_php_json_output(&String::from_utf8_lossy(&output.stdout))?;
+    if parsed["ok"].as_bool() == Some(true) {
+        Ok(parsed["deleted"].as_u64().unwrap_or(order_count))
+    } else {
+        Err(parsed["error"]
+            .as_str()
+            .unwrap_or("WooCommerce order cleanup failed")
+            .to_string())
+    }
+}
+
+pub fn analyze_database_deep_bloat(
+    db: &LocalDatabase,
+    keep_recent_orders: u64,
+) -> Result<serde_json::Value, String> {
+    let health = inspect_database_health(db)?;
+    let top_tables: Vec<serde_json::Value> = health
+        .tables
+        .iter()
+        .take(12)
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "rows": t.rows,
+                "total_bytes": t.data_bytes + t.index_bytes + t.overhead_bytes,
+                "data_bytes": t.data_bytes,
+                "index_bytes": t.index_bytes,
+                "overhead_bytes": t.overhead_bytes,
+            })
+        })
+        .collect();
+
+    if !health.wp_bloat.detected {
+        return Ok(json!({
+            "database_id": db.id,
+            "database_name": db.name,
+            "engine": db.engine,
+            "total_bytes": health.total_bytes,
+            "wp_detected": false,
+            "top_tables": top_tables,
+            "post_types": [],
+            "top_meta_keys": [],
+            "categories": [],
+        }));
+    }
+
+    let prefix = &health.wp_bloat.table_prefix;
+    let q = if db.engine == "mariadb" { '`' } else { '"' };
+    let posts = format!("{q}{}posts{q}", prefix);
+    let postmeta = format!("{q}{}postmeta{q}", prefix);
+    let comments = format!("{q}{}comments{q}", prefix);
+    let options = format!("{q}{}options{q}", prefix);
+
+    let run_q = |sql: &str| -> Vec<Vec<serde_json::Value>> {
+        let res = if db.engine == "mariadb" {
+            let Some(port) = db.port.and_then(|p| u16::try_from(p).ok()) else {
+                return Vec::new();
+            };
+            crate::mariadb::run_mysql_query(port, Some(&db.name), sql)
+        } else {
+            run_sqlite_query(&db.file_path, sql)
+        };
+        res.ok()
+            .and_then(|v| v["rows"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| r.as_array().cloned())
+            .collect()
+    };
+
+    let post_types: Vec<serde_json::Value> = run_q(&format!(
+        "SELECT COALESCE(post_type, ''), COALESCE(post_status, ''), COUNT(*) AS cnt FROM {posts} GROUP BY post_type, post_status ORDER BY cnt DESC LIMIT 15"
+    ))
+    .into_iter()
+    .map(|r| {
+        json!({
+            "post_type": r.first().and_then(|v| v.as_str()).unwrap_or(""),
+            "post_status": r.get(1).and_then(|v| v.as_str()).unwrap_or(""),
+            "count": parse_u64_cell(r.get(2)),
+        })
+    })
+    .collect();
+
+    let len_fn = if db.engine == "mariadb" { "OCTET_LENGTH" } else { "LENGTH" };
+    let top_meta_keys: Vec<serde_json::Value> = run_q(&format!(
+        "SELECT COALESCE(meta_key, ''), COUNT(*) AS cnt, COALESCE(SUM({len_fn}(meta_value)), 0) AS val_bytes FROM {postmeta} GROUP BY meta_key ORDER BY cnt DESC LIMIT 15"
+    ))
+    .into_iter()
+    .map(|r| {
+        json!({
+            "meta_key": r.first().and_then(|v| v.as_str()).unwrap_or(""),
+            "count": parse_u64_cell(r.get(1)),
+            "value_bytes": parse_u64_cell(r.get(2)),
+        })
+    })
+    .collect();
+
+    let wc_cancelled_failed = run_db_scalar_u64(
+        db,
+        &format!("SELECT COUNT(*) FROM {posts} WHERE post_type IN ('shop_order', 'shop_order_refund') AND post_status IN ('wc-cancelled', 'wc-failed', 'wc-trash', 'trash')"),
+    );
+    let wc_completed = run_db_scalar_u64(
+        db,
+        &format!("SELECT COUNT(*) FROM {posts} WHERE post_type IN ('shop_order', 'shop_order_refund') AND post_status IN ('wc-completed', 'wc-refunded')"),
+    );
+    let wc_completed_excess = wc_completed.saturating_sub(keep_recent_orders);
+
+    let wc_order_notes = if has_table(&health, &format!("{}comments", prefix)) {
+        run_db_scalar_u64(
+            db,
+            &format!("SELECT COUNT(*) FROM {comments} WHERE comment_type = 'order_note'"),
+        )
+    } else {
+        0
+    };
+
+    let updraft_locks = run_db_scalar_u64(
+        db,
+        &format!("SELECT COUNT(*) FROM {options} WHERE option_name LIKE '\\_updraft\\_lock\\_%' ESCAPE '\\' OR option_name LIKE 'updraft\\_lock\\_%' ESCAPE '\\'"),
+    );
+
+    let actions_tbl = format!("{}actionscheduler_actions", prefix);
+    let logs_tbl = format!("{}actionscheduler_logs", prefix);
+    let mut action_scheduler_cnt = 0u64;
+    if has_table(&health, &actions_tbl) {
+        action_scheduler_cnt += run_db_scalar_u64(
+            db,
+            &format!("SELECT COUNT(*) FROM {q}{actions_tbl}{q} WHERE status IN ('complete', 'canceled', 'failed')"),
+        );
+    }
+    if has_table(&health, &logs_tbl) {
+        action_scheduler_cnt += run_db_scalar_u64(
+            db,
+            &format!("SELECT COUNT(*) FROM {q}{logs_tbl}{q}"),
+        );
+    }
+
+    let sess_tbl = format!("{}woocommerce_sessions", prefix);
+    let wc_sessions = if has_table(&health, &sess_tbl) {
+        run_db_scalar_u64(db, &format!("SELECT COUNT(*) FROM {q}{sess_tbl}{q}"))
+    } else {
+        0
+    };
+
+    let categories = vec![
+        json!({
+            "id": "wc_cancelled_failed_orders",
+            "label": "Cancelled / Failed WooCommerce Orders (+ meta & order items)",
+            "count": wc_cancelled_failed,
+            "safe_for_local_dev": true,
+            "description": "Cascades deletion across posts, postmeta, order items/meta, order notes, and WC lookup tables."
+        }),
+        json!({
+            "id": "wc_old_completed_orders",
+            "label": format!("Older Completed Orders (keep newest {})", keep_recent_orders),
+            "count": wc_completed_excess,
+            "total_completed": wc_completed,
+            "safe_for_local_dev": true,
+            "description": "Keeps your latest orders for local checkout/order testing and purges historical order rows & postmeta."
+        }),
+        json!({
+            "id": "wc_order_notes",
+            "label": "WooCommerce Order Notes (wp_comments)",
+            "count": wc_order_notes,
+            "safe_for_local_dev": true,
+            "description": "Removes automated gateway/status order notes while preserving blog comments and reviews."
+        }),
+        json!({
+            "id": "plugin_locks",
+            "label": "Stale Plugin Backup Locks (updraft_lock_*)",
+            "count": updraft_locks,
+            "safe_for_local_dev": true,
+            "description": "Removes accumulated UpdraftPlus lock rows from wp_options."
+        }),
+        json!({
+            "id": "action_scheduler",
+            "label": "Action Scheduler Completed Actions & Logs",
+            "count": action_scheduler_cnt,
+            "safe_for_local_dev": true,
+            "description": "Clears finished/canceled/failed background task history."
+        }),
+        json!({
+            "id": "wc_sessions",
+            "label": "WooCommerce Visitor Sessions",
+            "count": wc_sessions,
+            "safe_for_local_dev": true,
+            "description": "Clears transient cart/session rows in woocommerce_sessions."
+        }),
+    ];
+
+    Ok(json!({
+        "database_id": db.id,
+        "database_name": db.name,
+        "engine": db.engine,
+        "total_bytes": health.total_bytes,
+        "wp_detected": true,
+        "table_prefix": prefix,
+        "top_tables": top_tables,
+        "post_types": post_types,
+        "top_meta_keys": top_meta_keys,
+        "categories": categories,
+    }))
 }
 
 pub fn linked_database_names_and_ids(
@@ -1431,5 +2021,86 @@ mod tests {
         let fallback = "Warning: foo\n{\"ok\":true,\"rows\":[[\"O:3:{s:1:{}}\"]]}";
         let parsed2 = parse_php_json_output(fallback).unwrap();
         assert_eq!(parsed2["ok"], true);
+    }
+
+    #[test]
+    fn test_deep_bloat_analysis_and_wc_order_prune() {
+        if crate::state::find_php_binary(None).is_none() {
+            return;
+        }
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_deep_bloat_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("wc_test.sqlite");
+        fs::write(&db_path, b"").unwrap();
+
+        let schema = "
+            CREATE TABLE wp_posts (ID INTEGER PRIMARY KEY, post_type TEXT, post_status TEXT);
+            CREATE TABLE wp_postmeta (meta_id INTEGER PRIMARY KEY, post_id INTEGER, meta_key TEXT, meta_value TEXT);
+            CREATE TABLE wp_comments (comment_ID INTEGER PRIMARY KEY, comment_post_ID INTEGER, comment_type TEXT, comment_approved TEXT);
+            CREATE TABLE wp_commentmeta (meta_id INTEGER PRIMARY KEY, comment_id INTEGER, meta_key TEXT, meta_value TEXT);
+            CREATE TABLE wp_options (option_id INTEGER PRIMARY KEY, option_name TEXT, option_value TEXT, autoload TEXT);
+            INSERT INTO wp_posts VALUES (1,'page','publish'),(2,'shop_order','wc-cancelled'),(3,'shop_order','wc-failed'),(4,'shop_order','wc-completed'),(5,'shop_order','wc-completed');
+            INSERT INTO wp_postmeta VALUES (1,2,'_order_total','10'),(2,3,'_order_total','20'),(3,4,'_order_total','30'),(4,5,'_order_total','40');
+            INSERT INTO wp_comments VALUES (1,2,'order_note','1'),(2,1,'comment','1');
+            INSERT INTO wp_options VALUES (1,'updraft_lock_123','1','no'),(2,'siteurl','https://demo.local','yes');
+        ";
+        run_sqlite_query(&db_path, schema).unwrap();
+
+        let db = LocalDatabase {
+            id: "local:wc_test.sqlite".to_string(),
+            site_id: None,
+            stack_id: None,
+            name: "wc_test".to_string(),
+            engine: "sqlite".to_string(),
+            db_user: "local".to_string(),
+            container_id: None,
+            port: None,
+            created_at: "2026-12-02T00:00:00Z".to_string(),
+            file_path: db_path,
+        };
+
+        let analysis = analyze_database_deep_bloat(&db, 1).unwrap();
+        assert_eq!(analysis["wp_detected"], true);
+        let cats = analysis["categories"].as_array().unwrap();
+        let get_cnt = |id: &str| {
+            cats.iter()
+                .find(|c| c["id"].as_str() == Some(id))
+                .and_then(|c| c["count"].as_u64())
+                .unwrap_or(0)
+        };
+        assert_eq!(get_cnt("wc_cancelled_failed_orders"), 2);
+        assert_eq!(get_cnt("wc_old_completed_orders"), 1);
+        assert_eq!(get_cnt("wc_order_notes"), 1);
+        assert_eq!(get_cnt("plugin_locks"), 1);
+
+        let prune_res = prune_database(
+            &db,
+            &DbPruneRequest {
+                dry_run: false,
+                categories: vec![
+                    "wc_cancelled_failed_orders".to_string(),
+                    "wc_old_completed_orders".to_string(),
+                    "wc_order_notes".to_string(),
+                    "plugin_locks".to_string(),
+                ],
+                keep_recent_orders: 1,
+                optimize_after: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(prune_res.ok, true);
+        assert!(prune_res.rows_deleted >= 5);
+
+        let after_analysis = analyze_database_deep_bloat(&db, 1).unwrap();
+        let after_cats = after_analysis["categories"].as_array().unwrap();
+        let remaining_cancelled = after_cats
+            .iter()
+            .find(|c| c["id"].as_str() == Some("wc_cancelled_failed_orders"))
+            .and_then(|c| c["count"].as_u64())
+            .unwrap_or(99);
+        assert_eq!(remaining_cancelled, 0);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

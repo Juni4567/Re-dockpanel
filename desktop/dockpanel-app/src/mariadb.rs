@@ -21,9 +21,218 @@ pub fn mariadb_base_dir() -> PathBuf {
         .join("mariadb")
 }
 
-pub fn mariadb_data_dir() -> PathBuf {
+pub fn legacy_mariadb_data_dir() -> PathBuf {
     let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
     PathBuf::from(user_profile).join("DockPanel").join("mariadb-data")
+}
+
+pub fn mariadb_data_dir_for(sites_dir: &Path) -> PathBuf {
+    sites_dir.join(".dockpanel-db").join("mariadb-data")
+}
+
+pub fn mariadb_data_dir() -> PathBuf {
+    legacy_mariadb_data_dir()
+}
+
+/// Recursively computes total byte size of all files in `path`.
+pub fn dir_size_bytes(path: &Path) -> u64 {
+    if !path.exists() {
+        return 0;
+    }
+    if path.is_file() {
+        return fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    }
+    let mut total = 0u64;
+    let Ok(rd) = fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&p));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+/// Returns free bytes available to the caller on the volume containing `path`.
+pub fn available_disk_bytes(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                lpDirectoryName: *const u16,
+                lpFreeBytesAvailableToCaller: *mut u64,
+                lpTotalNumberOfBytes: *mut u64,
+                lpTotalNumberOfFreeBytes: *mut u64,
+            ) -> i32;
+        }
+        let mut probe = path.to_path_buf();
+        while !probe.exists() {
+            if let Some(parent) = probe.parent() {
+                probe = parent.to_path_buf();
+            } else {
+                break;
+            }
+        }
+        let wide: Vec<u16> = probe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_avail: u64 = 0;
+        let mut total_bytes: u64 = 0;
+        let mut total_free: u64 = 0;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_avail,
+                &mut total_bytes,
+                &mut total_free,
+            )
+        };
+        if ok != 0 {
+            Some(free_avail)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+fn copy_dir_recursive_verified(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Failed creating '{}': {}", dst.display(), e))?;
+    let entries = fs::read_dir(src)
+        .map_err(|e| format!("Failed reading '{}': {}", src.display(), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let ftype = entry.file_type().map_err(|e| e.to_string())?;
+        if ftype.is_dir() {
+            copy_dir_recursive_verified(&from, &to)?;
+        } else if ftype.is_file() {
+            fs::copy(&from, &to).map_err(|e| {
+                format!(
+                    "Failed copying '{}' -> '{}': {}",
+                    from.display(),
+                    to.display(),
+                    e
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Safely migrates a directory from `src` to `dst` (via instant rename when on the same
+/// volume, or space-checked staging copy + verification when moving across drives).
+/// Returns `Ok(true)` if migrated, `Ok(false)` if skipped (nothing to move or destination
+/// already populated).
+pub fn migrate_dir_safely(
+    src: &Path,
+    dst: &Path,
+    require_marker: Option<&str>,
+) -> Result<bool, String> {
+    if !src.is_dir() || src == dst {
+        return Ok(false);
+    }
+    if let Some(marker) = require_marker {
+        if !src.join(marker).exists() {
+            return Ok(false);
+        }
+        if dst.join(marker).exists() {
+            return Ok(false);
+        }
+    } else {
+        let src_nonempty = fs::read_dir(src)
+            .map(|mut rd| rd.next().is_some())
+            .unwrap_or(false);
+        if !src_nonempty {
+            return Ok(false);
+        }
+        let dst_nonempty = dst.is_dir()
+            && fs::read_dir(dst)
+                .map(|mut rd| rd.next().is_some())
+                .unwrap_or(false);
+        if dst_nonempty {
+            return Ok(false);
+        }
+    }
+
+    let parent = dst
+        .parent()
+        .ok_or_else(|| format!("Invalid destination path '{}'", dst.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed creating '{}': {}", parent.display(), e))?;
+
+    // If destination exists as an empty directory, remove it before fs::rename
+    if dst.is_dir() {
+        let _ = fs::remove_dir(dst);
+    }
+
+    if fs::rename(src, dst).is_ok() {
+        return Ok(true);
+    }
+
+    // Cross-volume fallback: check free space, copy to sibling staging dir, verify, swap.
+    let src_bytes = dir_size_bytes(src);
+    let headroom = 64 * 1024 * 1024u64;
+    if let Some(free) = available_disk_bytes(parent) {
+        if free < src_bytes.saturating_add(headroom) {
+            return Err(format!(
+                "Insufficient free space on target drive ({:.1} MB free, {:.1} MB required to move {})",
+                free as f64 / (1024.0 * 1024.0),
+                (src_bytes + headroom) as f64 / (1024.0 * 1024.0),
+                src.display()
+            ));
+        }
+    }
+
+    let staging = parent.join(format!(
+        ".migrating_{}_{}",
+        dst.file_name().and_then(|n| n.to_str()).unwrap_or("db"),
+        uuid::Uuid::new_v4()
+    ));
+    if let Err(e) = copy_dir_recursive_verified(src, &staging) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    if let Some(marker) = require_marker {
+        if !staging.join(marker).exists() {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!(
+                "Verification failed after copying '{}' (missing '{}')",
+                src.display(),
+                marker
+            ));
+        }
+    }
+    if dir_size_bytes(&staging) < src_bytes {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!(
+            "Copied directory size smaller than source '{}'",
+            src.display()
+        ));
+    }
+
+    if let Err(e) = fs::rename(&staging, dst) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!(
+            "Failed finalizing migration to '{}': {}",
+            dst.display(),
+            e
+        ));
+    }
+    let _ = fs::remove_dir_all(src);
+    Ok(true)
 }
 
 fn find_exe_in_tree(dir: &Path, names: &[&str]) -> Option<PathBuf> {
@@ -975,40 +1184,98 @@ pub fn sanitize_ddl_statement_with_mode(sql: &str, apply_compat_fixes: bool) -> 
     clamp_long_index_prefixes(&out)
 }
 
-/// Exports all tables and data of a MariaDB database to a `.sql` file in DockPanel db-dumps.
+/// Exports all tables and data of a MariaDB database to a `.sql` file.
+/// Prefers native `mariadb-dump.exe` / `mysqldump.exe` streaming to disk with
+/// constant memory; falls back to unbuffered row-by-row PHP PDO streaming so
+/// multi-million-row tables never exhaust memory.
 pub fn export_mysql_dump(port: u16, db_name: &str, dest_path: &Path) -> Result<(), String> {
     let clean = sanitize_mysql_ident(db_name)?;
-    let php_exe = crate::state::find_php_binary(None)
-        .ok_or_else(|| "No PHP runtime with PDO_MySQL installed".to_string())?;
-
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
 
+    if let Some(dump_exe) = find_mysqldump_binary() {
+        let mut cmd = std::process::Command::new(&dump_exe);
+        cmd.args([
+            "-h",
+            "127.0.0.1",
+            "-P",
+            &port.to_string(),
+            "-u",
+            "root",
+            "--single-transaction",
+            "--quick",
+            "--hex-blob",
+            "--routines",
+            "--triggers",
+            "--default-character-set=utf8mb4",
+            "-r",
+        ])
+        .arg(dest_path)
+        .arg(&clean);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() && dest_path.is_file() {
+                return Ok(());
+            }
+            let _ = fs::remove_file(dest_path);
+        }
+    }
+
+    let php_exe = crate::state::find_php_binary(None)
+        .ok_or_else(|| "No PHP runtime with PDO_MySQL or mariadb-dump binary installed".to_string())?;
+
     let script = r#"<?php
+@ini_set('memory_limit', '1024M');
+@set_time_limit(0);
 $port = $argv[1];
 $db   = $argv[2];
 $out  = $argv[3];
 try {
     $pdo = new PDO("mysql:host=127.0.0.1;port={$port};dbname={$db};charset=utf8mb4", 'root', '', [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false,
     ]);
     $fh = fopen($out, 'w');
     if (!$fh) throw new RuntimeException('Cannot open dump target');
     fwrite($fh, "-- DockPanel Desktop MariaDB Dump\n-- Database: {$db}\nSET FOREIGN_KEY_CHECKS=0;\n\n");
-    $tables = $pdo->query("SHOW TABLES")->fetchAll(PDO::FETCH_COLUMN);
+    $tableStmt = $pdo->query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'");
+    $tables = [];
+    while ($tr = $tableStmt->fetch(PDO::FETCH_NUM)) {
+        $tables[] = $tr[0];
+    }
+    $tableStmt->closeCursor();
     foreach ($tables as $t) {
         $tq = '`' . str_replace('`', '``', $t) . '`';
         fwrite($fh, "DROP TABLE IF EXISTS {$tq};\n");
-        $createRow = $pdo->query("SHOW CREATE TABLE {$tq}")->fetch(PDO::FETCH_NUM);
+        $createStmt = $pdo->query("SHOW CREATE TABLE {$tq}");
+        $createRow = $createStmt->fetch(PDO::FETCH_NUM);
+        $createStmt->closeCursor();
         if ($createRow && isset($createRow[1])) {
             fwrite($fh, $createRow[1] . ";\n\n");
         }
-        $rows = $pdo->query("SELECT * FROM {$tq}")->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($rows as $row) {
-            $cols = array_map(fn($c) => '`' . str_replace('`', '``', $c) . '`', array_keys($row));
+        $stmt = $pdo->query("SELECT * FROM {$tq}");
+        $colsHeader = null;
+        $batch = [];
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            if ($colsHeader === null) {
+                $colsHeader = implode(', ', array_map(fn($c) => '`' . str_replace('`', '``', $c) . '`', array_keys($row)));
+            }
             $vals = array_map(fn($v) => $v === null ? 'NULL' : $pdo->quote((string)$v), array_values($row));
-            fwrite($fh, "INSERT INTO {$tq} (" . implode(', ', $cols) . ") VALUES (" . implode(', ', $vals) . ");\n");
+            $batch[] = '(' . implode(', ', $vals) . ')';
+            if (count($batch) >= 200) {
+                fwrite($fh, "INSERT INTO {$tq} ({$colsHeader}) VALUES " . implode(',', $batch) . ";\n");
+                $batch = [];
+            }
+        }
+        $stmt->closeCursor();
+        if (!empty($batch)) {
+            fwrite($fh, "INSERT INTO {$tq} ({$colsHeader}) VALUES " . implode(',', $batch) . ";\n");
         }
         fwrite($fh, "\n");
     }
@@ -1050,8 +1317,7 @@ try {
     Ok(())
 }
 
-pub fn find_mysql_client_binary() -> Option<PathBuf> {
-    let names = ["mariadb.exe", "mysql.exe"];
+fn find_mariadb_bin(names: &[&str]) -> Option<PathBuf> {
     if let Some(daemon) = find_mariadbd_binary() {
         if let Some(dir) = daemon.parent() {
             for name in names {
@@ -1064,7 +1330,7 @@ pub fn find_mysql_client_binary() -> Option<PathBuf> {
     }
     let base = mariadb_base_dir();
     if base.is_dir() {
-        if let Some(found) = find_exe_in_tree(&base, &names) {
+        if let Some(found) = find_exe_in_tree(&base, names) {
             return Some(found);
         }
     }
@@ -1072,7 +1338,7 @@ pub fn find_mysql_client_binary() -> Option<PathBuf> {
         for entry in pf.flatten() {
             let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if fname.starts_with("mariadb") || fname.starts_with("mysql") {
-                if let Some(found) = find_exe_in_tree(&entry.path(), &names) {
+                if let Some(found) = find_exe_in_tree(&entry.path(), names) {
                     return Some(found);
                 }
             }
@@ -1086,7 +1352,7 @@ pub fn find_mysql_client_binary() -> Option<PathBuf> {
     ] {
         let p = PathBuf::from(root);
         if p.is_dir() {
-            if let Some(found) = find_exe_in_tree(&p, &names) {
+            if let Some(found) = find_exe_in_tree(&p, names) {
                 return Some(found);
             }
         }
@@ -1102,6 +1368,14 @@ pub fn find_mysql_client_binary() -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub fn find_mysql_client_binary() -> Option<PathBuf> {
+    find_mariadb_bin(&["mariadb.exe", "mysql.exe"])
+}
+
+pub fn find_mysqldump_binary() -> Option<PathBuf> {
+    find_mariadb_bin(&["mariadb-dump.exe", "mysqldump.exe"])
 }
 
 pub fn format_memory_limit_arg(memory_limit_mb: Option<i32>) -> (String, String) {
@@ -1960,5 +2234,33 @@ echo json_encode(['count' => count($stmts), 'stmts' => $stmts]);
             .as_str()
             .unwrap()
             .contains("6681d5b62a3cffd9b37a92"));
+    }
+
+    #[test]
+    fn test_mariadb_data_dir_for_and_migrate_dir_safely() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_mdb_mig_{}", uuid::Uuid::new_v4()));
+        let sites_dir = temp_dir.join("websites");
+        assert_eq!(
+            mariadb_data_dir_for(&sites_dir),
+            sites_dir.join(".dockpanel-db").join("mariadb-data")
+        );
+
+        let src = temp_dir.join("legacy-mariadb-data");
+        fs::create_dir_all(src.join("mysql")).unwrap();
+        fs::create_dir_all(src.join("wp_site")).unwrap();
+        fs::write(src.join("mysql").join("user.frm"), b"grant-table").unwrap();
+        fs::write(src.join("wp_site").join("wp_posts.ibd"), b"ibd-data").unwrap();
+
+        let dst = mariadb_data_dir_for(&sites_dir);
+        let migrated = migrate_dir_safely(&src, &dst, Some("mysql")).unwrap();
+        assert!(migrated);
+        assert!(!src.exists());
+        assert!(dst.join("mysql").join("user.frm").is_file());
+        assert!(dst.join("wp_site").join("wp_posts.ibd").is_file());
+
+        // Second call must be a no-op and preserve destination
+        assert!(!migrate_dir_safely(&src, &dst, Some("mysql")).unwrap());
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }
