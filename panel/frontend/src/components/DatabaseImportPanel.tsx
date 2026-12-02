@@ -5,7 +5,7 @@ import { MEMORY_LIMIT_OPTIONS } from "./DiscoveredFoldersPanel";
 import ProvisionLog, { ProvisionCompatMeta } from "./ProvisionLog";
 import ConfirmDialog from "./ConfirmDialog";
 import { showGlobalNotification } from "../context/NotificationContext";
-import { isDesktopApp, pickDefaultSourceUrl } from "../utils/desktop";
+import { isDesktopApp, pickDefaultSourceUrl, deriveDbNameFromDomain } from "../utils/desktop";
 
 export interface DatabaseImportPanelProps {
   siteId: string;
@@ -53,7 +53,10 @@ export default function DatabaseImportPanel({
     (initialDetectedDbs ? pickDefaultSourceUrl(undefined, initialDetectedDbs[0]?.detected_site_url, domain) : "")
   );
   const [sourceUrlEdited, setSourceUrlEdited] = useState(false);
+  const [targetDomainOverride, setTargetDomainOverride] = useState<string>(domain);
+  const [renameDbToDomain, setRenameDbToDomain] = useState<boolean>(false);
   const [dbNameOverride, setDbNameOverride] = useState("");
+  const [dbNameEdited, setDbNameEdited] = useState(false);
   const [memoryLimitMb, setMemoryLimitMb] = useState<number>(1024);
   const [importing, setImporting] = useState(false);
   const [sseUrl, setSseUrl] = useState<string | null>(null);
@@ -90,7 +93,30 @@ export default function DatabaseImportPanel({
     }
   }, [desktop, siteId, initialDetectedDbs, refreshDetectedDbs]);
 
-  const effectiveTargetUrl = targetUrl || `https://${domain}`;
+  const cleanTargetDomain = targetDomainOverride
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/^\/\//, "")
+    .split("/")[0];
+  const effectiveTargetUrl = (() => {
+    if (cleanTargetDomain && cleanTargetDomain.toLowerCase() !== domain.toLowerCase()) {
+      const scheme = targetUrl?.startsWith("http://") ? "http" : "https";
+      return `${scheme}://${cleanTargetDomain}`;
+    }
+    return targetUrl || `https://${domain}`;
+  })();
+
+  const handleTargetDomainChange = (val: string) => {
+    setTargetDomainOverride(val);
+    if (!dbNameEdited) {
+      const baseName = isWordPress ? `${domain}_wp` : domain;
+      const derived = deriveDbNameFromDomain(baseName, val);
+      setDbNameOverride(derived);
+      if (derived && val.trim() && val.trim().toLowerCase() !== domain.toLowerCase()) {
+        setRenameDbToDomain(true);
+      }
+    }
+  };
 
   const handleSelectLocalDb = (dbItem: DetectedDbFile | null) => {
     setSelectedLocalDb(dbItem);
@@ -143,11 +169,29 @@ export default function DatabaseImportPanel({
 
       if (isWordPress) {
         payload.target_url = effectiveTargetUrl;
+        if (cleanTargetDomain) {
+          payload.target_domain = cleanTargetDomain;
+        }
         if (sourceUrl.trim()) {
           payload.source_url = sourceUrl.trim();
         }
-      } else if (dbNameOverride.trim()) {
-        payload.db_name = dbNameOverride.trim();
+        if (renameDbToDomain && dbNameOverride.trim()) {
+          payload.db_name = dbNameOverride.trim();
+          payload.rename_db = true;
+        }
+      } else {
+        if (sourceUrl.trim()) {
+          payload.source_domain = sourceUrl.trim();
+        }
+        if (cleanTargetDomain) {
+          payload.target_domain = cleanTargetDomain;
+        }
+        if (renameDbToDomain) {
+          payload.rename_db = true;
+        }
+        if (dbNameOverride.trim()) {
+          payload.db_name = dbNameOverride.trim();
+        }
       }
 
       const endpoint = isWordPress
@@ -250,48 +294,79 @@ export default function DatabaseImportPanel({
       )}
 
       {(selectedLocalDb || uploadFile) && (
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {isWordPress ? (
+        <div className="space-y-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
             <input
-              type="url"
+              type="text"
               value={sourceUrl}
               onChange={(e) => {
                 setSourceUrl(e.target.value);
                 setSourceUrlEdited(true);
               }}
-              placeholder="Source URL for rewrite (auto-detected if blank)"
-              className="flex-1 min-w-[200px] px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-100 focus:outline-none focus:border-accent-500"
+              placeholder={isWordPress ? "Source URL / domain (auto-detected if blank)" : "Current / source domain (optional)"}
+              className="flex-1 min-w-[180px] px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-100 focus:outline-none focus:border-accent-500"
             />
-          ) : (
             <input
               type="text"
-              value={dbNameOverride}
-              onChange={(e) => setDbNameOverride(e.target.value)}
-              placeholder="Database name override (optional)"
-              className="flex-1 min-w-[200px] px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-100 focus:outline-none focus:border-accent-500"
+              value={targetDomainOverride}
+              onChange={(e) => handleTargetDomainChange(e.target.value)}
+              placeholder={`Target domain (default: ${domain})`}
+              className="flex-1 min-w-[180px] px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-100 focus:outline-none focus:border-accent-500"
             />
-          )}
+          </div>
 
-          <select
-            value={memoryLimitMb}
-            onChange={(e) => setMemoryLimitMb(parseInt(e.target.value, 10))}
-            className="px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-100 focus:outline-none focus:border-accent-500"
-          >
-            {MEMORY_LIMIT_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {`Memory: ${opt.label}`}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-dark-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={renameDbToDomain}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setRenameDbToDomain(checked);
+                  if (checked && !dbNameOverride && cleanTargetDomain) {
+                    const baseName = isWordPress ? `${domain}_wp` : domain;
+                    setDbNameOverride(deriveDbNameFromDomain(baseName, cleanTargetDomain));
+                  }
+                }}
+                className="rounded border-dark-600 text-rust-500 focus:ring-0 bg-dark-900"
+              />
+              Rename DB to match domain
+            </label>
 
-          <button
-            type="button"
-            disabled={importing}
-            onClick={() => handleImportDatabase(false)}
-            className="px-3.5 py-1.5 rounded bg-rust-500 hover:bg-rust-600 text-white text-xs font-medium disabled:opacity-50"
-          >
-            {importing ? "Importing..." : "Import Selected Database"}
-          </button>
+            {(renameDbToDomain || !isWordPress) && (
+              <input
+                type="text"
+                value={dbNameOverride}
+                onChange={(e) => {
+                  setDbNameOverride(e.target.value);
+                  setDbNameEdited(true);
+                }}
+                placeholder="Database name override (optional)"
+                className="flex-1 min-w-[180px] px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-100 focus:outline-none focus:border-accent-500"
+              />
+            )}
+
+            <select
+              value={memoryLimitMb}
+              onChange={(e) => setMemoryLimitMb(parseInt(e.target.value, 10))}
+              className="px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-100 focus:outline-none focus:border-accent-500"
+            >
+              {MEMORY_LIMIT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {`Memory: ${opt.label}`}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => handleImportDatabase(false)}
+              className="px-3.5 py-1.5 rounded bg-rust-500 hover:bg-rust-600 text-white text-xs font-medium disabled:opacity-50"
+            >
+              {importing ? "Importing..." : "Import Selected Database"}
+            </button>
+          </div>
         </div>
       )}
 

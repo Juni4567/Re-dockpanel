@@ -5285,13 +5285,37 @@ async fn site_import_database_handler(
         Err((status, msg)) => return (status, Json(serde_json::json!({ "error": msg }))).into_response(),
     };
 
+    let source_domain_opt = payload
+        .get("source_domain")
+        .or_else(|| payload.get("source_url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let target_domain_opt = payload
+        .get("target_domain")
+        .or_else(|| payload.get("target_url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let rename_db_flag = payload.get("rename_db").and_then(|v| v.as_bool()).unwrap_or(false);
+
     let requested_name = payload
         .get("db_name")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .unwrap_or_else(|| site.domain.clone());
+        .unwrap_or_else(|| {
+            if rename_db_flag {
+                if let Some(ref td) = target_domain_opt {
+                    return databases::derive_db_name_from_domain(&site.domain, td)
+                        .unwrap_or_else(|_| td.clone());
+                }
+            }
+            site.domain.clone()
+        });
 
     let memory_limit_mb = payload
         .get("memory_limit_mb")
@@ -5370,7 +5394,26 @@ async fn site_import_database_handler(
         let actual_name = mariadb::reset_database(port, &clean_name).map_err(mariadb::SqlImportError::Fatal)?;
 
         let dump_path = std::env::temp_dir().join(format!("dockpanel-site-db-{}.sql", uuid::Uuid::new_v4()));
-        std::fs::write(&dump_path, &data_bytes)
+        let effective_bytes = if let (Some(ref src_dom), Some(ref dst_dom)) = (&source_domain_opt, &target_domain_opt) {
+            if !src_dom.eq_ignore_ascii_case(dst_dom) {
+                let mut out_buf = Vec::with_capacity(data_bytes.len());
+                let cursor = std::io::Cursor::new(&data_bytes);
+                let _ = live_sync::rewrite_domains_stream(
+                    cursor,
+                    &mut out_buf,
+                    data_bytes.len() as u64,
+                    src_dom,
+                    dst_dom,
+                    |_, _, _| {},
+                );
+                out_buf
+            } else {
+                data_bytes.clone()
+            }
+        } else {
+            data_bytes.clone()
+        };
+        std::fs::write(&dump_path, &effective_bytes)
             .map_err(|e| mariadb::SqlImportError::Fatal(format!("Failed staging SQL dump: {}", e)))?;
         let imp_res = mariadb::import_mysql_dump_with_compat(
             port,
@@ -6819,30 +6862,281 @@ async fn database_list_dumps_handler(
     Json(serde_json::json!(databases::list_dumps(&db))).into_response()
 }
 
+#[derive(Default)]
+struct DbRewriteRenameOptions {
+    source_domain: Option<String>,
+    target_domain: Option<String>,
+    target_db_name: String,
+    rename_requested: bool,
+}
+
+fn parse_db_rewrite_rename_options(
+    payload: Option<&serde_json::Value>,
+    current_db_name: &str,
+) -> Result<DbRewriteRenameOptions, String> {
+    let source_domain = payload
+        .and_then(|p| p.get("source_domain"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let target_domain = payload
+        .and_then(|p| p.get("target_domain"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let rename_db = payload
+        .and_then(|p| p.get("rename_db"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let explicit_new_db = payload
+        .and_then(|p| p.get("new_db_name"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let target_db_name = if let Some(explicit) = explicit_new_db {
+        databases::sanitize_db_name(&explicit.replace(['.', '-'], "_"))?
+    } else if rename_db {
+        if let Some(ref dom) = target_domain {
+            databases::derive_db_name_from_domain(current_db_name, dom)?
+        } else {
+            current_db_name.to_string()
+        }
+    } else {
+        current_db_name.to_string()
+    };
+
+    let rename_requested = (rename_db || payload.and_then(|p| p.get("new_db_name")).and_then(|v| v.as_str()).map(str::trim).is_some_and(|s| !s.is_empty()))
+        && target_db_name != current_db_name;
+
+    Ok(DbRewriteRenameOptions {
+        source_domain,
+        target_domain,
+        target_db_name,
+        rename_requested,
+    })
+}
+
+fn update_linked_wp_config_for_db_rename(
+    state: &AppState,
+    db: &databases::LocalDatabase,
+    new_db_name: &str,
+    target_domain: Option<&str>,
+) {
+    let Some(ref site_id) = db.site_id else {
+        return;
+    };
+    let Some(site) = state.get_site(site_id) else {
+        return;
+    };
+    let wp_cfg_path = state.site_dir(&site).join("wp-config.php");
+    if !wp_cfg_path.is_file() {
+        return;
+    }
+    let Ok(mut cfg) = std::fs::read_to_string(&wp_cfg_path) else {
+        return;
+    };
+    let esc = new_db_name.replace('\\', "\\\\").replace('\'', "\\'");
+    cfg = wordpress::upsert_wp_config_constant(&cfg, "DB_NAME", &format!("'{esc}'"));
+    if let Some(dom) = target_domain {
+        let clean_dom = dom
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/');
+        if !clean_dom.is_empty() && !clean_dom.eq_ignore_ascii_case(&site.domain) {
+            let scheme = if site.ssl_enabled { "https" } else { "http" };
+            let url = format!("{scheme}://{clean_dom}");
+            let esc_url = url.replace('\\', "\\\\").replace('\'', "\\'");
+            cfg = wordpress::upsert_wp_config_constant(&cfg, "WP_HOME", &format!("'{esc_url}'"));
+            cfg = wordpress::upsert_wp_config_constant(&cfg, "WP_SITEURL", &format!("'{esc_url}'"));
+        }
+    }
+    let _ = std::fs::write(&wp_cfg_path, cfg);
+}
+
+fn execute_local_db_import(
+    state: &AppState,
+    db: &databases::LocalDatabase,
+    filename: &str,
+    opts: &DbRewriteRenameOptions,
+) -> Result<(String, String), String> {
+    let dumps_dir = databases::database_dumps_dir(db);
+    let src_path = dumps_dir.join(filename);
+    if !src_path.is_file() {
+        return Err("Dump file not found".to_string());
+    }
+
+    let has_domain_rewrite = opts
+        .source_domain
+        .as_deref()
+        .zip(opts.target_domain.as_deref())
+        .is_some_and(|(s, t)| !s.eq_ignore_ascii_case(t));
+
+    let lower = filename.to_ascii_lowercase();
+    let is_binary_sqlite = lower.ends_with(".sqlite") || lower.ends_with(".db");
+
+    let mut staged_tmp: Option<std::path::PathBuf> = None;
+    let effective_import_path = if !is_binary_sqlite && (has_domain_rewrite || opts.rename_requested) {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_imp_rw_{}.sql", uuid::Uuid::new_v4()));
+        databases::rewrite_sql_file_for_domain_and_db(
+            &src_path,
+            &tmp,
+            opts.source_domain.as_deref(),
+            opts.target_domain.as_deref(),
+            Some(&db.name),
+            Some(&opts.target_db_name),
+        )?;
+        staged_tmp = Some(tmp.clone());
+        tmp
+    } else {
+        src_path.clone()
+    };
+
+    let target_db_name = if opts.rename_requested {
+        opts.target_db_name.clone()
+    } else {
+        db.name.clone()
+    };
+
+    let import_res: Result<String, String> = (|| {
+        if db.engine == "mariadb" {
+            let port = state
+                .get_mariadb_port()
+                .ok_or_else(|| "MariaDB daemon is not running".to_string())?;
+            if opts.rename_requested && target_db_name != db.name {
+                let actual = mariadb::reset_database(port, &target_db_name)?;
+                mariadb::import_mysql_dump(port, &actual, &effective_import_path)?;
+                let _ = mariadb::drop_database(port, &db.name);
+                update_linked_wp_config_for_db_rename(
+                    state,
+                    db,
+                    &actual,
+                    opts.target_domain.as_deref(),
+                );
+                Ok(format!("mariadb:{actual}"))
+            } else {
+                mariadb::import_mysql_dump(port, &db.name, &effective_import_path)?;
+                Ok(db.id.clone())
+            }
+        } else {
+            if let Some(ref tmp) = staged_tmp {
+                let tmp_name = format!("_rewritten_{}.sql", uuid::Uuid::new_v4());
+                let tmp_in_dumps = dumps_dir.join(&tmp_name);
+                std::fs::copy(tmp, &tmp_in_dumps)
+                    .map_err(|e| format!("Failed staging rewritten SQLite dump: {e}"))?;
+                let res = databases::import_dump(db, &tmp_name);
+                let _ = std::fs::remove_file(&tmp_in_dumps);
+                res?;
+            } else {
+                databases::import_dump(db, filename)?;
+            }
+
+            if opts.rename_requested && target_db_name != db.name {
+                update_linked_wp_config_for_db_rename(
+                    state,
+                    db,
+                    &target_db_name,
+                    opts.target_domain.as_deref(),
+                );
+                if db.id.starts_with("local:") {
+                    let new_path = databases::rename_sqlite_database_file(db, &target_db_name)?;
+                    let new_fname = new_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&target_db_name);
+                    return Ok(format!("local:{new_fname}"));
+                }
+            }
+            Ok(db.id.clone())
+        }
+    })();
+
+    if let Some(tmp) = staged_tmp {
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    let new_db_id = import_res?;
+    Ok((target_db_name, new_db_id))
+}
+
 async fn database_export_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    payload: Option<Json<serde_json::Value>>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
     };
+    let opts = match parse_db_rewrite_rename_options(payload.as_ref().map(|j| &j.0), &db.name) {
+        Ok(o) => o,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+    };
     let db_name = db.name.clone();
     let mdb_port = state.get_mariadb_port();
-    let res = tokio::task::spawn_blocking(move || {
-        if db.engine == "mariadb" {
+    let target_db_name = opts.target_db_name.clone();
+    let target_db_name_resp = target_db_name.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<(String, usize), String> {
+        let dir = databases::database_dumps_dir(&db);
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+        let raw_filename = if db.engine == "mariadb" {
             let port = mdb_port.ok_or_else(|| "MariaDB daemon is not running".to_string())?;
-            let dir = databases::database_dumps_dir(&db);
-            let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
             let fname = format!("{}_{}.sql", db.name, stamp);
             mariadb::export_mysql_dump(port, &db.name, &dir.join(&fname))?;
-            Ok(fname)
+            fname
         } else {
-            databases::export_sqlite_dump(&db)
+            databases::export_sqlite_dump(&db)?
+        };
+
+        let has_domain_rewrite = opts
+            .source_domain
+            .as_deref()
+            .zip(opts.target_domain.as_deref())
+            .is_some_and(|(s, t)| !s.eq_ignore_ascii_case(t));
+
+        let mut final_filename = raw_filename.clone();
+        let mut replacements = 0usize;
+
+        if has_domain_rewrite || opts.rename_requested {
+            let src_path = dir.join(&raw_filename);
+            let ext = if raw_filename.to_ascii_lowercase().ends_with(".sqlite") {
+                "sqlite"
+            } else {
+                "sql"
+            };
+            if opts.rename_requested && target_db_name != db.name {
+                final_filename = format!("{}_{}.{}", target_db_name, stamp, ext);
+            }
+            let dst_path = dir.join(&final_filename);
+            if ext == "sql" {
+                let tmp_path = dir.join(format!(".tmp_rw_{}.sql", uuid::Uuid::new_v4()));
+                replacements = databases::rewrite_sql_file_for_domain_and_db(
+                    &src_path,
+                    &tmp_path,
+                    opts.source_domain.as_deref(),
+                    opts.target_domain.as_deref(),
+                    Some(&db.name),
+                    Some(&target_db_name),
+                )?;
+                if src_path != dst_path {
+                    let _ = std::fs::remove_file(&src_path);
+                }
+                std::fs::rename(&tmp_path, &dst_path)
+                    .map_err(|e| format!("Failed saving rewritten export: {e}"))?;
+            } else if src_path != dst_path {
+                std::fs::rename(&src_path, &dst_path)
+                    .map_err(|e| format!("Failed renaming exported SQLite dump: {e}"))?;
+            }
         }
+
+        Ok((final_filename, replacements))
     })
     .await;
     match res {
-        Ok(Ok(filename)) => {
+        Ok(Ok((filename, replacements))) => {
             state.record_event(
                 "export_database",
                 "database",
@@ -6851,7 +7145,13 @@ async fn database_export_handler(
                 &format!("Exported {} to {}", db_name, filename),
                 "success",
             );
-            Json(serde_json::json!({ "ok": true, "filename": filename })).into_response()
+            Json(serde_json::json!({
+                "ok": true,
+                "filename": filename,
+                "db_name": target_db_name_resp,
+                "replacements": replacements,
+            }))
+            .into_response()
         }
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
@@ -6869,10 +7169,24 @@ async fn database_upload_dump_handler(
     let filename = payload.get("filename").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let content = payload.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let auto_import = payload.get("auto_import").and_then(|v| v.as_bool()).unwrap_or(false);
+    let opts = match parse_db_rewrite_rename_options(Some(&payload), &db.name) {
+        Ok(o) => o,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+    };
     let db_name = db.name.clone();
-    let res = tokio::task::spawn_blocking(move || databases::upload_dump(&db, &filename, &content, auto_import)).await;
+    let st_clone = state.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<(String, String, String), String> {
+        let fname = databases::upload_dump(&db, &filename, &content, false)?;
+        if auto_import {
+            let (final_db_name, new_db_id) = execute_local_db_import(&st_clone, &db, &fname, &opts)?;
+            Ok((fname, final_db_name, new_db_id))
+        } else {
+            Ok((fname, db.name.clone(), db.id.clone()))
+        }
+    })
+    .await;
     match res {
-        Ok(Ok(fname)) => {
+        Ok(Ok((fname, final_db_name, new_db_id))) => {
             state.record_event(
                 "upload_dump",
                 "database",
@@ -6881,7 +7195,13 @@ async fn database_upload_dump_handler(
                 &format!("Uploaded '{}'{}", fname, if auto_import { " and restored" } else { "" }),
                 "success",
             );
-            Json(serde_json::json!({ "ok": true, "filename": fname })).into_response()
+            Json(serde_json::json!({
+                "ok": true,
+                "filename": fname,
+                "db_name": final_db_name,
+                "new_db_id": new_db_id,
+            }))
+            .into_response()
         }
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
@@ -6897,30 +7217,30 @@ async fn database_import_dump_handler(
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
     };
     let filename = payload.get("filename").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let opts = match parse_db_rewrite_rename_options(Some(&payload), &db.name) {
+        Ok(o) => o,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+    };
     let fname_log = filename.clone();
     let db_name = db.name.clone();
-    let mdb_port = state.get_mariadb_port();
-    let res = tokio::task::spawn_blocking(move || {
-        if db.engine == "mariadb" {
-            let port = mdb_port.ok_or_else(|| "MariaDB daemon is not running".to_string())?;
-            let path = databases::database_dumps_dir(&db).join(&filename);
-            mariadb::import_mysql_dump(port, &db.name, &path)
-        } else {
-            databases::import_dump(&db, &filename)
-        }
-    })
-    .await;
+    let st_clone = state.clone();
+    let res = tokio::task::spawn_blocking(move || execute_local_db_import(&st_clone, &db, &filename, &opts)).await;
     match res {
-        Ok(Ok(())) => {
+        Ok(Ok((final_db_name, new_db_id))) => {
             state.record_event(
                 "import_database",
                 "database",
-                &db_name,
+                &final_db_name,
                 "Database Restored",
-                &format!("Restored {} from dump '{}'", db_name, fname_log),
+                &format!("Restored {} from dump '{}'{}", db_name, fname_log, if final_db_name != db_name { format!(" (renamed to {})", final_db_name) } else { String::new() }),
                 "success",
             );
-            Json(serde_json::json!({ "ok": true })).into_response()
+            Json(serde_json::json!({
+                "ok": true,
+                "db_name": final_db_name,
+                "new_db_id": new_db_id,
+            }))
+            .into_response()
         }
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),

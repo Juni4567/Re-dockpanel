@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { isDesktopApp, getDesktopSitePath } from "../utils/desktop";
+import { isDesktopApp, getDesktopSitePath, deriveDbNameFromDomain } from "../utils/desktop";
 import { isNavVisible, navGroups } from "../data/navItems";
 import { formatDate, timeAgo } from "../utils/format";
 
@@ -92,5 +92,11 @@ describe("Desktop Mode Utils", () => {
     expect(timeAgo("")).toBe("—");
     expect(timeAgo("invalid-timestamp")).toBe("—");
     expect(formatDate("2026-01-15T10:30:00Z")).not.toBe("Invalid Date");
+  });
+
+  it("derives sanitized database names from domains while preserving _wp convention", () => {
+    expect(deriveDbNameFromDomain("old_site_wp", "https://new-shop.example.com/")).toBe("new_shop_example_com_wp");
+    expect(deriveDbNameFromDomain("analytics", "Staging.App.io:8443")).toBe("staging_app_io");
+    expect(deriveDbNameFromDomain("db", "")).toBe("");
   });
 });

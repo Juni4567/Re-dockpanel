@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { formatDate } from "../utils/format";
 import { useAuth } from "../context/AuthContext";
-import { isDesktopApp } from "../utils/desktop";
+import { isDesktopApp, deriveDbNameFromDomain } from "../utils/desktop";
 import ConfirmDialog from "../components/ConfirmDialog";
 import ProvisionLog from "../components/ProvisionLog";
 import DatabaseMaintenanceTab from "../components/DatabaseMaintenanceTab";
@@ -87,12 +87,16 @@ function formatBytes(n: number): string {
 
 function AdvancedDatabaseManager({
   database,
+  currentSiteDomain = "",
   initialTab = "browse",
   onClose,
+  onDatabaseRenamed,
 }: {
   database: Database;
+  currentSiteDomain?: string;
   initialTab?: ManagerTab;
   onClose: () => void;
+  onDatabaseRenamed?: (newDbId: string, newDbName: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<ManagerTab>(initialTab);
   const [tables, setTables] = useState<string[]>([]);
@@ -675,7 +679,23 @@ function AdvancedDatabaseManager({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadStatus, setUploadStatus] = useState("");
   const [autoImportUpload, setAutoImportUpload] = useState(true);
+  const [importSourceDomain, setImportSourceDomain] = useState(currentSiteDomain);
+  const [importTargetDomain, setImportTargetDomain] = useState("");
+  const [importRenameDb, setImportRenameDb] = useState(false);
+  const [importNewDbName, setImportNewDbName] = useState("");
+  const [importDbNameEdited, setImportDbNameEdited] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleImportTargetDomainChange = (val: string) => {
+    setImportTargetDomain(val);
+    if (!importDbNameEdited) {
+      const derived = deriveDbNameFromDomain(database.name, val);
+      setImportNewDbName(derived);
+      if (derived && val.trim() && val.trim().toLowerCase() !== importSourceDomain.trim().toLowerCase()) {
+        setImportRenameDb(true);
+      }
+    }
+  };
 
   const loadDumps = useCallback(async () => {
     setDumpsLoading(true);
@@ -727,14 +747,21 @@ function AdvancedDatabaseManager({
         setUploadProgress(70);
         setUploadStatus(autoImportUpload ? "Uploading and restoring into database container..." : "Saving dump on server...");
 
-        const uploadPayload = {
+        const uploadPayload: Record<string, unknown> = {
           filename: file.name,
           content: base64Content,
           auto_import: autoImportUpload,
         };
+        if (importSourceDomain.trim()) uploadPayload.source_domain = importSourceDomain.trim();
+        if (importTargetDomain.trim()) uploadPayload.target_domain = importTargetDomain.trim();
+        if (importRenameDb) {
+          uploadPayload.rename_db = true;
+          if (importNewDbName.trim()) uploadPayload.new_db_name = importNewDbName.trim();
+        }
 
+        let uploadRes: { ok?: boolean; filename?: string; db_name?: string; new_db_id?: string } | undefined;
         try {
-          await api.post(`/databases/${database.id}/upload-dump`, uploadPayload);
+          uploadRes = await api.post(`/databases/${database.id}/upload-dump`, uploadPayload);
         } catch (err) {
           const body = err instanceof ApiError ? (err.body as any) : null;
           if (body?.requires_compat_confirm && Array.isArray(body?.compat_fixes)) {
@@ -753,7 +780,7 @@ function AdvancedDatabaseManager({
                 setUploadProgress(75);
                 setUploadStatus("Applying compatibility fixes and restoring database...");
                 try {
-                  await api.post(`/databases/${database.id}/upload-dump`, {
+                  const retryRes = await api.post<{ db_name?: string; new_db_id?: string }>(`/databases/${database.id}/upload-dump`, {
                     ...uploadPayload,
                     apply_compat_fixes: true,
                   });
@@ -761,10 +788,14 @@ function AdvancedDatabaseManager({
                   setUploadStatus("Finished!");
                   showGlobalNotification(
                     "success",
-                    `Applied compatibility fixes and restored "${file.name}" into ${database.name}!`
+                    `Applied compatibility fixes and restored "${file.name}" into ${retryRes?.db_name || database.name}!`
                   );
-                  loadDumps();
-                  loadTables();
+                  if (retryRes?.new_db_id && retryRes.new_db_id !== database.id && retryRes.db_name) {
+                    onDatabaseRenamed?.(retryRes.new_db_id, retryRes.db_name);
+                  } else {
+                    loadDumps();
+                    loadTables();
+                  }
                 } catch (retryErr) {
                   const msg = retryErr instanceof Error ? retryErr.message : "Compat import failed";
                   showGlobalNotification("error", msg);
@@ -786,11 +817,15 @@ function AdvancedDatabaseManager({
         showGlobalNotification(
           "success",
           autoImportUpload
-            ? `Successfully uploaded and restored "${file.name}" into ${database.name}!`
+            ? `Successfully uploaded and restored "${file.name}" into ${uploadRes?.db_name || database.name}!`
             : `Dump "${file.name}" uploaded successfully!`
         );
-        loadDumps();
-        loadTables();
+        if (uploadRes?.new_db_id && uploadRes.new_db_id !== database.id && uploadRes.db_name) {
+          onDatabaseRenamed?.(uploadRes.new_db_id, uploadRes.db_name);
+        } else {
+          loadDumps();
+          loadTables();
+        }
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : "Upload failed";
         showGlobalNotification("error", msg);
@@ -813,22 +848,52 @@ function AdvancedDatabaseManager({
   };
 
   const handleImportDump = (filename: string) => {
+    const hasDomainRewrite =
+      importSourceDomain.trim() &&
+      importTargetDomain.trim() &&
+      importSourceDomain.trim().toLowerCase() !== importTargetDomain.trim().toLowerCase();
+    const targetDbLabel = importRenameDb && importNewDbName.trim() ? importNewDbName.trim() : database.name;
+    const consequences = [
+      `All existing tables and records in "${database.name}" will be completely replaced by the dump`,
+      ...(hasDomainRewrite
+        ? [`Domain references will be rewritten from "${importSourceDomain.trim()}" to "${importTargetDomain.trim()}"`]
+        : []),
+      ...(importRenameDb && targetDbLabel !== database.name
+        ? [`Database will be renamed from "${database.name}" to "${targetDbLabel}"`]
+        : []),
+      "Any uncommitted or recent changes since the backup was made will be permanently lost",
+      "The database container will be temporarily locked while the dump is being imported",
+    ];
+
     setConfirmModal({
       title: `Restore Database: ${database.name}`,
-      label: `Are you sure you want to restore dump "${filename}" into "${database.name}"?`,
-      consequences: [
-        `All existing tables and records in "${database.name}" will be completely replaced by the dump`,
-        "Any uncommitted or recent changes since the backup was made will be permanently lost",
-        "The database container will be temporarily locked while the dump is being imported",
-      ],
+      label: `Are you sure you want to restore dump "${filename}" into "${targetDbLabel}"?`,
+      consequences,
       confirmLabel: "Restore Database",
       onConfirm: async () => {
         setImportingDump(filename);
         try {
-          await api.post(`/databases/${database.id}/import`, { filename });
-          showGlobalNotification("success", `Dump "${filename}" restored into ${database.name} successfully`);
-          loadTables();
-          loadBrowseData();
+          const payload: Record<string, unknown> = { filename };
+          if (importSourceDomain.trim()) payload.source_domain = importSourceDomain.trim();
+          if (importTargetDomain.trim()) payload.target_domain = importTargetDomain.trim();
+          if (importRenameDb) {
+            payload.rename_db = true;
+            if (importNewDbName.trim()) payload.new_db_name = importNewDbName.trim();
+          }
+          const res = await api.post<{ ok?: boolean; db_name?: string; new_db_id?: string }>(
+            `/databases/${database.id}/import`,
+            payload
+          );
+          showGlobalNotification(
+            "success",
+            `Dump "${filename}" restored into ${res?.db_name || targetDbLabel} successfully`
+          );
+          if (res?.new_db_id && res.new_db_id !== database.id && res.db_name) {
+            onDatabaseRenamed?.(res.new_db_id, res.db_name);
+          } else {
+            loadTables();
+            loadBrowseData();
+          }
         } catch (e) {
           const msg = e instanceof ApiError ? e.message : e instanceof Error ? e.message : "Import failed";
           showGlobalNotification("error", msg);
@@ -869,12 +934,42 @@ function AdvancedDatabaseManager({
 
   /* ──────────────── Export Tab State ──────────────── */
   const [exporting, setExporting] = useState(false);
+  const [exportSourceDomain, setExportSourceDomain] = useState(currentSiteDomain);
+  const [exportTargetDomain, setExportTargetDomain] = useState("");
+  const [exportRenameDb, setExportRenameDb] = useState(false);
+  const [exportNewDbName, setExportNewDbName] = useState("");
+  const [exportDbNameEdited, setExportDbNameEdited] = useState(false);
+
+  const handleExportTargetDomainChange = (val: string) => {
+    setExportTargetDomain(val);
+    if (!exportDbNameEdited) {
+      const derived = deriveDbNameFromDomain(database.name, val);
+      setExportNewDbName(derived);
+      if (derived && val.trim() && val.trim().toLowerCase() !== exportSourceDomain.trim().toLowerCase()) {
+        setExportRenameDb(true);
+      }
+    }
+  };
 
   const handleCreateExport = async () => {
     setExporting(true);
     try {
-      const res = await api.post<{ ok: boolean; filename: string }>(`/databases/${database.id}/export`, {});
-      showGlobalNotification("success", `Export "${res.filename}" generated successfully!`);
+      const payload: Record<string, unknown> = {};
+      if (exportSourceDomain.trim()) payload.source_domain = exportSourceDomain.trim();
+      if (exportTargetDomain.trim()) payload.target_domain = exportTargetDomain.trim();
+      if (exportRenameDb) {
+        payload.rename_db = true;
+        if (exportNewDbName.trim()) payload.new_db_name = exportNewDbName.trim();
+      }
+      const res = await api.post<{ ok: boolean; filename: string; replacements?: number }>(
+        `/databases/${database.id}/export`,
+        payload
+      );
+      const extra =
+        typeof res.replacements === "number" && res.replacements > 0
+          ? ` (${res.replacements} domain reference${res.replacements === 1 ? "" : "s"} updated)`
+          : "";
+      showGlobalNotification("success", `Export "${res.filename}" generated successfully!${extra}`);
       loadDumps();
     } catch (e) {
       showGlobalNotification("error", e instanceof Error ? e.message : "Export failed");
@@ -1836,6 +1931,63 @@ function AdvancedDatabaseManager({
                 )}
               </div>
 
+              {/* Domain & Database Rename Options for Import / Restore */}
+              <div className="bg-dark-800 rounded-lg border border-dark-600 p-4 space-y-3">
+                <div>
+                  <h4 className="text-xs font-semibold uppercase font-mono tracking-wider text-dark-200">
+                    Domain Rewrite &amp; Database Rename (Optional)
+                  </h4>
+                  <p className="text-[11px] text-dark-400 mt-0.5">
+                    Change domain references from the current one to anything during import/restore, and optionally rename the database to match.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-dark-300 mb-1">Current Domain (in dump)</label>
+                    <input
+                      type="text"
+                      value={importSourceDomain}
+                      onChange={(e) => setImportSourceDomain(e.target.value)}
+                      placeholder="e.g. old-site.com"
+                      className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-dark-300 mb-1">New / Target Domain</label>
+                    <input
+                      type="text"
+                      value={importTargetDomain}
+                      onChange={(e) => handleImportTargetDomainChange(e.target.value)}
+                      placeholder="e.g. new-site.test (leave blank to keep)"
+                      className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <label className="flex items-center gap-2 text-xs text-dark-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={importRenameDb}
+                      onChange={(e) => setImportRenameDb(e.target.checked)}
+                      className="rounded border-dark-600 text-rust-500 focus:ring-0 bg-dark-900"
+                    />
+                    Rename database according to updated domain
+                  </label>
+                  {importRenameDb && (
+                    <input
+                      type="text"
+                      value={importNewDbName}
+                      onChange={(e) => {
+                        setImportNewDbName(e.target.value);
+                        setImportDbNameEdited(true);
+                      }}
+                      placeholder="New database name"
+                      className="flex-1 min-w-[180px] bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+                    />
+                  )}
+                </div>
+              </div>
+
               {/* Available Server Dumps */}
               <div className="bg-dark-800 rounded-lg border border-dark-600 overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-dark-600 flex items-center justify-between">
@@ -1914,23 +2066,73 @@ function AdvancedDatabaseManager({
           {/* TAB 5: EXPORT & BACKUPS */}
           {activeTab === "export" && (
             <div className="space-y-5">
-              <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-dark-100 font-mono">Create Fresh Database Dump</h3>
-                  <p className="text-xs text-dark-400 mt-1 max-w-xl">
-                    Executes a live container dump via mysqldump / pg_dump and packages it as an optimized compressed <code>.sql.gz</code> file ready for 1-click download.
-                  </p>
+              <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-dark-100 font-mono">Create Fresh Database Dump</h3>
+                    <p className="text-xs text-dark-400 mt-1 max-w-xl">
+                      Executes a live dump and packages it ready for 1-click download. Optionally rewrite domain URLs and rename the exported database.
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleCreateExport}
+                    disabled={exporting}
+                    className="px-4 py-2 bg-rust-500 text-white rounded-lg text-xs font-semibold hover:bg-rust-600 disabled:opacity-50 transition-colors flex items-center gap-2"
+                  >
+                    {exporting && (
+                      <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    )}
+                    {exporting ? "Generating Export..." : "Create Fresh Export (.sql.gz)"}
+                  </button>
                 </div>
-                <button
-                  onClick={handleCreateExport}
-                  disabled={exporting}
-                  className="px-4 py-2 bg-rust-500 text-white rounded-lg text-xs font-semibold hover:bg-rust-600 disabled:opacity-50 transition-colors flex items-center gap-2"
-                >
-                  {exporting && (
-                    <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  )}
-                  {exporting ? "Generating Export..." : "Create Fresh Export (.sql.gz)"}
-                </button>
+
+                <div className="border-t border-dark-700 pt-4 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-dark-300 mb-1">Current Domain</label>
+                      <input
+                        type="text"
+                        value={exportSourceDomain}
+                        onChange={(e) => setExportSourceDomain(e.target.value)}
+                        placeholder="e.g. current-site.test"
+                        className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-dark-300 mb-1">New / Target Domain (Optional)</label>
+                      <input
+                        type="text"
+                        value={exportTargetDomain}
+                        onChange={(e) => handleExportTargetDomainChange(e.target.value)}
+                        placeholder="e.g. production.com (leave blank to keep)"
+                        className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-2 text-xs text-dark-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={exportRenameDb}
+                        onChange={(e) => setExportRenameDb(e.target.checked)}
+                        className="rounded border-dark-600 text-rust-500 focus:ring-0 bg-dark-900"
+                      />
+                      Rename database in export according to updated domain
+                    </label>
+                    {exportRenameDb && (
+                      <input
+                        type="text"
+                        value={exportNewDbName}
+                        onChange={(e) => {
+                          setExportNewDbName(e.target.value);
+                          setExportDbNameEdited(true);
+                        }}
+                        placeholder="Exported database name"
+                        className="flex-1 min-w-[180px] bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+                      />
+                    )}
+                  </div>
+                </div>
               </div>
 
               {/* Ready for download list */}
@@ -2525,11 +2727,21 @@ export default function Databases() {
 
   // Advanced Database Manager mode
   if (manageDb) {
+    const linkedSiteDomain = manageDb.db.site_id
+      ? sites.find((s) => s.id === manageDb.db.site_id)?.domain || ""
+      : "";
     return (
       <div className="p-6 lg:p-8">
         <AdvancedDatabaseManager
           database={manageDb.db}
+          currentSiteDomain={linkedSiteDomain}
           initialTab={manageDb.tab}
+          onDatabaseRenamed={(newDbId, newDbName) => {
+            setManageDb((prev) =>
+              prev ? { ...prev, db: { ...prev.db, id: newDbId, name: newDbName } } : null
+            );
+            fetchData();
+          }}
           onClose={() => {
             setManageDb(null);
             fetchData();

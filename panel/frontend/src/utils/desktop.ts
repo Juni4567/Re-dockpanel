@@ -199,3 +199,27 @@ export function pickDefaultSourceUrl(
   }
   return cleanDetected || cleanWp;
 }
+
+/**
+ * Derives a sanitized database name from a domain name, preserving a `_wp` suffix
+ * when the current database name follows DockPanel's WordPress naming convention.
+ */
+export function deriveDbNameFromDomain(currentDbName: string, domain: string): string {
+  const bare = domain
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/^\/\//, "")
+    .split("/")[0]
+    .split(":")[0];
+  const normalized = bare
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (!normalized) return "";
+  const hasWpSuffix = currentDbName.trim().toLowerCase().endsWith("_wp");
+  if (hasWpSuffix && !normalized.endsWith("_wp")) {
+    const base = normalized.slice(0, 61).replace(/_+$/, "");
+    return `${base}_wp`;
+  }
+  return normalized.slice(0, 64);
+}

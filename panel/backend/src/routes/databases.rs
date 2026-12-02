@@ -1535,6 +1535,14 @@ fn import_blocked_reason(filename: &str, engine: &str) -> Option<String> {
 pub struct ImportDbRequest {
     #[serde(alias = "file_name", alias = "file", alias = "dump")]
     pub filename: String,
+    #[serde(default)]
+    pub source_domain: Option<String>,
+    #[serde(default)]
+    pub target_domain: Option<String>,
+    #[serde(default)]
+    pub rename_db: Option<bool>,
+    #[serde(default)]
+    pub new_db_name: Option<String>,
 }
 
 /// POST /api/databases/{id}/import — Import a dump the operator placed on the server.
@@ -1679,6 +1687,14 @@ pub struct UploadDumpRequest {
     pub auto_import: Option<bool>,
     #[serde(default)]
     pub apply_compat_fixes: Option<bool>,
+    #[serde(default)]
+    pub source_domain: Option<String>,
+    #[serde(default)]
+    pub target_domain: Option<String>,
+    #[serde(default)]
+    pub rename_db: Option<bool>,
+    #[serde(default)]
+    pub new_db_name: Option<String>,
 }
 
 fn scan_cloud_sql_compat_issues(sql_bytes: &[u8], engine: &str) -> (Option<String>, Vec<String>) {
@@ -1788,11 +1804,24 @@ fn rewrite_cloud_sql_compat_bytes(sql_bytes: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
+#[derive(serde::Deserialize, Default)]
+pub struct ExportDbRequest {
+    #[serde(default)]
+    pub source_domain: Option<String>,
+    #[serde(default)]
+    pub target_domain: Option<String>,
+    #[serde(default)]
+    pub rename_db: Option<bool>,
+    #[serde(default)]
+    pub new_db_name: Option<String>,
+}
+
 /// POST /api/databases/{id}/export — Trigger an on-demand dump of the database.
 pub async fn export(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path(id): Path<Uuid>,
+    _body: Option<Json<ExportDbRequest>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (name, engine, password, _port, site_server_id) =
         get_db_info(&state, id, claims.sub).await?;
@@ -1881,6 +1910,24 @@ pub async fn upload_dump(
     let is_effective_gzipped = effective_bytes.starts_with(&[0x1f, 0x8b]);
     let auto_import = body.auto_import.unwrap_or(false);
     let apply_compat = body.apply_compat_fixes.unwrap_or(false);
+
+    let effective_bytes = if !is_effective_gzipped {
+        if let (Some(src), Some(dst)) = (
+            body.source_domain.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            body.target_domain.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            if !src.eq_ignore_ascii_case(dst) {
+                let text = String::from_utf8_lossy(&effective_bytes);
+                crate::services::live_sync::rewrite_domains(&text, src, dst).into_bytes()
+            } else {
+                effective_bytes
+            }
+        } else {
+            effective_bytes
+        }
+    } else {
+        effective_bytes
+    };
 
     let effective_bytes = if auto_import && !is_effective_gzipped && (engine == "mysql" || engine == "mariadb") {
         let (compat_err, compat_fixes) = scan_cloud_sql_compat_issues(&effective_bytes, &engine);

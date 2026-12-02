@@ -550,6 +550,168 @@ pub fn delete_dump(db: &LocalDatabase, filename: &str) -> Result<(), String> {
     fs::remove_file(&target).map_err(|e| format!("Failed deleting dump: {e}"))
 }
 
+/// Derives a sanitized database identifier from a domain name, preserving a `_wp` suffix
+/// when `current_db_name` uses DockPanel's WordPress naming convention.
+pub fn derive_db_name_from_domain(current_db_name: &str, domain: &str) -> Result<String, String> {
+    let bare = domain
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("//");
+    let host_only = bare.split('/').next().unwrap_or("").split(':').next().unwrap_or("");
+    let mut normalized = String::with_capacity(host_only.len());
+    let mut prev_underscore = false;
+    for ch in host_only.chars() {
+        if ch.is_ascii_alphanumeric() {
+            normalized.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !prev_underscore {
+            normalized.push('_');
+            prev_underscore = true;
+        }
+    }
+    let trimmed = normalized.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        return Err("Invalid domain for database name derivation".to_string());
+    }
+    let has_wp_suffix = current_db_name.to_ascii_lowercase().ends_with("_wp");
+    let mut candidate = if has_wp_suffix && !trimmed.ends_with("_wp") {
+        let max_base = 64usize.saturating_sub(3);
+        let base: String = trimmed.chars().take(max_base).collect();
+        format!("{}_wp", base.trim_end_matches('_'))
+    } else {
+        trimmed.chars().take(64).collect()
+    };
+    if candidate.is_empty() {
+        candidate = "database".to_string();
+    }
+    sanitize_db_name(&candidate)
+}
+
+/// Rewrites `CREATE DATABASE` and `USE` statements in a SQL dump from `old_db` to `new_db`.
+pub fn rewrite_sql_db_name_references(sql: &str, old_db: &str, new_db: &str) -> String {
+    let old_clean = old_db.trim();
+    let new_clean = new_db.trim();
+    if old_clean.is_empty() || new_clean.is_empty() || old_clean == new_clean {
+        return sql.to_string();
+    }
+    let patterns = [
+        (format!("`{old_clean}`"), format!("`{new_clean}`")),
+        (format!("\"{old_clean}\""), format!("\"{new_clean}\"")),
+    ];
+    let mut out = String::with_capacity(sql.len());
+    for line in sql.split_inclusive('\n') {
+        let upper = line.trim_start().to_ascii_uppercase();
+        let is_db_stmt = upper.starts_with("CREATE DATABASE ")
+            || upper.starts_with("USE ")
+            || upper.starts_with("DROP DATABASE ")
+            || upper.starts_with("-- CURRENT DATABASE:");
+        if is_db_stmt {
+            let mut replaced = line.to_string();
+            for (pat, rep) in &patterns {
+                replaced = replaced.replace(pat, rep);
+            }
+            if upper.starts_with("USE ") && replaced == line {
+                // Handle unquoted `USE old_db;`
+                let trimmed = line.trim_start();
+                let indent_len = line.len() - trimmed.len();
+                let indent = &line[..indent_len];
+                let rest = trimmed[4..].trim();
+                let rest_no_semi = rest.trim_end_matches(';').trim();
+                if rest_no_semi == old_clean {
+                    let semi = if rest.ends_with(';') { ";" } else { "" };
+                    let nl = if line.ends_with('\n') { "\n" } else { "" };
+                    replaced = format!("{indent}USE `{new_clean}`{semi}{nl}");
+                }
+            }
+            out.push_str(&replaced);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Stages a SQL dump to `dst_path`, optionally rewriting domain references (serialization-safe)
+/// and database-level `CREATE DATABASE` / `USE` statements.
+pub fn rewrite_sql_file_for_domain_and_db(
+    src_path: &std::path::Path,
+    dst_path: &std::path::Path,
+    source_domain: Option<&str>,
+    target_domain: Option<&str>,
+    old_db: Option<&str>,
+    new_db: Option<&str>,
+) -> Result<usize, String> {
+    let raw_bytes = fs::read(src_path).map_err(|e| format!("Failed reading dump file: {e}"))?;
+    let fname = src_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dump.sql");
+    let (is_sqlite, sql_bytes, _) = crate::wordpress::unpack_uploaded_db_bytes(fname, &raw_bytes)?;
+    if is_sqlite {
+        return Err("Cannot rewrite SQL domains inside a binary SQLite file".to_string());
+    }
+    let src_dom = source_domain.map(str::trim).unwrap_or("");
+    let dst_dom = target_domain.map(str::trim).unwrap_or("");
+    let mut replacements = 0usize;
+
+    let domain_rewritten_bytes = if !src_dom.is_empty() && !dst_dom.is_empty() && !src_dom.eq_ignore_ascii_case(dst_dom) {
+        let mut out_buf = Vec::with_capacity(sql_bytes.len());
+        let cursor = std::io::Cursor::new(&sql_bytes);
+        replacements = crate::live_sync::rewrite_domains_stream(
+            cursor,
+            &mut out_buf,
+            sql_bytes.len() as u64,
+            src_dom,
+            dst_dom,
+            |_, _, _| {},
+        )
+        .map_err(|e| format!("Domain rewrite failed: {e}"))?;
+        out_buf
+    } else {
+        sql_bytes
+    };
+
+    let old_d = old_db.map(str::trim).unwrap_or("");
+    let new_d = new_db.map(str::trim).unwrap_or("");
+    if !old_d.is_empty() && !new_d.is_empty() && old_d != new_d {
+        let text = String::from_utf8_lossy(&domain_rewritten_bytes);
+        let updated = rewrite_sql_db_name_references(&text, old_d, new_d);
+        fs::write(dst_path, updated.as_bytes()).map_err(|e| format!("Failed writing rewritten dump: {e}"))?;
+    } else {
+        fs::write(dst_path, &domain_rewritten_bytes).map_err(|e| format!("Failed writing rewritten dump: {e}"))?;
+    }
+
+    Ok(replacements)
+}
+
+/// Renames a standalone SQLite database file (`local:<filename>`) to `<new_db_name>.sqlite`.
+pub fn rename_sqlite_database_file(db: &LocalDatabase, new_db_name: &str) -> Result<PathBuf, String> {
+    let clean = sanitize_db_name(new_db_name)?;
+    let parent = db
+        .file_path
+        .parent()
+        .ok_or_else(|| "Invalid SQLite database path".to_string())?;
+    let target = parent.join(format!("{clean}.sqlite"));
+    if target == db.file_path {
+        return Ok(target);
+    }
+    if target.exists() {
+        return Err(format!("Database '{clean}' already exists"));
+    }
+    fs::rename(&db.file_path, &target)
+        .map_err(|e| format!("Failed renaming SQLite database file: {e}"))?;
+    // Move WAL/SHM sidecars if present
+    for ext in ["wal", "shm"] {
+        let old_sidecar = PathBuf::from(format!("{}-{ext}", db.file_path.display()));
+        if old_sidecar.is_file() {
+            let new_sidecar = PathBuf::from(format!("{}-{ext}", target.display()));
+            let _ = fs::rename(old_sidecar, new_sidecar);
+        }
+    }
+    Ok(target)
+}
+
 // ── Database Health, Optimization & Pruning Tools ──────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2102,5 +2264,17 @@ mod tests {
         assert_eq!(remaining_cancelled, 0);
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_derive_db_name_from_domain_and_rewrite_sql_db_refs() {
+        assert_eq!(derive_db_name_from_domain("old_site_wp", "https://new-shop.example.com/").unwrap(), "new_shop_example_com_wp");
+        assert_eq!(derive_db_name_from_domain("analytics", "Staging.App.io:8443").unwrap(), "staging_app_io");
+
+        let sql = "CREATE DATABASE IF NOT EXISTS `old_db`;\nUSE `old_db`;\nINSERT INTO wp_options VALUES (1,'siteurl','https://old.test');\n";
+        let out = rewrite_sql_db_name_references(sql, "old_db", "new_db");
+        assert!(out.contains("CREATE DATABASE IF NOT EXISTS `new_db`;"));
+        assert!(out.contains("USE `new_db`;"));
+        assert!(out.contains("https://old.test"));
     }
 }
