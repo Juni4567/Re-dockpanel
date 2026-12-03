@@ -1024,8 +1024,7 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
                   type={showPassword ? "text" : "password"}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Enter new admin password"
-                  className="w-full bg-dark-700 border border-dark-500 text-dark-100 text-sm rounded px-3 py-2 pr-10 focus:outline-none focus:ring-1 focus:ring-rust-500 focus:border-rust-500 placeholder:text-dark-500"
+                  className="w-full bg-dark-900 border border-dark-500 text-dark-100 text-sm rounded px-3 py-2 pr-10 focus:outline-none focus:ring-1 focus:ring-rust-500 focus:border-rust-500 placeholder:text-dark-500"
                 />
                 <button
                   type="button"

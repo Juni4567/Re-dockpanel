@@ -2482,7 +2482,6 @@ export default function WordPress() {
                   type="password"
                   value={passPassword}
                   onChange={(e) => setPassPassword(e.target.value)}
-                  placeholder="Enter protection password"
                   className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-dark-100 outline-none focus:border-rust-500"
                 />
               </div>
@@ -2922,7 +2921,6 @@ export default function WordPress() {
                 type="password"
                 value={newDbPassword}
                 onChange={(e) => setNewDbPassword(e.target.value)}
-                placeholder="Enter new database password"
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
               />
             </div>

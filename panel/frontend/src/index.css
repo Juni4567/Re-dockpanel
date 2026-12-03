@@ -598,6 +598,16 @@ body {
   background-color: #f9fafb !important;
 }
 
+/* Keep all form fields uniform white in Clean theme (override bg-dark-800 / bg-dark-900 card rules above) */
+[data-theme="clean"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+[data-theme="clean"] select,
+[data-theme="clean"] textarea {
+  background-color: #ffffff !important;
+  color: #111827 !important;
+  border-color: var(--color-dark-400) !important;
+  box-shadow: none !important;
+}
+
 /* Round all bordered containers in content area */
 [data-theme="clean"] main [class*="border-dark-"] {
   border-radius: var(--radius-lg);
@@ -1203,24 +1213,26 @@ body {
    SHARED RULES — form elements, scrollbar, focus, etc.
    ═══════════════════════════════════════════════════════ */
 
-/* Form elements — the resting border is the one control users have to find
-   before they can type. dark-500 measured 2.56-2.82 against the field in four
-   of the six themes, under the 3.0 non-text floor; dark-400 clears it in all
-   six. select:focus already used dark-400, i.e. the step was known-good. */
-input, select, textarea {
-  background-color: var(--color-dark-900);
-  color: var(--color-dark-50);
+/* Form elements — uniform background/text/border across all themes and pages.
+   the resting border is the one control users have to find before they can type.
+   dark-500 measured 2.56-2.82 against the field in four of the six themes, under
+   the 3.0 non-text floor; dark-400 clears it in all six. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+select,
+textarea {
+  background-color: var(--color-dark-900) !important;
+  color: var(--color-dark-50) !important;
   border-color: var(--color-dark-400);
 }
 
 /* Native select */
 select {
   appearance: none;
-  background-color: var(--color-dark-800);
+  background-color: var(--color-dark-900) !important;
   border: 1px solid var(--color-dark-400);
   border-radius: var(--radius-md);
   padding: 0.625rem 2.5rem 0.625rem 0.75rem;
-  color: var(--color-dark-100);
+  color: var(--color-dark-50) !important;
   font-size: 0.875rem;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%2371717a' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
   background-position: right 0.5rem center;

@@ -2276,7 +2276,6 @@ export default function Settings() {
                         type="text"
                         value={creds.id}
                         onChange={e => setOauthCreds(prev => ({ ...prev, [p.id]: { ...prev[p.id], id: e.target.value } }))}
-                        placeholder="Client ID from the provider"
                         className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none"
                       />
                     </div>
@@ -2287,7 +2286,6 @@ export default function Settings() {
                         type="password"
                         value={creds.secret}
                         onChange={e => setOauthCreds(prev => ({ ...prev, [p.id]: { ...prev[p.id], secret: e.target.value } }))}
-                        placeholder="Client secret"
                         className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none"
                       />
                     </div>
@@ -3515,7 +3513,6 @@ curl -s -H "X-API-Key: your-secret-key-here" \\
                 value={pdnsApiKey}
                 onChange={(e) => setPdnsApiKey(e.target.value)}
                 className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none font-mono"
-                placeholder="PowerDNS API key"
               />
               <p className="text-xs text-dark-300 mt-1">The api-key value from /etc/powerdns/pdns.conf</p>
             </div>

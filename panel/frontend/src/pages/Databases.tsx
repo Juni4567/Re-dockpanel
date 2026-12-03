@@ -2449,7 +2449,6 @@ function AdvancedDatabaseManager({
                   type="text"
                   value={newColDefault}
                   onChange={(e) => setNewColDefault(e.target.value)}
-                  placeholder="Optional default value"
                   className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none"
                 />
               </div>

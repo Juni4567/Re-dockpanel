@@ -3188,7 +3188,6 @@ export default function SiteDetail() {
                     type="password"
                     value={protectPass}
                     onChange={(e) => setProtectPass(e.target.value)}
-                    placeholder="password"
                     className="w-36 px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none"
                   />
                 </div>
