@@ -1,6 +1,6 @@
 [package]
 name = "dockpanel-runtime"
-version = "2.260.3"
+version = "2.260.4"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "Shared runtime discovery, PATH shims, and PHP/MariaDB CLI dispatch for DockPanel Desktop"
