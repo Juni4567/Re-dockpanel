@@ -939,6 +939,7 @@ function AdvancedDatabaseManager({
   const [exportRenameDb, setExportRenameDb] = useState(false);
   const [exportNewDbName, setExportNewDbName] = useState("");
   const [exportDbNameEdited, setExportDbNameEdited] = useState(false);
+  const [exportTargetServer, setExportTargetServer] = useState("native");
 
   const handleExportTargetDomainChange = (val: string) => {
     setExportTargetDomain(val);
@@ -960,6 +961,9 @@ function AdvancedDatabaseManager({
       if (exportRenameDb) {
         payload.rename_db = true;
         if (exportNewDbName.trim()) payload.new_db_name = exportNewDbName.trim();
+      }
+      if (exportTargetServer && exportTargetServer !== "native") {
+        payload.target_server = exportTargetServer;
       }
       const res = await api.post<{ ok: boolean; filename: string; replacements?: number }>(
         `/databases/${database.id}/export`,
@@ -2087,7 +2091,21 @@ function AdvancedDatabaseManager({
                 </div>
 
                 <div className="border-t border-dark-700 pt-4 space-y-3">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-dark-300 mb-1">Target DB Server / Compatibility</label>
+                      <select
+                        value={exportTargetServer}
+                        onChange={(e) => setExportTargetServer(e.target.value)}
+                        className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+                      >
+                        <option value="native">Native (Current Server)</option>
+                        <option value="mysql55">MySQL 5.5 (e.g. 5.5.68)</option>
+                        <option value="mysql57">MySQL 5.6 / 5.7</option>
+                        <option value="mysql80">MySQL 8.0</option>
+                        <option value="mariadb">MariaDB 10.x / 11.x</option>
+                      </select>
+                    </div>
                     <div>
                       <label className="block text-[11px] font-medium text-dark-300 mb-1">Current Domain</label>
                       <input

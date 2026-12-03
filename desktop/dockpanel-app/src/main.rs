@@ -7075,6 +7075,14 @@ async fn database_export_handler(
         Ok(o) => o,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
     };
+    let target_server = payload
+        .as_ref()
+        .and_then(|p| p.get("target_server"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("native"))
+        .map(|s| s.to_ascii_lowercase());
+    let target_server_resp = target_server.clone().unwrap_or_else(|| "native".to_string());
     let db_name = db.name.clone();
     let mdb_port = state.get_mariadb_port();
     let target_db_name = opts.target_db_name.clone();
@@ -7099,14 +7107,14 @@ async fn database_export_handler(
 
         let mut final_filename = raw_filename.clone();
         let mut replacements = 0usize;
+        let ext = if raw_filename.to_ascii_lowercase().ends_with(".sqlite") {
+            "sqlite"
+        } else {
+            "sql"
+        };
 
         if has_domain_rewrite || opts.rename_requested {
             let src_path = dir.join(&raw_filename);
-            let ext = if raw_filename.to_ascii_lowercase().ends_with(".sqlite") {
-                "sqlite"
-            } else {
-                "sql"
-            };
             if opts.rename_requested && target_db_name != db.name {
                 final_filename = format!("{}_{}.{}", target_db_name, stamp, ext);
             }
@@ -7132,6 +7140,17 @@ async fn database_export_handler(
             }
         }
 
+        if ext == "sql" {
+            if let Some(ref srv) = target_server {
+                let final_path = dir.join(&final_filename);
+                let sql_text = std::fs::read_to_string(&final_path)
+                    .map_err(|e| format!("Failed reading exported SQL for compatibility pass: {e}"))?;
+                let transformed = mariadb::transform_sql_dump_for_target_server(&sql_text, srv);
+                std::fs::write(&final_path, transformed.as_bytes())
+                    .map_err(|e| format!("Failed writing compatible SQL export: {e}"))?;
+            }
+        }
+
         Ok((final_filename, replacements))
     })
     .await;
@@ -7150,6 +7169,7 @@ async fn database_export_handler(
                 "filename": filename,
                 "db_name": target_db_name_resp,
                 "replacements": replacements,
+                "target_server": target_server_resp,
             }))
             .into_response()
         }

@@ -68,6 +68,7 @@ echo [2/6] Bumping version to %NEW_VERSION% across manifests...
 powershell -NoProfile -Command ^
     "$q = [char]34;" ^
     "$ver = '%NEW_VERSION%';" ^
+    "$utf8NoBom = New-Object System.Text.UTF8Encoding($false);" ^
     "$cargoFiles = @(" ^
     "  'desktop\dockpanel-app\Cargo.toml'," ^
     "  'desktop\dockpanel-cli\Cargo.toml'," ^
@@ -80,26 +81,30 @@ powershell -NoProfile -Command ^
     ");" ^
     "foreach ($f in $cargoFiles) {" ^
     "  if (Test-Path $f) {" ^
-    "    $c = Get-Content $f -Raw;" ^
+    "    $p = (Resolve-Path $f).Path;" ^
+    "    $c = [System.IO.File]::ReadAllText($p);" ^
     "    $c = [regex]::Replace($c, ('(?m)^version\s*=\s*' + $q + '[^' + $q + ']+' + $q), ('version = ' + $q + $ver + $q), 1);" ^
-    "    Set-Content -Path $f -Value $c -NoNewline -Encoding UTF8;" ^
+    "    [System.IO.File]::WriteAllText($p, $c, $utf8NoBom);" ^
     "  }" ^
     "}" ^
     "if (Test-Path 'panel\frontend\package.json') {" ^
-    "  $c = Get-Content 'panel\frontend\package.json' -Raw;" ^
+    "  $p = (Resolve-Path 'panel\frontend\package.json').Path;" ^
+    "  $c = [System.IO.File]::ReadAllText($p);" ^
     "  $c = [regex]::Replace($c, ($q + 'version' + $q + '\s*:\s*' + $q + '[^' + $q + ']+' + $q), ($q + 'version' + $q + ': ' + $q + $ver + $q), 1);" ^
-    "  Set-Content -Path 'panel\frontend\package.json' -Value $c -NoNewline -Encoding UTF8;" ^
+    "  [System.IO.File]::WriteAllText($p, $c, $utf8NoBom);" ^
     "}" ^
     "if (Test-Path 'desktop\installer\setup.iss') {" ^
-    "  $c = Get-Content 'desktop\installer\setup.iss' -Raw;" ^
+    "  $p = (Resolve-Path 'desktop\installer\setup.iss').Path;" ^
+    "  $c = [System.IO.File]::ReadAllText($p);" ^
     "  $c = [regex]::Replace($c, ('#define MyAppVersion\s+' + $q + '[^' + $q + ']+' + $q), ('#define MyAppVersion ' + $q + $ver + $q), 1);" ^
-    "  Set-Content -Path 'desktop\installer\setup.iss' -Value $c -NoNewline -Encoding UTF8;" ^
+    "  [System.IO.File]::WriteAllText($p, $c, $utf8NoBom);" ^
     "}" ^
     "$date = Get-Date -Format 'yyyy-MM-dd';" ^
-    "$notes = Get-Content '%NOTES_FILE%' -Raw;" ^
+    "$notes = [System.IO.File]::ReadAllText('%NOTES_FILE%');" ^
     "$section = ('## [' + $ver + '] - ' + $date + [Environment]::NewLine + [Environment]::NewLine + $notes + [Environment]::NewLine);" ^
     "if (Test-Path 'CHANGELOG.md') {" ^
-    "  $cl = Get-Content 'CHANGELOG.md' -Raw;" ^
+    "  $p = (Resolve-Path 'CHANGELOG.md').Path;" ^
+    "  $cl = [System.IO.File]::ReadAllText($p);" ^
     "  if ($cl -notmatch [regex]::Escape('## [' + $ver + ']')) {" ^
     "    if ($cl -match '(?m)^## \[') {" ^
     "      $idx = $cl.IndexOf('## [');" ^
@@ -107,10 +112,10 @@ powershell -NoProfile -Command ^
     "    } else {" ^
     "      $cl = $cl + [Environment]::NewLine + $section;" ^
     "    }" ^
-    "    Set-Content -Path 'CHANGELOG.md' -Value $cl -NoNewline -Encoding UTF8;" ^
+    "    [System.IO.File]::WriteAllText($p, $cl, $utf8NoBom);" ^
     "  }" ^
     "} else {" ^
-    "  Set-Content -Path 'CHANGELOG.md' -Value ('# Changelog' + [Environment]::NewLine + [Environment]::NewLine + $section) -NoNewline -Encoding UTF8;" ^
+    "  [System.IO.File]::WriteAllText((Join-Path (Get-Location).Path 'CHANGELOG.md'), ('# Changelog' + [Environment]::NewLine + [Environment]::NewLine + $section), $utf8NoBom);" ^
     "}"
 if errorlevel 1 (
     echo [ERROR] Version bump failed.

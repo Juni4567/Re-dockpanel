@@ -1184,6 +1184,147 @@ pub fn sanitize_ddl_statement_with_mode(sql: &str, apply_compat_fixes: bool) -> 
     clamp_long_index_prefixes(&out)
 }
 
+/// Strips fractional-second precision `(0)`..`(6)` from `DATETIME(n)`, `TIMESTAMP(n)`,
+/// `TIME(n)`, and `CURRENT_TIMESTAMP(n)` for MySQL < 5.6.4 compatibility.
+fn strip_fractional_time_precision(sql: &str) -> String {
+    let mut out = sql.to_string();
+    for kw in [
+        "DATETIME", "datetime",
+        "TIMESTAMP", "timestamp",
+        "TIME", "time",
+        "CURRENT_TIMESTAMP", "current_timestamp",
+    ] {
+        for n in 0..=6 {
+            let pat = format!("{kw}({n})");
+            if out.contains(&pat) {
+                out = out.replace(&pat, kw);
+            }
+        }
+    }
+    out
+}
+
+/// Transforms an exported `.sql` dump for compatibility with a target DB server/version
+/// (`native`, `mysql55`, `mysql57`, `mysql80`, `mariadb`) while leaving `INSERT`/`REPLACE`
+/// row payloads untouched.
+pub fn transform_sql_dump_for_target_server(sql: &str, target_server: &str) -> String {
+    let target = target_server.trim().to_ascii_lowercase();
+    if target.is_empty() || target == "native" {
+        return sql.to_string();
+    }
+
+    let mut out = String::with_capacity(sql.len());
+    for line in sql.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if (trimmed.len() >= 6 && trimmed[..6].eq_ignore_ascii_case("insert"))
+            || (trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("replace"))
+        {
+            out.push_str(line);
+            continue;
+        }
+
+        let mut stmt = line.to_string();
+        let low = stmt.to_ascii_lowercase();
+
+        if low.contains("gtid_purged") || low.contains("sql_log_bin") {
+            out.push_str("-- stripped cloud GTID/binlog directive\n");
+            continue;
+        }
+
+        if low.contains("definer") {
+            stmt = strip_definer_clauses(&stmt);
+        }
+
+        // Strip MariaDB / MySQL 8+ table/column options for non-native targets
+        for pat in [
+            " /*!80000 INVISIBLE */",
+            " INVISIBLE",
+            " ENCRYPTION='N'",
+            " ENCRYPTION='Y'",
+            " PAGE_CHECKSUM=1",
+            " PAGE_CHECKSUM=0",
+            " TRANSACTIONAL=1",
+            " TRANSACTIONAL=0",
+            " WITH SYSTEM VERSIONING",
+        ] {
+            if stmt.contains(pat) {
+                stmt = stmt.replace(pat, "");
+            }
+        }
+
+        match target.as_str() {
+            "mysql55" => {
+                if stmt.to_ascii_lowercase().contains("utf8mb4_uca1400_") {
+                    stmt = normalize_uca1400_collations(&stmt);
+                }
+                stmt = stmt
+                    .replace("utf8mb4_0900_as_cs", "utf8_bin")
+                    .replace("utf8mb4_0900_ai_ci", "utf8_unicode_ci")
+                    .replace("utf8mb4_0900_as_ci", "utf8_unicode_ci")
+                    .replace("utf8mb4_ja_0900_as_cs", "utf8_unicode_ci")
+                    .replace("utf8mb4_unicode_520_ci", "utf8_unicode_ci")
+                    .replace("utf8mb4_unicode_ci", "utf8_unicode_ci")
+                    .replace("utf8mb4_general_ci", "utf8_general_ci")
+                    .replace("utf8mb4_bin", "utf8_bin")
+                    .replace("utf8mb3_general_ci", "utf8_general_ci")
+                    .replace("utf8mb3_unicode_ci", "utf8_unicode_ci")
+                    .replace("utf8mb3_bin", "utf8_bin")
+                    .replace("CHARSET=utf8mb4", "CHARSET=utf8")
+                    .replace("CHARACTER SET utf8mb4", "CHARACTER SET utf8")
+                    .replace("SET NAMES utf8mb4", "SET NAMES utf8")
+                    .replace("CHARSET=utf8mb3", "CHARSET=utf8")
+                    .replace("CHARACTER SET utf8mb3", "CHARACTER SET utf8")
+                    .replace("SET NAMES utf8mb3", "SET NAMES utf8");
+                stmt = strip_fractional_time_precision(&stmt);
+                for pat in [
+                    " STATS_PERSISTENT=0",
+                    " STATS_PERSISTENT=1",
+                    " STATS_PERSISTENT=DEFAULT",
+                    " STATS_AUTO_RECALC=0",
+                    " STATS_AUTO_RECALC=1",
+                    " STATS_AUTO_RECALC=DEFAULT",
+                ] {
+                    if stmt.contains(pat) {
+                        stmt = stmt.replace(pat, "");
+                    }
+                }
+                // JSON column type was added in MySQL 5.7.8
+                stmt = stmt
+                    .replace(" json ", " longtext ")
+                    .replace(" JSON ", " LONGTEXT ")
+                    .replace(" json,", " longtext,")
+                    .replace(" JSON,", " LONGTEXT,");
+            }
+            "mysql57" => {
+                if stmt.to_ascii_lowercase().contains("utf8mb4_uca1400_") {
+                    stmt = normalize_uca1400_collations(&stmt);
+                }
+                stmt = stmt
+                    .replace("utf8mb4_0900_as_cs", "utf8mb4_bin")
+                    .replace("utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci")
+                    .replace("utf8mb4_0900_as_ci", "utf8mb4_unicode_ci")
+                    .replace("utf8mb4_ja_0900_as_cs", "utf8mb4_unicode_ci")
+                    .replace("utf8mb3_general_ci", "utf8_general_ci")
+                    .replace("utf8mb3_unicode_ci", "utf8_unicode_ci")
+                    .replace("CHARSET=utf8mb3", "CHARSET=utf8")
+                    .replace("CHARACTER SET utf8mb3", "CHARACTER SET utf8");
+            }
+            "mysql80" => {
+                if stmt.to_ascii_lowercase().contains("utf8mb4_uca1400_") {
+                    stmt = normalize_uca1400_collations(&stmt);
+                }
+            }
+            "mariadb" => {
+                stmt = sanitize_ddl_statement_with_mode(&stmt, true);
+            }
+            _ => {}
+        }
+
+        out.push_str(&stmt);
+    }
+    out
+}
+
 /// Exports all tables and data of a MariaDB database to a `.sql` file.
 /// Prefers native `mariadb-dump.exe` / `mysqldump.exe` streaming to disk with
 /// constant memory; falls back to unbuffered row-by-row PHP PDO streaming so
@@ -2262,5 +2403,29 @@ echo json_encode(['count' => count($stmts), 'stmts' => $stmts]);
         assert!(!migrate_dir_safely(&src, &dst, Some("mysql")).unwrap());
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_transform_sql_dump_for_mysql55_preserves_inserts() {
+        let dump = concat!(
+            "SET NAMES utf8mb4;\n",
+            "CREATE TABLE `wp_posts` (\n",
+            "  `ID` bigint(20) unsigned NOT NULL,\n",
+            "  `post_date` datetime(6) DEFAULT CURRENT_TIMESTAMP(6),\n",
+            "  `meta` json DEFAULT NULL,\n",
+            "  `post_title` varchar(255) COLLATE utf8mb4_unicode_520_ci NOT NULL\n",
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci PAGE_CHECKSUM=1 STATS_PERSISTENT=0;\n",
+            "INSERT INTO `wp_posts` VALUES (1, '2026-01-01', 'utf8mb4_unicode_520_ci', 'datetime(6)');\n"
+        );
+        let out = transform_sql_dump_for_target_server(dump, "mysql55");
+        assert!(out.contains("SET NAMES utf8;"));
+        assert!(out.contains("`post_date` datetime DEFAULT CURRENT_TIMESTAMP,"));
+        assert!(out.contains("`meta` longtext DEFAULT NULL,"));
+        assert!(out.contains("COLLATE utf8_unicode_ci"));
+        assert!(out.contains("DEFAULT CHARSET=utf8"));
+        assert!(!out.contains("PAGE_CHECKSUM=1"));
+        assert!(!out.contains("STATS_PERSISTENT=0"));
+        // INSERT row data must remain untouched
+        assert!(out.contains("INSERT INTO `wp_posts` VALUES (1, '2026-01-01', 'utf8mb4_unicode_520_ci', 'datetime(6)');"));
     }
 }

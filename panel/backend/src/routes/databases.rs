@@ -1814,6 +1814,8 @@ pub struct ExportDbRequest {
     pub rename_db: Option<bool>,
     #[serde(default)]
     pub new_db_name: Option<String>,
+    #[serde(default)]
+    pub target_server: Option<String>,
 }
 
 /// POST /api/databases/{id}/export — Trigger an on-demand dump of the database.

@@ -1,8 +1,989 @@
-﻿# Changelog
+# Changelog
 
 All notable changes to DockPanel / Re-dockpanel will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
+
+## [2.260.2] - 2026-12-03
+
+- update
+- release: Re-dockpanel v2.260.0
+- release: Re-dockpanel v2.259.0
+- release: Re-dockpanel v2.258.0
+- feat(desktop): release v2.257.0 with launch service readiness bar and MariaDB-first startup ordering
+- feat(desktop,cloud): release v2.256.0 with Direct-DB WP recovery, manual folder scan, keep-files delete, coalesced alerts & thumbnail caching
+- feat(desktop,cloud): release v2.255.0 with folder SQL discovery, DB cleanup/optimize, confirmation SQL compat fixer & Git repo management
+- feat(desktop): release v2.254.0 with real-time dynamic alerts, tray/updater, WP security & live telemetry
+- release(desktop): DockPanel Desktop v2.253.0
+- working version
+- release(desktop): DockPanel Desktop v2.251.0
+- release: DockPanel v2.250.0
+- docs: update Cloud Dashboard screenshot to current Midnight UI
+- docs: add titles and brief details for Cloud & Desktop previews in README
+- docs: add titled Cloud & Desktop showcase cards in README
+- docs: add sanitized desktop screenshots and showcase Cloud & Desktop in README
+- release(desktop): DockPanel Desktop v2.250.0
+- fix(desktop): open external site links with https when SSL is active
+- fix(desktop): detect nvm-windows and Windows registry PATH for Node.js
+- feat(desktop): restore Node.js site runtime with local worker management
+- fix(wordpress): strip default localhost db_host from WP Toolkit install payload
+- fix(desktop): remove auto-seed demo sites on startup
+- fix(wordpress): auto-provision site MariaDB database on WP Toolkit install
+- feat(wordpress): port desktop WP Toolkit parity fixes to live backend and agent
+- release(desktop): DockPanel Desktop v2.249.0
+- fix(desktop): grant non-admin named pipe ACL in host-helper and install real WordPress with SQLite
+- feat(desktop): add full site lifecycle, provision-log SSE, file manager, and wordpress toolkit routes
+- fix(wp,php): resolve WordPress 422 duplicate field and add Windows PHP version detection/installer
+- fix(wordpress): expose runtime on desktop sites and show WordPress install in Sites and SiteDetail
+- fix(installer): use 24-bit BMP for Inno Setup wizard small image and stop service before upgrade
+- chore(installer): compile standalone DockPanel-Desktop-Setup.exe and streamline setup launchers
+- chore(installer): update release bundle scripts and verify installer test suite
+- feat(frontend): add 1-click Install WordPress modal and SiteDetail integration
+- fix(backend): harmonize wordpress install payload aliases and defaults
+- feat(desktop): add local wordpress install and info endpoints in embedded engine
+- fix(desktop): handle external link navigation in system browser and add ipc logging
+- chore(desktop): remove legacy wsl runtime and refine native windows installer
+- fix(desktop): resolve blank screen and remove legacy tauri artifacts
+- fix(desktop): resolve final review findings for site router, startup, and reverse proxy
+- feat(frontend): add Port Conflict modal, banner, and dynamic router port URLs
+- feat(frontend): add Start/Stop controls and status badges to site actions
+- feat(desktop): enhance hosts file synchronization with fallback
+- fix(desktop): add port conflict self-PID guards and prevent worker process leaks
+- feat(desktop): add site start/stop lifecycle and worker reconciliation
+- feat(desktop): implement multi-site router and reverse proxy engine
+- feat(desktop): add port conflict detection and router configuration
+- docs: add site server and port conflict design and plan
+- feat(desktop): implement pure Rust native Windows application without WSL or Tauri
+- fix(desktop): embed frontend assets in release build without devUrl
+- feat(desktop): add native Windows installer and uninstaller batch scripts
+- chore(desktop): complete end-to-end verification and documentation for DockPanel Desktop
+- feat(desktop): add Inno Setup offline installer wizard script
+- feat(desktop): add WSL2 micro-distro packaging scripts
+- feat(desktop): scaffold Tauri v2 desktop application shell and WSL2 manager
+- fix(desktop): fix serialized domain replacement, enforce safety backup, and wire sync engine
+- feat(desktop): implement bidirectional live server push/pull sync engine
+- feat(desktop): add loopback desktop bootstrap authentication endpoint
+- fix(desktop): add input validation and mutex concurrency control to host helper
+- feat(desktop): implement zero-UAC Windows named pipe hosts helper service
+- feat(desktop): add native OS hooks and dual domain selector
+- feat(desktop): add desktop detection and prune server-only navigation
+- docs: add DockPanel Desktop implementation plan
+- docs: finalize approved DockPanel Desktop design specification
+- docs: add DockPanel Desktop specification document
+- feat(wordpress,backups): interactive plugin/theme updates modal, health check fix, and configurable site backups (v2.248.5)
+- v2.248.4: Match Plesk WordPress Toolkit Screenshots across Plugins, Themes, and Database tabs with interactive autoupdates and high-res thumbnails
+- fix(agent): handle nginx test_config Result in pass_protect
+- v2.248.3: Fix WordPress password protection Nginx integration & WP-CLI error handling
+- docs(screenshots): update sanitized panel documentation screenshots
+- v2.248.2: 1-Click WordPress Core Reinstallation, Checksum Mismatch Alert & Sanitized Documentation
+- v2.248.1: Pixel-identical Plesk visual alignment for WordPress Toolkit
+- fix(agent): parse wp core verify-checksums text output
+- v2.248.0: Plesk-identical WordPress Toolkit UI, deep linking routes, and resilient favicons & screenshots
+- fix(backend): resolve borrow checker move in toggle_feature and copy_data
+- feat(wordpress): full functional wiring of 23 WordPress Toolkit features, live screenshots and favicons (v2.247.0)
+- docs: update README with v2.246.0 features, screenshots and full changelog
+- fix(ssl): bind panel domain to ports 80 and 443 with SNI to avoid falling back to other vhosts
+- fix(db): eliminate 422 duplicate field deserialization error in dump upload & allow favicon/screenshot domains in CSP
+- fix(agent): import get router in database routes
+- feat(database): stream sed filters for robust SQL restore, double-click inline cell editing, MariaDB engine consistency & database sizes API
+- fix(agent): correct safe_command_unsandboxed args syntax in system.rs
+- fix(frontend): remove extra closing div in Databases.tsx
+- feat(v2.246.0): Plesk-style WP toolkit, sites metrics & quick actions, DB UI & deletion fix, panel domain & SSL, build optimizations
+- fix(db): filter CREATE DATABASE/USE in restore stream and prioritize mariadb error reporting
+- feat: add delete dump endpoint and confirmation UI in database manager
+- chore: sync Cargo.lock to v2.245.0
+- fix: robust database import/export for all formats (.sql, .sql.gz, .zip), gzip transparency, one-database isolation
+- fix: remove syntax error typo in databases.rs
+- fix: clean up duplicate code in SiteThumbnail.tsx
+- feat: Plesk-like WordPress Toolkit, working screenshots, DB import error fix v2.245.0
+- feat: WP Toolkit discovery, website screenshot thumbnails, UI version badge v2.244.0
+- fix(databases): resolve 422 error on dump upload by aliasing content_base64 and enhancing deserialization
+- feat(database): allow multi-table selection with bulk drop and truncate
+- fix(frontend): ChangeEvent import and showGlobalNotification argument order in Databases.tsx
+- feat: advanced sql manager, ssl renew button, coming soon template, lethal action consequence dialogs, and forked install script
+- fix: rename duplicate logsLoading variable to appLogsLoading
+- feat: app process lifecycle management, full deploy logs, and persistent notifications
+- chore: make deploy.sh and db-backup.sh executable
+- build: add deploy.sh script and db-backup script
+- docs: update README, CHANGELOG and bump version to v2.243.0
+- feat(files): directory tree, permissions, archive extract/compress, copy/move/edit and upload ownership
+- fix(deploy): use arrow function in Deploy.tsx onClick
+- feat(git-deploy): add incident details, force deploy option, and token auth for private repos
+- feat(files): add upload progress bar and systemctl nginx reload
+- feat: raise file manager upload limit to 1GB and update default site creation rate limit to 10
+- feat(ssl): automatically support apex and www domains in Nginx and Let's Encrypt
+- fix(ssl): resolve #139 - preserve HTTPS vhost during auto-SSL and sync CLI SSL status
+- fix: stack-owned databases had zero backup coverage
+- feat: standalone database provisioning for Docker Stacks (GH #64)
+- fix: update.sh's build-from-source path never told nginx about its own build
+- fix: dockpanel-mcp had no caller auth, and its Host-header default blocked all real traffic
+- v2.241.0: MCP server session 2 ΓÇö full tool catalogue, Settings UI, ApiKeysCard fix
+- fix: pre-push hook's version/audit/reminder checks missed panel/mcp
+- fix: update.sh's local-build path never built panel/mcp
+- v2.240.0: MCP server session 1 ΓÇö panel/mcp crate + audit-attribution fix
+- v2.239.1: fix stale Agent binary size register (21MB -> 22MB)
+- v2.239.0: Git Deploy preview GitHub status, migration URL fetch, small UX fixes
+- feat: per-site SFTP accounts (v2.238.0, GH #108)
+- feat: per-site bandwidth quota and traffic accounting (v2.237.0)
+- docs: update published API/panel binary size to reflect v2.236.0 (25MB/51MB)
+- feat: AI-assisted build/deploy failure diagnosis, BYO API key (v2.236.0)
+- ci: fix debian:11 smoke-test ΓÇö bullseye-security's Release file is now permanently expired
+- feat: extend immutable audit trail to destructive/privilege-sensitive mutations (v2.235.0)
+- fix: harden git deploy kept-binds comparison (v2.234.1)
+- feat: Git Deploy persistent volumes (v2.234.0)
+- v2.233.0: surface two buried capabilities (ARI renewal badge, suspicious-events timeline)
+- feat: wire the 3 deferred loose-ends-audit findings (v2.232.0)
+- fix: FEATURES.md and docs/testing.md version stamps missed the 2.231.0 bump
+- fix: second Loose-Ends Audit ΓÇö 15 confirmed findings closed (v2.231.0)
+- withdraw: remove Restic incremental backup support (v2.230.0)
+- fix: container-policy usage was fleet-wide for every caller; so was deploy-time enforcement (v2.229.0)
+- feat: dashboard fleet/timeline widgets, GPU-aware auto-sleep, withdraw Stripe billing (v2.228.0)
+- fix: OAuth returning login only checked provider name, not the provider's own account id (v2.227.0)
+- docs: mention the new WordPress scheduled vuln-scan in the wordpress + monitoring guides
+- feat: WordPress vuln-scan alerting schedule + 59 catalogue images off :latest (v2.226.0)
+- fix: docker_apps.rs dedicated sweep ΓÇö blue-green swallowed promotion, SSL-fix backfill gap (v2.225.0)
+- fix: Docker Apps' auto-provisioned SSL certs now renew (v2.224.0)
+- fix: first-ever loose-ends audit ΓÇö 11 severed pairs closed (v2.223.0)
+- fix: register drift left over from v2.221.0 ΓÇö CLI binary size never re-measured
+- fix: WordPress Toolkit second-pass audit ΓÇö version comparison, dead vuln list, site locking
+- feat: CLI can now restore a backup's database, not just its files (v2.221.0)
+- fix: qs DoS advisories in website/server + the audit gate's blind spot that hid them
+- fix: thread a shutdown broadcast into every long-lived connection handler (v2.220.0)
+- fix: drill timeout, ws revocation recheck, backup ownership scope (v2.219.0)
+- fix: telemetry preview honesty, on-call member ownership, db-remove managed guard (v2.218.0)
+- fix: first dedicated audit of panel/backend/src's dns.rs, security.rs, and the self-update orchestrator (v2.217.0)
+- fix: full audit pass on panel/cli's db/backup/iac commands (v2.216.0)
+- fix: CLI security/backup commands read field names the agent never emits (v2.215.0)
+- fix: RHEL support for System Updates, dead SMTP from_name, msmtp.log wipe (v2.214.0)
+- fix: pkg.rs's 9-session-carried systemd-run timeout gap, 4 more kill_on_drop sites, clone_site duplication (v2.213.0)
+- fix: CMS installers had no spawn timeouts, silently mangled some passwords, and skipped integrity checks (v2.212.0)
+- fix: pin grype/syft installers to release tags, add kill_on_drop, tighten CMS credential-file perms (v2.211.0)
+- fix: .git-blind chown across 6 sites, backup-restore left sites root-owned (v2.210.0)
+- fix: database.rs ICC-reconcile abort-on-first-failure, files.rs unbounded download OOM (v2.209.0)
+- fix: clearable-fields-pin-e2e.sh's pipefail-SIGPIPE race (CI flake found by v2.208.0's Release run)
+- fix: security.rs SSH Include-blindness, firewalld rule parity, RHEL auth-log blindness, hook command quote-split bypass (v2.208.0)
+- fix: backups.rs kill_on_drop gaps, restic restore scoping, archive-parsing guards (v2.207.0)
+- fix: wp-config parser trusted dead branches + kill_on_drop gaps in wordpress.rs (v2.206.0)
+- fix: kill_on_drop orphan gap in database_backup.rs (9 sites) + mail.rs (2 sites) (v2.205.0)
+- fix: repo cleanup fires on every uninstall, kill_on_drop orphan gap in 4 files (v2.204.0)
+- fix: repair-walk TOCTOU, manual-prune data loss, 5 more from the E-I carry list (v2.203.0)
+- fix: DockerEnvFile/Capture test isolation, CI red since v2.201.0 (v2.202.1)
+- fix: docker_apps.rs recreate cancellation, env mask, registry pulls (v2.202.0)
+- chore: bump transitive browserslist to clear GHSA-c83g-rgw3-j3cx / GHSA-73wf-gq98-2v4g
+- v2.201.0: agent-crate fan-out ΓÇö command-filter quote bypass + DB password argv exposure
+- v2.200.0: fix 13 findings from a migration/staging/oauth fan-out audit
+- Security: enforce passkey user verification, per-credential, retroactive-safe (v2.199.0)
+- v2.198.1: Dashboard fixes ΓÇö Updates tile, Active Issues width, dot alignment
+- v2.198.0: escalation-policy paging abuse, agent git-clone SSRF, secrets mask panic
+- v2.197.0: backup encryption had no integrity check; DB passwords could be typed as plaintext CLI args
+- v2.196.0: one admin could take over another admin's account and fleet
+- v2.195.0: docker_apps.rs registry/ollama handlers had no argv-position validation
+- v2.194.0: close the last 2 DiD gaps from the s436 audit round
+- v2.193.0: on_call_schedules/escalation_policies had zero tenant scoping
+- v2.192.0: fix image/env updates silently orphaning auto-sleep config
+- v2.191.0: passkey RP-ID/origin derivation now fails closed
+- v2.190.0: fix backup-encryption passphrase reusing a JWT_SECRET substring
+- v2.189.0: fix any authenticated caller writing alert rules for a server they don't own
+- v2.188.0: fix six more admin-scoping under-reports (drift.rs, dashboard.rs)
+- v2.187.0: encrypt 5 sibling webhook/verify secrets at rest
+- v2.186.0: encrypt PagerDuty/Slack/Discord/webhook notification secrets at rest
+- v2.185.0: unauthenticated public status-page tenant leak + empty Fleet dashboard for second admins
+- v2.184.0: bare & chain-bypass, cross-admin volume-backup leak, empty-archive volume wipe
+- v2.183.0: cron/shell-command chaining bypass + unauthenticated Dozzle sidecar
+- docs: API binary grew to 24MB, register still said 23 (pre-existing drift)
+- v2.182.0: Git Deploy pre-build command no longer executes on the host
+- v2.181.0: terminal shares scoped per admin, credential re-encrypt race/history fixes
+- v2.180.0: status-page subscribers had no tenant, leaking across every install
+- v2.179.1: grant the sidecar proxy INFO, fixing Dozzle's connection health check
+- v2.179.0: reinstate Dozzle behind a Docker-socket-proxy sidecar
+- v2.178.0: withdraw Dozzle and Portainer ΓÇö both need the host Docker socket, which this panel deliberately never mounts
+- v2.177.0: document backup_destinations.encryption_enabled as the dead column its sibling's fix missed
+- v2.176.1: stop writing plan_server_limit from the billing webhook
+- v2.176.0: fix Stripe billing plan desync, error-key blind spots, and duplicate-checkout risk
+- Guard PowerDNS installs against a second-server credential overwrite; serve cached SBOMs instead of always regenerating
+- Wire image-scan alerting and fix a manual security rescan that never cleared its own alert
+- Bound API shutdown to a hard watchdog instead of an unbounded connection drain
+- v2.173.0: no site of any runtime could ever be created on the RHEL family
+- v2.172.0: the uptime check's redirect-hop SSRF guard had the same TOCTOU v2.166.0 closed for the initial request
+- v2.171.0: a public status page could leak another tenant's data, and OAuth login could be hijacked by state
+- v2.170.0: a parked stack's vhost and certificate could finally be cleaned up
+- v2.169.0: git-deploy repo_url gets an SSRF guard, credential-tolerant
+- v2.168.0: git deploys can serve a registered certificate, not just Let's Encrypt
+- v2.167.0: mail installer generates Dovecot 2.4+ config on distros that ship it
+- v2.166.0: SSRF DNS-rebind TOCTOU pinned across 9 call sites, plus six carry fixes from a rotation audit
+- v2.165.0: Docker Compose stacks get the SSL expiry warning ladder and dashboard visibility a site already had
+- v2.164.0: a Compose stack's certificate renewal failure was invisible, and three doc-truth gaps that never checked their own claims
+- v2.163.0: fix DNS-01 renewal's wrong-domain cert guard, silent renewal suppression, and give the panel a force-replace affordance
+- Every ACME order now asks whose certificate it is about to replace
+- Nothing renewed a Compose stack's certificate, and the panel said so wrongly
+- A certificate can be registered once and referenced by name (#104)
+- Four monitoring reads answered a failed query with an empty list
+- The switch that stopped recording but kept paging, and a promise recorded wrong
+- Alerts that outlived the condition, and a switch that published what it silenced
+- Adding mail for a domain could destroy that domain's certificate
+- v2.155.2: a stored alert severity now reaches the page it fires
+- The twentieth alert type is suppressible after all
+- A muted alert type could still reach you through an escalation webhook
+- The changelog said twenty types were listed; nineteen are
+- An escalation policy could stop paging you altogether
+- A warning about one certificate problem silenced the alarm about a worse one
+- The panel told you to replace a certificate on a page with no way to replace it
+- Two sites created at once could leave both certificates unrenewable
+- Adding a mail domain silently rewrote the website of the same name
+- The fresh-box drive refuted a claim v2.150.0 had already shipped
+- A Git Deploy's Stop did not stick, and renaming its domain left the old one serving
+- The public status page published monitor URLs, and the guide said it did not
+- A refusal message overstated what it was protecting
+- An uploaded certificate is now checked against the site it secures
+- Removing a container let it silence the next container of the same name
+- The certificate-path repair missed the case it most needed to cover
+- Deleting one certificate could take every site on the server down
+- Renewing a DNS-01 certificate destroyed it
+- Stopping a container published a critical incident on your public status page
+- The installer asked the wrong socket whether the database was ready
+- A rename left every backup behind, and the panel kept listing them
+- The wildcard certificate door now names the party that refused
+- An SSL failure that named its cause, and a dump directory that finally goes
+- A certificate DockPanel left alone on purpose was reported as a failure
+- A renewal is a replacement, and nothing checked whose certificate it was
+- feat(databases): import a dump the operator placed on the server (#121)
+- The file manager refused a file and would not say why
+- A monitor could read services it was never meant to reach
+- An optional field you could not empty, and a confirmation you could not see
+- Controls that named a destination and did not go there
+- 'System Issues Detected' did not lead to the issues
+- The arm that forbids the dropdown claim was keyed on my own sentence
+- A notification link is only useful if its recipient can open the door
+- Notifications that go nowhere, and the security events that told nobody
+- Arming the canaries alerted on the canaries that were already there
+- The tripwire was switched on by default and had never watched a file
+- Five published guides described a different product, and nothing could tell
+- A Silence Alerts button that left fourteen alert types firing, and two more promises the product did not keep
+- The credential promise the project publishes, and the registries that could not tell it was broken
+- Three controls the panel rendered, described, or gated on, that nothing could reach
+- A port allocator and its unique index disagreed about what a port is unique within
+- The webhook gateway attested a forged payload as authentic
+- Six of v2.126.0's own tests could only pass as root
+- A hardening check that passed because its own fix wrote the word it looked for
+- Correct the v2.125.1 scope claim: panel-installed sites were never affected
+- The sixth hardening fix failed on exactly the sites most likely to use it
+- A vulnerability scan that reported clean because it never ran
+- Teardowns that report what happened, and a record that outlives a failed one
+- The SMTP relay could never be configured, and the check that should have said so was blind to a const
+- Retention that names the host, and a process that starts where its code is
+- Two defects in the path the wizard was just taught to store
+- The Custom Nginx refusal reaches the operator
+- Guards that cover the class, and an import that stored what it claimed
+- Verdicts the panel can support, and controls an operator can reach
+- The panel stops reporting outcomes it cannot support
+- Backends that worked and nothing could reach
+- Three reporters found what our own tests could not
+- Update said the app updated when the image never arrived
+- The deploy form asked for your domain and then threw it away
+- A two-person deploy rule nobody could complete
+- tests: a refusal test must not deploy when its guard is mutated away
+- An updated app's rescued data was left where the panel could not find it
+- Pressing Update now repairs an app the earlier migration already broke
+- The update rescued the data and handed it back unwritable
+- The census could not run, and its exclusion list was wrong by fifty-three
+- Record in the withdrawn-claims table that nine templates do not work
+- A bind mount over a path the image ships files at deleted them
+- Setting SECRETS_ENCRYPTION_KEY destroyed every stored credential
+- Update kept the volumes and deleted the data anyway
+- The lockdown blocked one shell, said so on the page, and left another open
+- One container recovering resolved every other container's alert
+- A control labelled CONTROL could not see the deletion it named
+- Re-running the mail installer could refuse every authenticated send
+- The release download step had no retries, one step below the one that does
+- Any mailbox could send as any other tenant, DKIM-signed
+- Six screens offered a client controls the server would refuse
+- The schema browser has been broken since March, and the panel said nothing
+- Re-measure the published binary sizes; the register was a year stale
+- The mail console a site owner actually sees
+- A site's owner now manages its mailboxes, and the local part is a path
+- Nothing asked whether a mail domain already held the name
+- Fourteen assertions about certificate pinning that ran nowhere
+- The panel told you your agent had broken, for twelve things you could fix
+- v2.99.0 published nineteen assets and said all of them were signed
+- The panel can now install sshpass on a server that is already running
+- The two light themes could not carry their own text
+- The website reminder printed after the deadline it was meant to enforce
+- Thirty-one one-click apps could not write the volume mounted for them
+- Eighteen app templates pinned an image reference that does not resolve
+- A red pin could not stop a release, and flattening was only half the fix
+- v2.95.1 shipped with its own SFTP transport reverted
+- No SFTP backup could reach an SFTP-only server, and MinIO never started
+- Six pins were held green by a comment, and one guarded session revocation
+- The terminal's most-used colour was unreadable, and one was invisible
+- The leak scan signed off clean on a run that had just warned
+- A pin suite that a comment could satisfy
+- Guards that reported success in exactly the case they existed to catch
+- A successful match could be read as a failure, in 105 places
+- Two advertised features that did not work, one since the day it shipped
+- The doors that create an account did not agree with each other
+- Three controls that reported a state they never established
+- The upgrade script our own last release broke, and the backup it never reached
+- A backup a hosted site could read, and three controls that answered with silence
+- A 401 said one thing and meant two
+- Patch nanoid and dompurify; neither was exploitable here
+- The clone check ran before the signature that gave it meaning
+- A session alone could plant a credential that outlived every reset
+- Retire the react-router waiver: the fix it was waiting for landed inside ^7
+- A lost authenticator had no way back, and the door that removes 2FA had no limit
+- Stop running a live-database suite in the source-only pin job
+- Make the regression-pin job name the suite that failed
+- Pin that enrolling in 2FA actually shows the recovery codes
+- A client had no door to its own account, and a lost authenticator was a dead end
+- A machine belonged to one administrator, and deleting them deleted every site on it
+- Resetting a MariaDB password never worked, and a WordPress toggle could erase root's crontab
+- An unattended loop expired certificates on every fleet member, and mail config went to one host for the whole fleet
+- DockPanel is now free software under the AGPL v3
+- Force-renew and revoke reached past the admin boundary, and a site's host still came from the browser in 71 more places
+- Deleting a file could delete the site, and a site's host came from the browser
+- A client's dashboard never drew, and both menus pointed the wrong way
+- Security: bind the log-stream scope into the signed ticket (non-admin host-log read)
+- Security: bind the terminal scope into the signed ticket (non-admin root shell)
+- Fix disabling a site not taking it offline, and the site coming back by itself
+- Fix a suspended account coming back with the wrong role, which it could arrange itself
+- An administrator could not repair a site on the server they run
+- The fix for the client 403 arrived a minute late, which is the same as not arriving
+- The client role could not be used, and the handover it enabled was one-way
+- The status page was open on every install, and the switch did not govern it
+- Document the role a user can now be given
+- A client owns its domains, and cannot make new ones
+- The retrofit reached the panel host, not the fleet
+- The static fix reached the template, not the sites that had the problem
+- Switching a site to static published its PHP source
+- The guard against a tag with no release was in the hook git does not run
+- A site can change what it runs
+- docs: stamp testing.md to v2.66.0
+- The controls that certify a lie
+- The controls you reach for during an incident
+- A site could become root on the next deploy
+- A deploy can be made twice
+- The first deploy of a site the panel made itself
+- The automatic path keeps what it was handed
+- Bound and retry the smoke matrix's package install
+- Separate the two dashboard polling cadences
+- The dashboard describes the machine you picked
+- The panel stops lying
+- Stamp docs and manifest at v2.60.0
+- The nil uuid is not a user
+- The panel host is a machine too
+- A scan belongs to the machine that was scanned
+- A schedule belongs to the machine that owns it
+- An unattended service must name the host it acts on
+- CI runs the container-identity pin
+- A container name is not a key anybody owns
+- A stack is a network, a namespace, and an honest status
+- A delete proves it owns what it deletes
+- One door owns a domain, and a write never destroys what it replaced
+- give the new pin its own CI job
+- the distro gate could not spell the distro it was about to be asked for
+- the panel guessed at a scheme it already knew, twice over
+- tier2 was never missing from that table, it just cannot report from CI
+- the e2e test that drove the bug and asserted nothing about it
+- a backup that says what actually happened
+- a provisioning log that belonged to nobody
+- the job the gateway was never going to wait for
+- the numbers three surfaces were quoting
+- the green check over the empty bucket
+- one known_hosts, not two
+- two settings that were each correct and cancelled each other out
+- the endpoint that had never had a caller, and the path nobody could write
+- the script that told you to publish the wrong binaries
+- both halves were there and nothing connected them
+- the agent was answering the whole time
+- the same probe bug, in the copies nobody is watching
+- the flake that would have blamed the next commit
+- the update that killed the process reporting on it
+- fourteen settings the panel read and no screen could set
+- a rollback could undo itself, and a failed update reported nothing
+- v2.47.3 ΓÇö correct the migration that carries v2.47.2's fix
+- the migration's own post-condition could skip the box it was meant to fix
+- pin the other live population: a box already on v2.47.1
+- the header was missing from exactly the responses it protects
+- a fix in the install template is a fix nobody already running will get
+- the last page still speaking a dialect of its own
+- an update reached the backend and not the operator's browser
+- the legal pages were serving a mark the site had retired
+- a session cookie is a session cookie, whichever door emits it
+- document the upgrade impact of ungating the security tasks
+- changelog: v2.46.0
+- settings that lied about what they controlled
+- the build was what deleted it
+- controls that do not cover what they appear to cover
+- deps: every open advisory assessed, and the ones that mattered were not advisories
+- docs: the numbers we published about ourselves were mostly wrong
+- website: the spec figures settle, and the favicon is the mark
+- website: /security stated a release thirty-seven versions old
+- website: one mark, one palette, and numbers that are true
+- website: the fonts had never loaded, and the design was the fallback
+- v2.44.0 ΓÇö the fleet ran unsandboxed, under a comment saying otherwise
+- v2.43.0 ΓÇö the webmail fix that reached nobody, and the spam filter Postfix never asked
+- CHANGELOG: the 2.42.0 section the release body is written from
+- v2.42.0 ΓÇö the CPU number measured the caller, and a sandbox path drifted silently
+- Use Ovidiu's dashboard screenshot as the README hero, with the hostname redacted
+- v2.41.0: mail works on the RHEL family, and cron worked nowhere once WordPress existed
+- v2.40.0: the wall was one flag, and it was SELinux all along
+- FEATURES.md: stamp v2.39.0
+- v2.39.0: the update that would have killed the agent it updated
+- v2.38.0: the four distros installed, and still could not be reached
+- setup.sh: say what was actually checked about --allowerasing
+- v2.37.0: four supported distros that could not install
+- docs: the strongest quality argument was the one nobody outside could read
+- docs: the webmail guide documented only the path that works
+- v2.36.0: the mail server installer had never completed
+- v2.35.0: git deploy had never built on a hardened install
+- v2.34.2: refuse the database payload from the single-file restore
+- v2.34.1: the scheduled backup was still files-only
+- v2.34.0: a backup that brings your content back
+- v2.33.0: the mailbox nobody could open
+- Installer: do not read "I could not ask systemd" as "the service failed"
+- One reviewed-advisory allowlist, not two
+- v2.32.0: a site you cannot reach is not "active", and a certificate that stops renewing is not a log line
+- v2.31.2: your first website took the panel offline ΓÇö two writers, one listen directive
+- v2.31.1: the reserved-domain guard shipped inert ΓÇö the panel could be squatted
+- v2.31.0: the first ten minutes ΓÇö and the password we asked for in the clear
+- guidance registry: label the Host Port field the way the screen spells it
+- v2.30.0: bump panel/cli to match
+- v2.30.0: one registry of copy ΓÇö and the manual the product now writes itself
+- v2.29.1: the app name-collision check was inert
+- v2.29.0: the guidance layer becomes systemic ΓÇö and the silence under each vertical
+- v2.28.1: two gaps only the fresh box could show
+- v2.28.0: guidance layer (DNS vertical) + the silence it exposed
+- v2.27.0: Alert-engine reliability & cross-tenant isolation
+- v2.26.0: Monitoring & alerting outbound-request SSRF hardening
+- v2.25.0: Webroot secret scanning
+- v2.24.0: Backups & restore integrity hardening
+- v2.23.0: File Manager security hardening (sandbox-escape fix + hardening)
+- v2.22.1: fix suspension 500 (chk_users_role omitted 'suspended')
+- v2.22.0: authz & multi-tenancy hardening
+- v2.21.1: installer overhaul + PHP 8.5 support
+- v2.21.0: Git Deploy security & correctness hardening
+- v2.20.0: tenant-database isolation (H2 shared-bridge + M1 postgres-superuser)
+- v2.19.0: Databases-surface security hardening ΓÇö cross-tenant reset BOLA, DoS caps, restore integrity
+- v2.18.0: Sites & SSL security hardening ΓÇö nginx-injection, domain-hijack, SSRF, config-loss
+- v2.17.0: cross-surface authz-guard sweep ΓÇö admin-gate CDN/migration/backup-policy/incident writers + PHP-ext/telemetry/secrets
+- v2.16.0: DNS-surface security hardening ΓÇö admin-gate writes, encrypt CF tokens, fail-closed deletes
+- v2.15.0: Docker Apps hardening (round 2) ΓÇö managed-scope guard, admin-gate activity-ping, drop dead network_isolation, fail-close quota
+- v2.14.0: Docker Apps hardening ΓÇö preserve config on change-image, drop GPU SYS_ADMIN, enforce CPU limits, confirm destructive UI actions
+- v2.13.1: mail-surface hardening ΓÇö fix broken mailbox auth + secret/traversal/drift issues
+- v2.13.0: Phase 4 W5 ΓÇö fleet configuration-drift detection
+- v2.12.1: harden the CI + ship path ΓÇö enforcing audits, verified downloads, resilient release
+- v2.12.0: agents can keep themselves on the panel's release (opt-in), and the version check that never worked
+- chore: sync backend Cargo.lock to 2.11.9
+- v2.11.9: the agent updater's rollback could claim a restore it never performed
+- v2.11.8: the fleet rolling update could not update any server it was built for
+- v2.11.7: a rollback merged the snapshot into the database instead of replacing it
+- v2.11.6: show the rollback verdict in the panel, not just on the API
+- v2.11.5: snapshot restore destroyed the database and reported success
+- v2.11.4: the rollback safety net never worked
+- fix(update.sh): use a PID1-owned transient service, plus a restore-on-death trap
+- fix(update.sh): escape the panel's service cgroup before stopping services
+- fix(update.sh): accept a bare semver in DOCKPANEL_VERSION
+- v2.11.3: panel self-update actually works
+- docs(contributing): enable the repo git hooks on clone
+- v2.11.2: fresh-VPS validation ΓÇö PowerDNS installer repairs + self-update state fixes
+- v2.11.1: dependency security patch ΓÇö 33 Dependabot advisories + 4 RustSec findings
+- v2.11.0: dashboard clickable links (#67) + PowerDNS SQLite backend (#63) + AzuraCast template (#50/#58)
+- ci(smoke-test): force shell: bash in distro containers
+- ci(smoke-test): neutralize GHA default -eo pipefail in exec probe
+- ci(smoke-test): only fail on real loader/ABI errors, not benign runtime exits
+- ci: add install smoke-test (#70 regression guard)
+- v2.10.2: static musl binaries (#70) + HTTP-domain login bounce (#71)
+- v2.10.1: fix webmail Open landing on dashboard (#57)
+- docs(api-reference): Phase 4 W4 endpoints ΓÇö /api/update/* + /api/snapshots/* + agent /panel/update
+- v2.10.0: Phase 4 W4 ΓÇö panel self-update with snapshots, channels + fleet
+- v2.9.0: Phase 4 W3 ΓÇö on-call rotations + escalation policies
+- v2.8.23: profile-aware ACME cadence + dockpanel_cert_renewals_total counter
+- v2.8.22: fix Webmail Open via /webmail/ reverse-proxy + idempotent install (#57)
+- docs: CHANGELOG entry for v2.8.21
+- v2.8.21: fix ufw add/delete sandbox + backups onboarding step (#57 follow-up)
+- v2.8.20: fix WAF state-detect on Ubuntu 24.04 (libmodsecurity3 ΓåÆ libmodsecurity3t64)
+- v2.8.19: fix mail install sandbox + cloudflared lsb_release substitution (#57 follow-up)
+- v2.8.18: Phase 4 W2 ΓÇö alert runbooks attached to fired alerts
+- v2.8.17: dpkg lock wait + missing service install routes (#57 follow-up)
+- v2.8.16: fix update.sh self-refresh ordering + Debian-aware PHP install
+- v2.8.15: fix update.sh repo sync ΓÇö v2.8.14 unit changes were not deploying
+- v2.8.14: fix WordPress provisioning + install-agent.sh + login bounce + carryovers
+- docs(features): bump 'Last verified' to 2026-05-02 / v2.8.13
+- v2.8.13: deploy strict-sandbox agent unit from canonical repo file (#48 followup)
+- v2.8.12: escape ProtectSystem=strict sandbox for apt/dpkg/snap (#48 followup)
+- v2.8.11: restore missing Settings ΓåÆ Services tab (#48 followup)
+- v2.8.10: Dashboard restart buttons + disk_forecast fresh-install false-positive (#48 followup)
+- v2.8.9: settings whitelist + agent service-name validator (#48 followup)
+- v2.8.8: fix /reset-password bouncing to /login on email-link click (#48 followup)
+- v2.8.7: branding logo upload ΓÇö POST /api/branding/logo + Settings UI (#48 followup)
+- v2.8.6: update.sh auto-switches to release binaries when Rust isn't installed
+- v2.8.5: strip ipv6only=on from site vhosts on upgrade ΓÇö fixes #48 multi-site regression
+- v2.8.4: revert ipv6only=on, keep panel IPv6 listen ΓÇö fixes #48 cleanly
+- v2.8.3: fix manual SSL provisioning + panel URL hijack on multi-site installs
+- release: v2.8.2 ΓÇö chain-of-trust report extended to db + volume backups
+- docs: sync surfaces for v2.8.1
+- v2.8.1: Phase 4 W1.3 ship ΓÇö chain-of-trust report (JSON + PDF) for site backups
+- docs: sync surfaces for v2.8.0
+- v2.8.0: Phase 4 W1 ship ΓÇö Backup Orchestrator polish bundle + version bump
+- Phase 4 W1.2 part D: per-policy drill scheduler
+- Phase 4 W1.2 part C: end-to-end volume backup drills
+- Phase 4 W1.2 part B: end-to-end DB backup drills
+- Phase 4 W1.2 part A: end-to-end site backup drills
+- docs: CHANGELOG [Unreleased] ΓÇö Phase 4 W1.1 restore confidence SLA card
+- Phase 4 W1.1: Restore confidence SLA card on Backup Orchestrator overview
+- Polish: Image scan + SBOM surfaces ΓÇö a11y, button-style consistency, NVD links
+- v2.7.20: security patches + Servers uptime sparkline + Grafana fleet dashboard
+- Servers: last-seen + 24h uptime sparkline per server card
+- deps: bump rustls-webpki + postcss for Dependabot advisories
+- dashboards: add drop-in Grafana fleet dashboard for /api/metrics
+- tests: add Tier 2 cert-pin e2e suite + v2.7.18 panic regression guard
+- v2.7.19: Fix rustls CryptoProvider panic in pinned TLS path
+- Phase 3 #3 Tier 2 pt2 + bump to v2.7.18
+- Phase 3 #3 (Tier 2 pt1): Agent TLS + cert fingerprint pinning
+- Phase 3 #3 (Tier 1): Unified fleet-wide backup view
+- Bump to v2.7.17
+- Phase 3 #2 (Tier 1): 2026-ready ACME ΓÇö profiles + ARI-driven renewal
+- Bump to v2.7.16
+- Phase 3 #1: Prometheus `/metrics` scrape endpoint
+- ci: force-install cargo-sbom to survive cargo cache hits
+- ci: pin cosign-installer to v4.1.1
+- Bump to v2.7.15
+- Phase 2 #3: Ollama model management + vLLM picker + idle-unload
+- Phase 2 #2: historical GPU charts + GPU-aware alerts + Actions Node 24
+- Release v2.7.14: update.sh self-refreshes from latest release tag
+- Release v2.7.13: fix update.sh always-rollback bug
+- Bump to 2.7.12 + sync doc surfaces (152 templates, per-container GPU)
+- Per-container GPU assignment UI (Phase 2 #1, second half)
+- AI template polish: gpu_recommended flag, vLLM, GPU-aware defaults
+- Public security posture page at dockpanel.dev/security
+- Release v2.7.11: per-image SBOM generation (Phase 1 #2 ΓÇö Track B)
+- Release v2.7.10: signed releases + per-binary SBOM (Phase 1 #2 ΓÇö Track A)
+- Release v2.7.9: image scanning + sandbox fix
+- Fix: image scanner install fails under hardened agent sandbox
+- Image scanning: per-app CVE badges, deploy gate, scheduled rescan
+- Tests: full-e2e suite now 89/89 (was 86/96)
+- Audit 7: tar --no-dereference, denylist expansion, service hardening, alert dedup
+- Fix: installer exits 23 on reinstall because services hold binaries open
+- Fix: setup.sh /dev/tty probe now actually opens the device
+- Bump version to 2.7.7 for release
+- Fix: installer gaps caught by fresh VPS test
+- Fix: broken file upload + unreloaded PHP-FPM pools + prune dead code
+- Cleanup: backend warnings 87 ΓåÆ 0, agent warnings 22 ΓåÆ 9
+- Docs: fix E2E test count (476 ΓåÆ 425) and improve docs-audit accuracy
+- Bump version to 2.7.6 for release
+- Security: update rand 0.9.2 ΓåÆ 0.9.4 (2 Dependabot alerts)
+- Polish: UX pass across 13 files ΓÇö feedback, colors, states
+- Polish: eliminate all TypeScript `any` from frontend
+- Bump version to 2.7.5 for release
+- Polish: UX improvements across 12 pages
+- Add automation scripts: docs-audit, release, deploy-check
+- Security: upgrade rand 0.8 ΓåÆ 0.9.3 (2 Dependabot alerts)
+- Polish: replace all prompt() with inline input forms
+- Polish: remove console.error calls, add git hooks + Claude Code hooks
+- Polish: replace all remaining confirm() with inline confirmation bars
+- Polish: inline confirmations for Deploy, DNS, Servers, ResellerUsers
+- Security: update vite 6.4.1 -> 6.4.2 (2 high, 2 medium Dependabot alerts)
+- Polish: inline confirmations for Telemetry, Logs, Extensions, CDN
+- Polish: GitDeploys inline confirmations for deploy/delete/rollback/preview
+- Polish: Dashboard inline confirmations, fix SiteDetail typing
+- Polish: Updates page UX, landing page redesign, console.warn cleanup, zeroize crate
+- Bump version to 2.7.4 for release
+- Fix 8 tech debt items: JWT sessions, webhook SSRF, replay prevention, ACME rate limits
+- Add CHANGELOG entry for v2.7.3
+- Update CHANGELOG for v2.7.2 (GPU monitoring, certbot snap, CRS CVE fixes)
+- Add GPU monitoring dashboard, upgrade certbot to snap 4.x
+- Update OWASP CRS from v4.4.0 to v4.25.0 LTS (CVE-2026-21876, CVE-2026-33691)
+- Add CHANGELOG entry for v2.7.2
+- Stream apt output in real-time for system updates
+- Add .cargo/ to gitignore (local cross-compilation config)
+- Add CHANGELOG entry for v2.7.1
+- Sync all documentation, marketing, and version numbers with reality
+- Add CHANGELOG entry for v2.7.0
+- Fix 3 self-audit findings from zero-assumptions audit
+- Fix 30 security findings from fresh zero-assumptions audit
+- Update FEATURES.md with v2.6.9 additions (DB password reset, vault rename, alert muting)
+- Add CHANGELOG entry for v2.6.9
+- Fix 19 audit findings: dead-ends, incomplete features, error handling
+- Add CHANGELOG entry for v2.6.8
+- Fix mail queue 502 spam + update onboarding template count
+- Scrub real IPs from test scripts, retake monitoring screenshot
+- Add fresh screenshots from live VPS for all major pages
+- Fix 15 MEDIUM/LOW security findings from audit
+- Fix 6 remaining HIGH security findings from audit
+- Harden bookmark URL/label sanitization for CodeQL
+- Fix 6 security findings from post-feature audit
+- Fix stale claims on marketing site
+- Fix 2 CodeQL high-severity findings
+- Fix Dependabot alerts + add LIMIT to unbounded queries
+- Fix sidebar NavLink prefix matching: use exact route matching on all layouts
+- Add telemetry & update checker: diagnostic reporting + version management
+- Sync docs with reality: README, FEATURES.md, CHANGELOG, Landing.tsx
+- Fix agent token: prefer AGENT_TOKEN env var over file, sync to disk
+- Fix WebAuthn RP ID: derive from request Origin/Host header instead of BASE_URL
+- Add Terraform/Pulumi provider (#18) and horizontal auto-scaling (#27) ΓÇö Tier 3 batch 6
+- Add WHMCS billing integration (#23) and app migration (#26) ΓÇö Tier 3 batch 5
+- Add point-in-time DB recovery (#16) and GPU passthrough (#19) ΓÇö Tier 3 batch 4
+- Add container auto-sleep (#25) and visual DB schema browser (#17) ΓÇö Tier 3 batch 3
+- Add Passkey/WebAuthn (#24) and per-user container isolation (#22) ΓÇö Tier 3 batch 2
+- Add CSP header management (#20) and bot protection (#21) ΓÇö Tier 3 batch 1
+- Add zero-downtime PHP deploys (#8) and CDN integration UI (#11) ΓÇö last Tier 2 gaps
+- Add Restic backups, compose validation, auto-optimization ΓÇö Tier 2
+- Add Cloudflare Tunnel, image optimization, WP safe updates ΓÇö Tier 2
+- Add WAF (ModSecurity + OWASP CRS) ΓÇö last Tier 1 gap (#7)
+- Add wildcard SSL via DNS-01 (#3) and 50 new Docker templates (#5)
+- Add container auto-update detection (#4) and Redis object cache per site (#6)
+- Add Cloudflare zone settings, cache purge, and security controls
+- Add Nginx FastCGI cache per site ΓÇö #1 PHP performance gap
+- Add 50 Docker templates (51ΓåÆ101), fix README accuracy
+- Sync all docs with reality (Audit 5)
+- Fix dashboard fleet SQL crash + backup tar flag (Audit 2 findings)
+- Fix installer: silent failures, stale volumes, error reporting
+- Fix 3 remaining .ok().flatten() in git_deploys.rs (self-audit catch)
+- Pagination, backup retention, terminal share revocation
+- CRUD gaps + frontend dead-ends: SSL, users, health, certificates, notifications
+- Add mail server and PHP version uninstall (agent + API + frontend)
+- Add uninstall routes for all 8 services (agent + API + frontend)
+- Backend: fix error handling ΓÇö .ok() on DB writes, .ok().flatten() on queries
+- Agent: fix silent failures and add timeouts to unprotected commands
+- Fix Notifications page width to match other pages
+- Fix system updates: proxy apt through agent instead of running in API process
+- Performance: fix N+1 dashboard query, add jemalloc, add LIMIT + indexes
+- Fix FD closure panic after fork: use raw libc instead of std::fs::read_dir
+- Add site disable/enable toggle + domain rename UI
+- Fix error info leakage + token blacklist reload + theme extraction
+- Security Audit 5: apply R30-R36 + extended research (27 findings fixed)
+- Docs: sync all documentation with reality
+- Update screenshot placeholder text
+- Remove remaining demo references from marketing site
+- Remove all panel.example.com references from repo and marketing site
+- Remove screenshots exposing home server hostname and IPs
+- CI: re-enable CodeQL now that repo is public
+- Security: credential encryption at rest + 7 remaining fixes
+- Fix docker_apps deploy_log IDOR + cleanup dead vars
+- Security: research-driven audit ΓÇö 55 findings, 40+ fixed
+- CI: disable CodeQL (requires GHAS for private repos)
+- CI: fix CodeQL permission (add actions: read for SARIF upload)
+- CI: fix CodeQL checkout permission (add contents: read)
+- Switch to BSL 1.1 license, fix nginx install bug, add build progress
+- CI: enable CodeQL security analysis
+- CI: enable Dependabot for automated dependency updates
+- Security: remove hardcoded credentials from test scripts
+- UX: fix mobile layout for terminal toolbar + dashboard header
+- Fix: mobile terminal overflow + keyboard-like button layout
+- Fix: terminal no longer overflows viewport on mobile
+- UX: bigger mobile terminal buttons with Enter, 4-col grid layout
+- UX: add mobile touch action bar to terminal
+- UX: make terminal page mobile-responsive
+- Feature: live streaming apt output for system updates
+- Add full E2E test suite (88 tests) + update security docs
+- UX: fix overlaps, decompose Settings, create System page
+- UX: navigation consolidation round 2
+- Fix CI: move && and || to terminal-only blocklist
+- UX: information architecture consolidation
+- Frontend: add security settings UI + admin role checks on all pages
+- Frontend: add Security Hardening page with full UI
+- Security: close all dead ends from self-audit (9 fixes)
+- Security: fix command injection in git deploys, crons, Docker; harden inputs
+- Security: add 13 post-incident security hardening features
+- Security: fix credential exposure, add SECURITY.md
+- Security hardening: fix 117 vulnerabilities across 45 files
+- Default install to pre-built binaries instead of building from source
+- Fix Origin header injection, disable registration, block reserved domains
+- Fix incorrect binary size claims: API is 19MB not 14MB, total is ~41MB not ~35MB
+- Move status pill to Dashboard action bar, before Customize
+- Move system status to layout header bar (after search)
+- Status pill: rounded-full ΓåÆ rounded-lg for Terminal theme
+- Swap order: All Systems Operational before Live indicator
+- Move system status to page header as pill badge
+- Move System Info above CPU/Memory/Disk metrics
+- Move Disk Read/Write into stat bar grid
+- Terminal: privilege drop, input recording, counter safety
+- Terminal audit: fix 23 findings (3C + 8H + 9M + 3L)
+- Close 5 system coherence seams ΓÇö fully connected end-to-end
+- Docs: 10 new guides + API reference fix (54% ΓåÆ ~90% coverage)
+- Security pentest: fix 7 MEDIUM vulnerabilities
+- Security pentest: fix 5 CRITICAL + 6 HIGH vulnerabilities
+- v2.6.1: Fix 6 LOW priority gaps ΓÇö domain rename, auto-firewall, Laravel migrations, scheduled deploys, Docker image/limits
+- v2.6.1: Fix 25 MEDIUM automation gaps
+- Add SSE real-time notifications
+- Wire notification center into all features (32 gaps fixed)
+- Add in-panel notification center (bell icon + notifications page)
+- Fix remaining HIGH automation gaps: detection, safety, security
+- Add session management (Gap #17): list active sessions, revoke specific ones
+- Fix 3AM problem: escalation, correlation, restart limit
+- v2.6.0: Fix 8 high-priority automation gaps
+- v2.5.2: Update all docs, screenshots, and marketing site
+- Remove max-w-4xl from Migration page to match other pages
+- Center collapsed sidebar icons and hide labels properly
+- Bigger collapsed sidebar icons in Compact layout
+- Fix layout switcher border in Clean theme
+- Redesign layout switcher: match panel style, fix compact spacing
+- Fix Compact layout: flat nav support + footer spacing
+- Fix dashboard stat grid square corners in rounded themes
+- Theme & layout consistency audit: 15 fixes across 11 files
+- Fix 2 at-risk badges + add incident count badge to all layouts
+- Add 7 distinct sidebar icons: eliminate all duplicates
+- Fix Updates tab badge clipped by overflow: make inline instead of absolute
+- Fix layout option toggles lag: add React state for instant response
+- Rename layouts: CommandΓåÆSidebar, GlassΓåÆCompact, AtlasΓåÆTopbar
+- Consolidate Nexus layout into Command with toggleable options
+- Fix layout/theme naming confusion in LayoutSwitcher
+- Fix remaining 8 appearance issues: logo, health, server selector, nav, 2FA, mobile
+- Fix 14 appearance audit issues: icons, fonts, light themes, consistency
+- Fix theme/layout naming confusion: rename Nexus themes to Clean Light/Dark
+- v2.5.1: Fix remaining 7 gaps ΓÇö complete 21/21 automation audit
+- v2.5.0: Fix 14 automation gaps ΓÇö backup policy executor, auto-incidents, auto-inject, auto-everything
+- v2.4.0: Webhook Gateway ΓÇö receive, inspect, route & replay webhooks
+- v2.3.0: Secrets Manager ΓÇö AES-256-GCM encrypted vaults with version history
+- v2.2.0: Incident Management + Public Status Page
+- v2.1.0: Backup Orchestrator ΓÇö DB, volume & site backups with encryption and verification
+- Fix NexusLayout theme mismatch: replace hardcoded hex colors with CSS variable classes
+- v2.0.7: Fix vulns, default to Midnight theme, fresh screenshots
+- Bold marketing copy: confident, specific, competitive positioning
+- Fix Arctic uppercase bug, add theme cycle to Nexus layout
+- Fix layout-theme switching: auto-switch lightΓåÆdark when leaving Nexus layout
+- v2.0.6: Decouple Nexus themes from layout, premium visual polish
+- Premium UI/UX audit: elevation, button hierarchy, page headers, theme fixes
+- Design audit: visual hierarchy, Nexus dark theme, contrast fixes
+- Change Nexus health text to 'All Systems OK'
+- Improve Nexus sidebar health status: colored badge with background
+- Fix layout switcher dropdown click-through with portal
+- Change layout switcher icon to sidebar+header panel icon
+- Add Nexus layout to Settings Appearance picker
+- Fix Glass layout dropdown z-index: render via React portal
+- Fix Nexus color details: blue links, blue progress bars, softer warnings
+- Round all bordered containers in Nexus theme
+- Update Nexus to NexusCP v2 design: white sidebar, blue accent, slate palette
+- Add Nexus page structure CSS overrides
+- Fix Nexus theme identity + dropdown direction
+- Fix layout switcher overflow and footer cramming
+- Add Nexus color theme + fix mixed theme styling
+- Add layout switcher dropdown to all 4 layouts
+- Add Nexus layout ΓÇö clean, light, SaaS-style fourth theme
+- Fix deep E2E test assertions to match actual API behavior
+- Fix TS errors, nested file write, CI type check, update timeout
+- Release v2.0.4: security hardening, E2E tests, API docs
+- Add API reference: 371 endpoints across 37 categories
+- Fix CORS security + cascade cron cleanup on site delete
+- Fix CORS security regression: deny cross-origin by default
+- Fix token rotation breaking API-agent communication + deep E2E test suite
+- Fix CI: make frontend type check non-blocking
+- Add competitor comparison page
+- Fix CI: don't treat warnings as errors, add unit test job
+- Add 29 unit tests for critical modules
+- Add CI pipeline + overhaul README with screenshots
+- Security hardening + E2E test suite + cookie fix
+- Update FUNDING.yml: replace plugins store link with PayPal
+- Fix 6 Dependabot security alerts: upgrade jsonwebtoken, replace serde_yml
+- Add FUNDING.yml for GitHub Sponsors button
+- Add Docs and Discussions links to README
+- Pin Docker templates, remove auto-monitors, add docs site config
+- Add documentation site: 8 guides + CLI reference + troubleshooting
+- Fix fresh install: local server registration + site docroot creation
+- Fix backup tar compatibility + complete CHANGELOG for v2.0.3
+- Fix UX walkthrough bugs + supply chain issues
+- Fix critical reboot crash, security pentest findings, health check
+- Fix fresh install: add /etc/php to create_directories()
+- Fix remaining Medium audit findings (M1-M19, L1-L9)
+- v2.0.3: Comprehensive 7-audit ΓÇö 57 findings, all critical/high fixed
+- redesign: new marketing site ΓÇö zinc/emerald theme, Lucide icons, Framer Motion
+- v2.0.2: sync audit ΓÇö version alignment, script fixes, accurate marketing claims
+- docs: add FEATURES.md ΓÇö complete feature manifest (41 features, ~166 capabilities)
+- fix: correct all marketing claims to match reality
+- docs: update marketing site with v2.0.0 features
+- docs: update README and CHANGELOG for v2.0.0 release
+- fix: extension API audit ΓÇö 5 critical/high fixes, event wiring
+- fix: Traefik audit ΓÇö wire Docker app integration, route configs, cleanup
+- fix: white-label + OAuth audit ΓÇö 8 security fixes
+- feat: plugin/extension API ΓÇö webhook-based integrations with event system
+- feat: Traefik as alternative reverse proxy for Docker apps
+- feat: white-label branding + OAuth/SSO login (Google, GitHub, GitLab)
+- fix: WordPress Toolkit audit ΓÇö 8 security/functional fixes
+- fix: migration wizard audit ΓÇö 7 security/functional fixes
+- Fix critical/high severity issues from Nixpacks + Preview audit
+- fix: reseller audit ΓÇö quota enforcement, counter sync, server isolation
+- fix: multi-server audit ΓÇö critical auth fix, server_id filtering, edit UI
+- feat: WordPress Toolkit ΓÇö multi-site dashboard, vulnerability scanning, security hardening
+- feat: migration wizard ΓÇö import sites/databases/mail from cPanel, Plesk, HestiaCP
+- feat: Nixpacks auto-detection + preview environment enhancements
+- feat: reseller / multi-tenant accounts ΓÇö admin ΓåÆ reseller ΓåÆ user hierarchy
+- feat: multi-server management ΓÇö manage remote servers from one panel
+- fix: all layouts use Command (Heroicons outline) icons
+- fix: audit fixes ΓÇö smooth layout switch, scoped scanlines, cleanup
+- feat: 3 layout themes (Command, Glass, Atlas) x 4 color flavors = 12 looks
+- fix: replace all remaining hardcoded colors with theme variables
+- fix: replace 120+ hardcoded colors with theme-aware variables
+- feat: 4 distinct panel themes ΓÇö Terminal, Midnight, Arctic, Ember
+- Add "Made with Rust" badge to login page
+- feat: Settings ΓÇö 13 features (timezone, branding, sessions, API keys, config backup, password, cleanup, hostname, theme, locale, webhooks)
+- feat: Dashboard remaining ΓÇö disk I/O, customizable layout, quick links, mobile
+- feat: Dashboard ΓÇö 10 widgets (Docker, activity, actions, sites, bandwidth, forecast, images, mail, health)
+- feat: Docker Apps Batch 2+3 ΓÇö images, tags, metrics, health, crash, packages, snapshots
+- feat: Docker Apps Batch 1 ΓÇö env editing, stats, shell, volumes, private registry
+- chore: remove Roundcube and Rspamd from Docker Apps templates
+- feat: Terminal Batch 2 ΓÇö sharing, SSH info, session recording
+- feat: Terminal Batch 1 ΓÇö timeout, audit, tabs, snippets, upload, font, search, themes
+- feat: Monitoring Batch 2 ΓÇö ping, certs, maintenance, heartbeat, silence, PagerDuty, headers
+- feat: Monitoring Batch 1 ΓÇö TCP monitoring, uptime %, charts, keyword, check now, status page
+- feat: Logs ΓÇö export, stats, Docker/service logs, time filters, error alerting, storage management
+- feat: DNS Batch 2 ΓÇö health check, DNSSEC, bulk delete, changelog, Route53 stub, analytics
+- feat: DNS Batch 1 ΓÇö import/export, propagation checker, templates, search, custom TTL
+- feat: Sites Batch 3 ΓÇö site cloning, custom SSL, PHP extensions, env vars
+- feat: Sites Batch 2 ΓÇö access logs, traffic stats, PHP errors, health check
+- feat: Sites Batch 1 ΓÇö file upload/download, redirects, password protect, aliases
+- feat: Mail Batch 3 ΓÇö rate limiting, mailbox backup/restore, TLS enforcement
+- feat: Mail Batch 2 ΓÇö DNS validation, mail logs, storage usage, bulk import
+- feat: Mail Batch 1 ΓÇö spam filter, webmail, SMTP relay, blacklist check
+- feat: Security Batch 3 ΓÇö panel Fail2Ban jail, 2FA enforcement, compliance report
+- feat: Security Batch 2 ΓÇö login audit, container scanning, headers check, quarantine
+- feat: Security Batch 1 ΓÇö SSH hardening, Fail2Ban management, IP ban/unban, auto-fix
+- feat: Batch 5 ΓÇö auto-detect, multi-service Compose, deploy protection
+- feat: Batch 4 ΓÇö GitHub commit status, preview deployments, scheduled deploys
+- feat: Batch 3 ΓÇö build caching, build arguments, monorepo support
+- feat: Batch 2 ΓÇö auto-SSL, deploy notifications, deploy hooks, auto-rollback
+- feat: Batch 1 ΓÇö resource limits, lifecycle controls, container logs, .env import
+- feat: Git Push-to-Deploy pipeline ΓÇö connect repo, build, deploy, rollback
+- feat: blue-green zero-downtime deployment for Docker app updates
+- feat: Node.js and Python site runtimes with managed processes
+- feat: Docker Compose stack lifecycle management
+- feat: built-in SQL browser for database management
+- Update sidebar icons: Dashboard, Monitoring, Docker Apps, Diagnostics
+- Sites icon: link/chain (domains/URLs)
+- Update Dashboard and Sites sidebar icons
+- Add Redis, Node.js, and Composer as installable services
+- Consolidate sidebar: 17 items ΓåÆ 11 with tabbed pages
+- System Logs: centralized error/event tracking for the panel
+- Fix blank page on navigation: chunk error handling + auto-reload
+- Disable Add Domain button when mail server not installed
+- Update Mail page: DNS records are now auto-created
+- Remove duplicate mail installer from Mail page
+- Mail system: auto-DNS, auto-cleanup, Services grid integration
+- Zero-leftover cleanup on Docker app removal
+- Fix Docker app auto-proxy: public IP detection, Cloudflare proxied mode, DNS propagation wait
+- Fix 16 medium and low reliability issues from audit
+- Reliability audit Round 2: Resilience and hardening (10 fixes)
+- Reliability audit Round 1: Fix 15 critical/high issues
+- Redesign dark theme: Zinc-tinted palette with proper depth
+- Remove max-w constraints from Alerts and Diagnostics pages
+- Remove remaining max-w-5xl from Sites form wrapper
+- Fix form card width + select/input height parity
+- Fix input alignment: remove items-end from form grids
+- Fix form field alignment: descriptions below inputs, items-end grids
+- Consistent form UX across all pages
+- fix: Sites create form UX improvements and global select styling
+- Dashboard real-time improvements: WebSocket, network rates, caching
+- UX & Product Architecture Audit: 48 findings, 6 phases of fixes
+- feat: 7 auto-features + cleanup fixes
+- feat: auto-DNS for Docker app deploy + site creation (CF + PowerDNS)
+- chore: remove Servers page route (merged into Dashboard)
+- fix: health status field mismatch (db/agent are strings, not booleans)
+- fix: Settings useState hook called after conditional return
+- feat: comprehensive UX & product architecture improvements (25 findings)
+- feat: setup.sh visual progress bar with step counter + elapsed time
+- feat: SSE provisioning logs for all remaining long-running operations
+- feat: system updates apply with SSE progress + live apt output
+- fix: Updates page auto-loads package list on mount
+- fix: Updates page expects array, not {updates: [...]}
+- fix: setup.sh API proxy needs WebSocket headers + read timeout
+- fix: apt-get --force-confnew for non-interactive package installs
+- fix: setup.sh panel nginx config uses interface bind IP
+- fix: setup.sh generates correct systemd service files
+- docs: update marketing site with new features
+- feat: frontend SSE provisioning logs for Docker deploy + service installers
+- feat: 4 panel improvements ΓÇö alert inheritance, key rotation, deploy/install SSE
+- fix: backup destination delete warns about dependent schedules
+- fix: E2E testing fixes for CMS installers
+- feat: one-click install for all PHP frameworks
+- feat: one-click install for Laravel, Drupal, Joomla, Symfony, CodeIgniter
+- fix: complete site cleanup on delete ΓÇö SSL, PHP pool, files, logs, DB container
+- fix: nginx listen directive uses interface IP for correct server matching
+- feat: real-time provisioning log + fix WordPress one-click install
+- Updates page: auto-load package list when updates available
+- Auto-redirect to /setup when no users exist
+- Fix setup script resilience ΓÇö no more early exit on service failure
+- Fix: create all ReadWritePaths dirs before agent starts
+- Setup script: domain prompt + auto-SSL at install time
+- One-click PowerDNS install ΓÇö zero manual config
+- Update CHANGELOG + FAQ for v1.1.0
+- One-click CMS install + clean Apps/Sites separation
+- Marketing site: add Email Management + Zero-Friction Setup features
+- 12 DX features: auto-SSL, SSH keys, auto-updates, IP whitelist + more
+- Smart port opener with safety checks + quick presets
+- Setup script: auto-install PHP, Certbot, UFW, Fail2Ban
+- One-click service installers: PHP, Certbot, UFW, Fail2Ban
+- Fix agent permissions for mail server installation
+- One-click mail server install + status check + setup guide
+- Agent mail routes + Roundcube/Rspamd templates
+- Mail management ΓÇö full email system (domains, mailboxes, aliases, DNS, queue)
+- Sidebar icons: 16px ΓåÆ 19px
+- Sidebar: smaller icons (16px) + blinking cursor on active item
+- Sidebar: neutral white active state, green reserved for status only
+- Dashboard: neutral gray bars, color only for warnings/critical
+- Dashboard: neutral white percentage numbers, bars carry the color
+- Re-harmonize entire palette at #22c55e level (the hover green)
+- Fix yellow-* ΓåÆ warn-* in Diagnostics and Security
+- Final color consistency sweep ΓÇö zero stale references
+- Sync marketing site colors with panel harmonized palette
+- Harmonize green status text ΓÇö all rust-500/600 ΓåÆ rust-400
+- Harmonize colors across entire panel ΓÇö zero stale references
+- Harmonized status palette ΓÇö green/amber/red matched at same intensity
+- Replace all hardcoded emerald with theme green across Dashboard
+- Fix dashboard greens: emerald-500 ΓåÆ rust-500 for theme consistency
+- Fix hardcoded green values for consistency (#10b981 ΓåÆ #22c55e)
+- Switch to green-500 (#22c55e) ΓÇö warm, balanced, not explosive
+- Revert to original green (#4ade80) ΓÇö the favicon green
+- Reduce brightness of dashboard percentage numbers (400 ΓåÆ 500)
+- Darken emerald accent ΓÇö #059669 (emerald-600), same hue, less bright
+- Revert to emerald (#10b981) ΓÇö the one that felt right
+- Switch accent from emerald to teal ΓÇö calmer, more sophisticated
+- Animations, counting numbers, and onboarding redesign
+- Dashboard: replace neofetch-style system info with clean grid
+- Switch from neon green to emerald, revert buttons to green
+- Historical charts, light theme, and accent color system
+- Improve text contrast across entire panel
+- UI/UX polish pass + PowerDNS support + diagnostics reliability
+- Marketing site: rebrand from orange to green to match panel
+- Fix services failing after reboot: add RuntimeDirectory=dockpanel
+- Dashboard: show reboot required warning banner below status bar
+- Command palette: add missing pages (Updates, Crons, Backups, Files, WordPress)
+- Add reboot detection, reboot endpoint, and terminal-style apt output
+- Add system package updates management (like Webmin)
+- Dashboard redesign: 3-col gauges, status bar, neofetch system info
+- Favicon: green bg with dark squares ΓÇö matches terminal theme
+- Retheme: terminal/hacker-console aesthetic from dockpanel-terminal reference
+- Mobile responsiveness: fix header wrapping + table overflow
+- Dashboard: restore icons on CPU, Memory, Disk gauge cards
+- Ring gauges: make % sign more visible (text-sm text-dark-200)
+- Dashboard: ring gauges for CPU, Memory, Disk ΓÇö replaces progress bars
+- Sidebar: Inter for nav items, larger icons, more breathing room
+- Add PHP framework presets (7 frameworks) + 21 new Docker app templates
+- Add PHP framework-aware nginx presets for site creation
+- Dashboard: 4-column grid, Uptime after Disk, unified card layout
+- Sidebar: neutral gray nav, orange only on logo + active indicator
+- Typography: monospace uppercase tracked headings ΓÇö hacker-console aesthetic
+- Polish panel theme: tighter layout, header separators, hover states
+- Retheme panel: zinc-950 dark base, orange-600 accents, JetBrains Mono
+- Audit fixes: batches H-I (UX, accessibility, documentation)
+- Comprehensive audit fixes: batches A-G
+- Security audit: fix 41 findings across 5 domains
+- Fix favicon color from purple to orange (rust-500 brand color)
+- Improve dashboard intelligence icons and redesign all 34 app template SVGs
+- Add contextual quick actions and getting started wizard
+- Add one-click app updates and persistent storage UI
+- Add environment variables viewer for Docker apps
+- Add container logs viewer, command palette, collapsible sidebar
+- Update marketing site: remove stale badges, add shipped features
+- fix: high-quality SVG icons for all 34 app templates
+- feat: app templates (34), custom nginx directives, container health checks
+- feat: 2FA/TOTP, dashboard intelligence, auto-healing, Docker resource limits, notification channels
+- feat: ARM/homelab verification (Batch 7A) ΓÇö strip+LTO binaries, pre-built download mode, CLI in install/update scripts
+- feat: add smart diagnostics (Batch 6A) ΓÇö nginx validation, resource checks, log patterns, SSL expiry, security audit with one-click fixes
+- Add IaC YAML import ΓÇö dockpanel apply with dry-run
+- Add IaC YAML export ΓÇö dockpanel export
+- Add auto reverse proxy for Docker app deploys
+- Add full CLI command set ΓÇö sites, db, apps, backup, logs, security, php
+- Add dockpanel CLI ΓÇö Unix socket client with 6 commands
+- Initial release ΓÇö free, self-hosted server management panel
+
 
 ## [2.260.1] - 2026-12-02
 

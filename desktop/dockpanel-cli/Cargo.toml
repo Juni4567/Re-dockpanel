@@ -1,6 +1,6 @@
-﻿[package]
+[package]
 name = "dockpanel-cli"
-version = "2.260.1"
+version = "2.260.2"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "DockPanel Desktop CLI & Model Context Protocol (MCP) server for local agents"
