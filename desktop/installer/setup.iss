@@ -2,7 +2,7 @@
 ; SEE THE DOCUMENTATION FOR DETAILS ON CREATING INNO SETUP SCRIPT FILES!
 
 #define MyAppName "DockPanel Desktop"
-#define MyAppVersion "2.260.4"
+#define MyAppVersion "2.260.5"
 #define MyAppPublisher "DockPanel Team"
 #define MyAppURL "https://dockpanel.dev"
 #define MyAppExeName "DockPanel Desktop.exe"
