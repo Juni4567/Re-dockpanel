@@ -1,7 +1,7 @@
 import { useAuth } from "../context/AuthContext";
 import { Link, Navigate } from "react-router-dom";
 import { useState, useEffect, useRef } from "react";
-import { api, ApiError } from "../api";
+import { api, ApiError, withDesktopToken } from "../api";
 
 interface MigrationSite {
   domain: string;
@@ -264,7 +264,7 @@ export default function Migration() {
       });
 
       // Connect SSE for progress
-      const es = new EventSource(`/api/migration/${migration.id}/progress`);
+      const es = new EventSource(withDesktopToken(`/api/migration/${migration.id}/progress`));
       eventSourceRef.current = es;
       es.onmessage = (event) => {
         try {

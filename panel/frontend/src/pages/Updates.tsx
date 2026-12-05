@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { api } from "../api";
+import { api, withDesktopToken } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
 
 interface PackageUpdate {
@@ -120,7 +120,7 @@ export default function Updates() {
         // terminal, and a momentary drop stops being a dead end. `replaying`
         // makes the next frame reset the buffer so the replay does not print
         // every line twice.
-        const es = new EventSource(`/api/services/install/${result.install_id}/log`);
+        const es = new EventSource(withDesktopToken(`/api/services/install/${result.install_id}/log`));
         const MAX_RECONNECTS = 10;
         let reconnects = 0;
         let replaying = false;

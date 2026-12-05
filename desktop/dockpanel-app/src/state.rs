@@ -2661,9 +2661,15 @@ server.listen(port, '127.0.0.1', () => {{
         let upload_arg = format!("upload_max_filesize={}M", upload_mb);
         let post_max_arg = format!("post_max_size={}M", upload_mb.saturating_add(2));
         let shim_path = self.ensure_php_proxy_shim();
+        let router_script_path = self.ensure_php_router_script();
         let smtp_port = self.mail_catcher.smtp_port();
         let worker_log_path = self.php_worker_log_path(&clean);
         let env_vars = Self::load_site_env_vars(Path::new(doc_root));
+        let effective_doc_root = self
+            .get_site(&clean)
+            .map(|s| self.effective_php_doc_root(&s))
+            .unwrap_or_else(|| PathBuf::from(doc_root));
+        let effective_doc_root_str = effective_doc_root.to_string_lossy().to_string();
 
         let mut spawned_children = Vec::with_capacity(worker_count);
         let mut spawned_ports = Vec::with_capacity(worker_count);
@@ -2726,10 +2732,16 @@ server.listen(port, '127.0.0.1', () => {{
                 "-S",
                 &format!("127.0.0.1:{}", worker_port),
                 "-t",
-                doc_root,
-            ])
-            .stdout(stdout_cfg)
-            .stderr(stderr_cfg);
+                &effective_doc_root_str,
+            ]);
+            if let Some(ref rp) = router_script_path {
+                cmd.arg(rp);
+            }
+            if effective_doc_root.is_dir() {
+                cmd.current_dir(&effective_doc_root);
+            }
+            cmd.stdout(stdout_cfg)
+                .stderr(stderr_cfg);
 
             #[cfg(windows)]
             cmd.creation_flags(CREATE_NO_WINDOW);
@@ -2876,6 +2888,53 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
             return None;
         }
         Some(shim_path)
+    }
+
+    /// Resolves the effective PHP document root (using `public/` for Laravel/CodeIgniter/Symfony).
+    pub fn effective_php_doc_root(&self, site: &LocalSite) -> PathBuf {
+        let base_root = self.site_dir(site);
+        if matches!(
+            site.php_preset.as_deref(),
+            Some("laravel" | "codeigniter" | "symfony")
+        ) {
+            let public_sub = base_root.join("public");
+            if public_sub.is_dir() {
+                return public_sub;
+            }
+        }
+        base_root
+    }
+
+    /// Writes a lightweight PHP built-in server router script so front-controller
+    /// frameworks (Laravel, CodeIgniter, WordPress, Symfony) handle pretty URLs.
+    pub fn ensure_php_router_script(&self) -> Option<PathBuf> {
+        let _ = fs::create_dir_all(&self.config_dir);
+        let router_path = self.config_dir.join("dockpanel_php_router.php");
+        const ROUTER_CODE: &str = r#"<?php
+$uri = urldecode(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/');
+$docRoot = rtrim($_SERVER['DOCUMENT_ROOT'] ?? __DIR__, "/\\");
+$rel = ltrim($uri, "/\\");
+$filePath = $docRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
+if ($uri !== '/' && $rel !== '' && is_file($filePath)) {
+    return false;
+}
+$indexFile = $docRoot . DIRECTORY_SEPARATOR . 'index.php';
+if (is_file($indexFile)) {
+    $_SERVER['SCRIPT_FILENAME'] = $indexFile;
+    $_SERVER['SCRIPT_NAME'] = '/index.php';
+    $_SERVER['PHP_SELF'] = '/index.php';
+    require $indexFile;
+    return true;
+}
+return false;
+"#;
+        let needs_write = fs::read_to_string(&router_path)
+            .map(|c| c != ROUTER_CODE)
+            .unwrap_or(true);
+        if needs_write && fs::write(&router_path, ROUTER_CODE).is_err() {
+            return None;
+        }
+        Some(router_path)
     }
 
     pub fn spawn_site_worker(&self, site: &LocalSite) {

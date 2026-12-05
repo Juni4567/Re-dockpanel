@@ -28,6 +28,7 @@ import PortConflictModal, {
   PortConflictInfo,
   buildSiteExternalUrl,
 } from "../components/PortConflictModal";
+import { FRAMEWORK_PRESETS, resolveFrameworkPreset } from "../data/frameworkPresets";
 import { isDesktopApp, formatDesktopDomain, pickDefaultSourceUrl } from "../utils/desktop";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { useAuth } from "../context/AuthContext";
@@ -109,9 +110,13 @@ export default function Sites() {
   const [proxyPort, setProxyPort] = useState("");
   const [phpVersion, setPhpVersion] = useState("8.3");
   const [phpPreset, setPhpPreset] = useState("generic");
+  const [maxUploadMb, setMaxUploadMb] = useState(64);
+  const [phpMemoryMb, setPhpMemoryMb] = useState(256);
+  const [phpMaxWorkers, setPhpMaxWorkers] = useState(5);
   const [appCommand, setAppCommand] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [cms, setCms] = useState("");
+  const [cmsVersion, setCmsVersion] = useState("");
   const [siteTitle, setSiteTitle] = useState("");
   const [adminEmail, setAdminEmail] = useState("");
   const [adminUser, setAdminUser] = useState("admin");
@@ -400,10 +405,14 @@ export default function Sites() {
       if (effectiveRuntime === "proxy") body.proxy_port = parseInt(proxyPort);
       if (effectiveRuntime === "node" || effectiveRuntime === "python") {
         body.app_command = appCommand;
+        body.max_upload_mb = maxUploadMb;
       }
       if (effectiveRuntime === "php") {
         body.php_version = phpVersion;
         body.php_preset = effectivePreset;
+        body.max_upload_mb = maxUploadMb;
+        body.php_memory_mb = phpMemoryMb;
+        body.php_max_workers = phpMaxWorkers;
       }
       if (isDesktopApp() && customRootPath.trim()) {
         body.document_root = customRootPath.trim();
@@ -413,6 +422,7 @@ export default function Sites() {
       }
       if (cms && !isExistingWpDir) {
         body.cms = cms;
+        if (cmsVersion) body.cms_version = cmsVersion;
         if (cms === "wordpress" && isDesktopApp()) body.db_engine = wpDbEngine;
         if (siteTitle) body.site_title = siteTitle;
         if (adminEmail) body.admin_email = adminEmail;
@@ -441,6 +451,7 @@ export default function Sites() {
       setRuntime("static");
       setProxyPort("");
       setCms("");
+      setCmsVersion("");
       setSiteTitle("");
       setAdminEmail("");
       setAdminUser("admin");
@@ -1196,18 +1207,125 @@ export default function Sites() {
                 { id: "", label: "Custom Site", desc: "" },
                 { id: "wordpress", label: "WordPress", desc: "Blog & CMS" },
                 { id: "laravel", label: "Laravel", desc: "PHP Framework" },
+                { id: "codeigniter", label: "CodeIgniter", desc: "PHP Framework" },
+                { id: "node", label: "Node.js", desc: "App Runtime" },
                 { id: "drupal", label: "Drupal", desc: "Enterprise CMS" },
                 { id: "joomla", label: "Joomla", desc: "CMS" },
                 { id: "symfony", label: "Symfony", desc: "PHP Framework" },
-                { id: "codeigniter", label: "CodeIgniter", desc: "PHP Framework" },
-              ].map((c) => (
-                <button key={c.id} type="button" onClick={() => { setCms(c.id); if (c.id) { setRuntime("php"); setPhpPreset(c.id || "generic"); } else { setRuntime("static"); } }}
-                  className={`flex-shrink-0 px-3 py-2 border text-sm transition-colors ${cms === c.id ? "border-dark-50/30 bg-dark-50/5 text-dark-50" : "border-dark-500 bg-dark-900/50 text-dark-300 hover:border-dark-400"}`}
+              ].map((c) => {
+                const isSelected = c.id === "node" ? (runtime === "node" && !cms) : (cms === c.id && !(c.id === "" && runtime === "node"));
+                return (
+                <button key={c.id || "custom"} type="button" onClick={() => {
+                  setCmsVersion("");
+                  if (c.id === "node") {
+                    setCms("");
+                    setRuntime("node");
+                    setPhpPreset("generic");
+                    const p = FRAMEWORK_PRESETS.node;
+                    setAppCommand(p.defaultAppCommand || "npm start");
+                    setMaxUploadMb(p.maxUploadMb);
+                  } else if (c.id) {
+                    setCms(c.id);
+                    setRuntime("php");
+                    setPhpPreset(c.id);
+                    const p = resolveFrameworkPreset("php", c.id);
+                    if (p) {
+                      setMaxUploadMb(p.maxUploadMb);
+                      if (p.phpMemoryMb) setPhpMemoryMb(p.phpMemoryMb);
+                      if (p.phpMaxWorkers) setPhpMaxWorkers(p.phpMaxWorkers);
+                    }
+                  } else {
+                    setCms("");
+                    setRuntime("static");
+                    setPhpPreset("generic");
+                    setMaxUploadMb(64);
+                    setPhpMemoryMb(256);
+                    setPhpMaxWorkers(5);
+                  }
+                }}
+                  className={`flex-shrink-0 px-3 py-2 border text-sm transition-colors ${isSelected ? "border-dark-50/30 bg-dark-50/5 text-dark-50" : "border-dark-500 bg-dark-900/50 text-dark-300 hover:border-dark-400"}`}
                 >
                   {c.label}
                 </button>
-              ))}
+                );
+              })}
             </div>
+            {(() => {
+              const activeProfile = resolveFrameworkPreset(cms ? "php" : runtime, cms || phpPreset);
+              if (!activeProfile) return null;
+              return (
+                <div className="mt-3 p-3.5 rounded-lg border border-dark-600 bg-dark-900/60 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-semibold text-dark-100">{activeProfile.label} Pre-Configured Profile</span>
+                      <span className="ml-2 text-xs text-dark-300">{activeProfile.tagline}</span>
+                    </div>
+                    <span className="text-[11px] font-mono text-rust-400">{activeProfile.securitySummary}</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-dark-300 mb-1">Upload / Body Limit (MB)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10240}
+                        value={maxUploadMb}
+                        onChange={(e) => setMaxUploadMb(Math.max(1, parseInt(e.target.value || "64", 10)))}
+                        className="w-full px-2.5 py-1.5 bg-dark-950 border border-dark-600 rounded text-xs text-dark-50 font-mono"
+                      />
+                    </div>
+                    {activeProfile.runtime === "php" && (
+                      <>
+                        <div>
+                          <label className="block text-[11px] text-dark-300 mb-1">PHP Memory (MB)</label>
+                          <input
+                            type="number"
+                            min={32}
+                            max={4096}
+                            value={phpMemoryMb}
+                            onChange={(e) => setPhpMemoryMb(Math.max(32, parseInt(e.target.value || "256", 10)))}
+                            className="w-full px-2.5 py-1.5 bg-dark-950 border border-dark-600 rounded text-xs text-dark-50 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-dark-300 mb-1">PHP Workers</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={64}
+                            value={phpMaxWorkers}
+                            onChange={(e) => setPhpMaxWorkers(Math.max(1, parseInt(e.target.value || "5", 10)))}
+                            className="w-full px-2.5 py-1.5 bg-dark-950 border border-dark-600 rounded text-xs text-dark-50 font-mono"
+                          />
+                        </div>
+                      </>
+                    )}
+                    {activeProfile.versions && activeProfile.versions.length > 0 && (
+                      <div>
+                        <label htmlFor="framework-version-select" className="block text-[11px] text-dark-300 mb-1">
+                          {activeProfile.label} Version
+                        </label>
+                        <select
+                          id="framework-version-select"
+                          value={cmsVersion}
+                          onChange={(e) => setCmsVersion(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-dark-950 border border-dark-600 rounded text-xs text-dark-50 font-mono"
+                        >
+                          {activeProfile.versions.map((v) => (
+                            <option key={v.value || "latest"} value={v.value}>
+                              {v.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-dark-400 font-mono truncate">
+                    Routing: {activeProfile.rewriteSummary}
+                  </p>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -50,9 +50,10 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   );
   const [loading, setLoading] = useState(true);
 
-  const fetchServers = useCallback(async () => {
+  const fetchServers = useCallback(async (signal?: AbortSignal) => {
     try {
-      const data = await api.get<Server[]>("/servers");
+      const data = await api.get<Server[]>("/servers", { signal });
+      if (signal?.aborted) return;
       setServers(data);
 
       // If no active server selected, default to local.
@@ -96,10 +97,14 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   // to fail with "Server not found or access denied" on a fix that had already
   // shipped. Re-read whenever the account changes.
   useEffect(() => {
-    fetchServers();
+    const controller = new AbortController();
+    fetchServers(controller.signal);
     // Refresh server list every 60s
-    const interval = setInterval(fetchServers, 60000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => fetchServers(controller.signal), 60000);
+    return () => {
+      controller.abort();
+      clearInterval(interval);
+    };
   }, [fetchServers, user?.id]);
 
   const setActiveServerId = useCallback((id: string | null) => {

@@ -176,7 +176,10 @@ unsafe fn create_pipe_with_user_access(
         LocalFree(sd_ptr);
         res
     } else {
-        opts.create(pipe_name)
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Failed to convert SDDL security descriptor for named pipe",
+        ));
     }
 }
 
@@ -216,13 +219,25 @@ pub async fn handle_pipe_client(
     hosts_path: Option<&Path>,
     lock: Arc<tokio::sync::Mutex<()>>,
 ) -> std::io::Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+    const MAX_LINE_BYTES: u64 = 64 * 1024;
     let (reader, mut writer) = tokio::io::split(stream);
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
 
-    while buf_reader.read_line(&mut line).await? > 0 {
+    loop {
+        line.clear();
+        let n = (&mut buf_reader).take(MAX_LINE_BYTES).read_line(&mut line).await?;
+        if n == 0 {
+            break;
+        }
+        if n as u64 == MAX_LINE_BYTES && !line.ends_with('\n') {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "IPC request line exceeds 64 KiB limit",
+            ));
+        }
         let trimmed = line.trim();
         if !trimmed.is_empty() {
             let resp = process_request_str_async(trimmed, hosts_path, &lock).await;
@@ -231,7 +246,6 @@ pub async fn handle_pipe_client(
             writer.write_all(&serialized).await?;
             writer.flush().await?;
         }
-        line.clear();
     }
 
     Ok(())

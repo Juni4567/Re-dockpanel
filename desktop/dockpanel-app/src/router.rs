@@ -801,8 +801,17 @@ async fn route_matched_site_request(
             .unwrap();
     }
     let safe_rel = sanitize_path(&uri_path);
-    let doc_root = state.site_dir(&site);
+    let doc_root = state.effective_php_doc_root(&site);
     let target_path = doc_root.join(&safe_rel);
+    if let (Ok(canon_root), Ok(canon_target)) = (doc_root.canonicalize(), target_path.canonicalize()) {
+        if !canon_target.starts_with(&canon_root) {
+            return render_error_page(
+                StatusCode::FORBIDDEN,
+                "Forbidden",
+                "Access outside the site document root is not allowed.",
+            );
+        }
+    }
 
     let worker_port = state.get_site_worker_port(&site.domain);
 
@@ -938,16 +947,7 @@ pub fn start_site_router_checked(
             async move { handle_router_request(req, s).await }
         });
 
-        let bind_result = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
-            Ok(probe) => {
-                drop(probe);
-                match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
-                    Ok(l) => Ok(l),
-                    Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", port)).await,
-                }
-            }
-            Err(e) => Err(e),
-        };
+        let bind_result = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
 
         match bind_result {
             Ok(listener) => {
@@ -981,16 +981,7 @@ pub fn start_ssl_site_router_checked(
         tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));
 
-        let bind_result = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
-            Ok(probe) => {
-                drop(probe);
-                match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
-                    Ok(l) => Ok(l),
-                    Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", port)).await,
-                }
-            }
-            Err(e) => Err(e),
-        };
+        let bind_result = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
 
         let listener = match bind_result {
             Ok(l) => {
@@ -1297,6 +1288,99 @@ Active Connections
     }
 
     #[tokio::test]
+    async fn test_real_php_worker_with_laravel_router_script() {
+        use std::sync::Arc;
+
+        if crate::state::find_php_binary(None).is_none() {
+            return;
+        }
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dockpanel_real_php_laravel_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = temp_dir.join("config");
+        let sites_dir = temp_dir.join("sites");
+        let state = Arc::new(crate::state::AppState::new_with_dirs(config_dir, sites_dir));
+        let site = state.create_site("real-laravel.test", Some("8.3")).unwrap();
+        state.update_site_preset(&site.id, "laravel");
+        let site = state.get_site(&site.id).unwrap();
+
+        let base_dir = Path::new(&site.document_root);
+        let public_dir = base_dir.join("public");
+        std::fs::create_dir_all(&public_dir).unwrap();
+        std::fs::write(base_dir.join(".env"), "APP_NAME=RealLaravelTest\n").unwrap();
+        std::fs::write(
+            public_dir.join("index.php"),
+            "<?php echo 'URI=' . ($_SERVER['REQUEST_URI'] ?? '') . '|SCRIPT=' . ($_SERVER['SCRIPT_NAME'] ?? '') . '|APP=' . (getenv('APP_NAME') ?: ''); ?>",
+        )
+        .unwrap();
+        std::fs::write(public_dir.join("style.css"), "h1{color:red}").unwrap();
+
+        state.spawn_site_worker(&site);
+
+        // Wait briefly for php.exe -S to bind
+        let worker_port = state.get_site_worker_port("real-laravel.test").expect("worker port");
+        for _ in 0..30 {
+            if tokio::net::TcpStream::connect(("127.0.0.1", worker_port)).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        // 1. Root "/"
+        let r1 = handle_router_request(
+            axum::http::Request::builder()
+                .header("host", "real-laravel.test")
+                .uri("/")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+            state.clone(),
+        )
+        .await;
+        assert_eq!(r1.status(), axum::http::StatusCode::OK);
+        let b1 = axum::body::to_bytes(r1.into_body(), 16 * 1024).await.unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&b1),
+            "URI=/|SCRIPT=/index.php|APP=RealLaravelTest"
+        );
+
+        // 2. Pretty Laravel route "/users/42?sort=asc"
+        let r2 = handle_router_request(
+            axum::http::Request::builder()
+                .header("host", "real-laravel.test")
+                .uri("/users/42?sort=asc")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+            state.clone(),
+        )
+        .await;
+        assert_eq!(r2.status(), axum::http::StatusCode::OK);
+        let b2 = axum::body::to_bytes(r2.into_body(), 16 * 1024).await.unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&b2),
+            "URI=/users/42?sort=asc|SCRIPT=/index.php|APP=RealLaravelTest"
+        );
+
+        // 3. Static asset inside public/
+        let r3 = handle_router_request(
+            axum::http::Request::builder()
+                .header("host", "real-laravel.test")
+                .uri("/style.css")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+            state.clone(),
+        )
+        .await;
+        assert_eq!(r3.status(), axum::http::StatusCode::OK);
+        let b3 = axum::body::to_bytes(r3.into_body(), 16 * 1024).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&b3), "h1{color:red}");
+
+        state.stop_domain_workers("real-laravel.test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
     async fn test_active_site_worker_not_running_returns_502() {
         use std::sync::Arc;
         let temp_dir = std::env::temp_dir().join(format!("dockpanel_router_502_{}", uuid::Uuid::new_v4()));
@@ -1407,6 +1491,80 @@ Active Connections
                 "Router must preserve original URI {} instead of rewriting to /index.php",
                 req_uri
             );
+        }
+
+        mock_server.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_laravel_public_docroot_and_pretty_url_routing() {
+        use axum::{http::Uri, routing::any, Router};
+        use std::sync::Arc;
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dockpanel_laravel_e2e_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = temp_dir.join("config");
+        let sites_dir = temp_dir.join("sites");
+        let state = Arc::new(crate::state::AppState::new_with_dirs(config_dir, sites_dir));
+        let site = state.create_site("laravel-e2e.test", Some("8.3")).unwrap();
+        state.update_site_preset(&site.id, "laravel");
+        let site = state.get_site(&site.id).unwrap();
+
+        // Simulate Laravel layout: .env at project root, index.php + assets inside public/
+        let base_dir = Path::new(&site.document_root);
+        let public_dir = base_dir.join("public");
+        std::fs::create_dir_all(&public_dir).unwrap();
+        std::fs::write(base_dir.join(".env"), "APP_NAME=LaravelTest\n").unwrap();
+        std::fs::write(public_dir.join("index.php"), "<?php echo 'Laravel OK'; ?>").unwrap();
+        std::fs::write(public_dir.join("app.css"), "body { color: #111; }").unwrap();
+
+        assert_eq!(state.effective_php_doc_root(&site), public_dir);
+        assert!(state.ensure_php_router_script().is_some());
+
+        // Static asset inside public/ is served directly
+        let asset_req = axum::http::Request::builder()
+            .header("host", "laravel-e2e.test")
+            .uri("/app.css")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let asset_resp = handle_router_request(asset_req, state.clone()).await;
+        assert_eq!(asset_resp.status(), axum::http::StatusCode::OK);
+        let asset_bytes = axum::body::to_bytes(asset_resp.into_body(), 16 * 1024).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&asset_bytes), "body { color: #111; }");
+
+        // .env at project root is never exposed via public/ docroot
+        let env_req = axum::http::Request::builder()
+            .header("host", "laravel-e2e.test")
+            .uri("/.env")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let env_resp = handle_router_request(env_req, state.clone()).await;
+        assert_ne!(env_resp.status(), axum::http::StatusCode::OK);
+
+        // Mock PHP worker handles both "/" and pretty route "/dashboard/users"
+        let mock_app = Router::new().fallback(any(|uri: Uri| async move {
+            format!("LARAVEL_WORKER={}", uri)
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker_port = listener.local_addr().unwrap().port();
+        let mock_server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+        state.set_site_worker_port("laravel-e2e.test", worker_port);
+
+        for req_uri in ["/", "/dashboard/users?tab=active"] {
+            let req = axum::http::Request::builder()
+                .header("host", "laravel-e2e.test")
+                .uri(req_uri)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let resp = handle_router_request(req, state.clone()).await;
+            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024).await.unwrap();
+            assert_eq!(String::from_utf8_lossy(&bytes), format!("LARAVEL_WORKER={}", req_uri));
         }
 
         mock_server.abort();

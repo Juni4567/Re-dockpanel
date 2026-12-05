@@ -539,6 +539,9 @@ pub async fn chown_entry(
     if !is_safe_relative_path(&body.path) {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid path"));
     }
+    if claims.role != "admin" && body.owner.trim() != "www-data:www-data" && body.owner.trim() != "www-data" {
+        return Err(err(StatusCode::FORBIDDEN, "Only administrators may assign custom file ownership"));
+    }
     let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
 
     let agent_path = format!("/files/{}/chown", domain);

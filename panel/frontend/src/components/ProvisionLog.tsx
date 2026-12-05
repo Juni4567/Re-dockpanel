@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { withDesktopToken } from "../api";
 import { showGlobalNotification } from "../context/NotificationContext";
 
 export interface ProvisionStep {
@@ -68,7 +69,7 @@ export default function ProvisionLog({
     setDone(false);
     setSevered(false);
 
-    const es = new EventSource(url);
+    const es = new EventSource(withDesktopToken(url));
 
     es.onmessage = (event) => {
       try {

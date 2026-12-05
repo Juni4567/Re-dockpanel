@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { api } from "../api";
+import { api, withDesktopToken } from "../api";
 import { timeAgo, formatDate } from "../utils/format";
 import { NOTIF_CHANGE_EVENT } from "../hooks/useLayoutState";
 
@@ -128,7 +128,7 @@ export default function Notifications() {
   // screen whose entire purpose is to show you what just happened. The server
   // now sends the whole row, so a new one can simply be prepended.
   useEffect(() => {
-    const es = new EventSource("/api/notifications/stream");
+    const es = new EventSource(withDesktopToken("/api/notifications/stream"));
     es.onmessage = (e) => {
       let incoming: Notification;
       try {

@@ -202,10 +202,15 @@ pub struct CreateSiteRequest {
     pub proxy_port: Option<i32>,
     pub php_version: Option<String>,
     pub php_preset: Option<String>,
+    /// Optional customizable framework/server resource defaults
+    pub max_upload_mb: Option<i32>,
+    pub php_memory_mb: Option<i32>,
+    pub php_max_workers: Option<i32>,
     /// Start command for node/python runtimes (e.g., "npm start", "gunicorn app:app")
     pub app_command: Option<String>,
     // One-click CMS install
     pub cms: Option<String>,
+    pub cms_version: Option<String>,
     pub site_title: Option<String>,
     pub admin_email: Option<String>,
     pub admin_user: Option<String>,
@@ -597,9 +602,21 @@ pub async fn create(
         body.proxy_port
     };
 
+    let preset_str = body.php_preset.as_deref().unwrap_or("generic");
+    let (default_upload_mb, default_memory_mb, default_workers) = match (runtime, preset_str) {
+        ("php", "wordpress") => (128, 256, 8),
+        ("php", "laravel") => (64, 256, 8),
+        ("php", "codeigniter") => (64, 128, 6),
+        ("node", _) | ("proxy", _) => (64, 256, 5),
+        _ => (64, 256, 5),
+    };
+    let effective_upload_mb = body.max_upload_mb.unwrap_or(default_upload_mb).clamp(1, 10240);
+    let effective_memory_mb = body.php_memory_mb.unwrap_or(default_memory_mb).clamp(32, 4096);
+    let effective_workers = body.php_max_workers.unwrap_or(default_workers).clamp(1, 64);
+
     let site: Site = sqlx::query_as(
-        "INSERT INTO sites (user_id, server_id, domain, runtime, status, proxy_port, php_version, php_preset, app_command) \
-         VALUES ($1, $2, $3, $4, 'creating', $5, $6, $7, $8) RETURNING *",
+        "INSERT INTO sites (user_id, server_id, domain, runtime, status, proxy_port, php_version, php_preset, app_command, max_upload_mb, php_memory_mb, php_max_workers) \
+         VALUES ($1, $2, $3, $4, 'creating', $5, $6, $7, $8, $9, $10, $11) RETURNING *",
     )
     .bind(claims.sub)
     .bind(server_id)
@@ -607,8 +624,11 @@ pub async fn create(
     .bind(runtime)
     .bind(effective_proxy_port)
     .bind(&body.php_version)
-    .bind(body.php_preset.as_deref().unwrap_or("generic"))
+    .bind(preset_str)
     .bind(&body.app_command)
+    .bind(effective_upload_mb)
+    .bind(effective_memory_mb)
+    .bind(effective_workers)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -664,6 +684,9 @@ pub async fn create(
     if let Some(ref preset) = body.php_preset {
         agent_body["php_preset"] = serde_json::json!(preset);
     }
+    agent_body["max_upload_mb"] = serde_json::json!(effective_upload_mb);
+    agent_body["php_memory_mb"] = serde_json::json!(effective_memory_mb);
+    agent_body["php_max_workers"] = serde_json::json!(effective_workers);
     agent_body["fastcgi_cache"] = serde_json::json!(false);
     agent_body["redis_cache"] = serde_json::json!(false);
     agent_body["redis_db"] = serde_json::json!(0);
@@ -1200,6 +1223,7 @@ pub async fn create(
                     // dead on both, while the panel called it active. Plain HTTP
                     // always works; the promotion below moves it across the moment
                     // there is a certificate to move it to.
+                    let cms_ver = body.cms_version.clone();
                     let install_result = if cms_name == "wordpress" {
                         cms_agent.post(&format!("/wordpress/{cms_domain}/install"), Some(serde_json::json!({
                             "url": format!("http://{cms_domain}"),
@@ -1215,6 +1239,7 @@ pub async fn create(
                     } else {
                         cms_agent.post(&format!("/cms/{cms_domain}/install"), Some(serde_json::json!({
                             "cms": cms_name,
+                            "version": cms_ver,
                             "title": cms_title,
                             "admin_user": cms_user,
                             "admin_pass": cms_pass,

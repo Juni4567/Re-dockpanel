@@ -40,15 +40,20 @@ import "./index.css";
 // Retry lazy import — handles stale chunks after deploy
 function lazyRetry(importFn: () => Promise<{ default: React.ComponentType }>) {
   return lazy(() =>
-    importFn().catch(() => {
-      // Chunk failed to load (likely stale hash after deploy) — reload once
-      const key = "chunk_reload";
-      if (!sessionStorage.getItem(key)) {
-        sessionStorage.setItem(key, "1");
-        window.location.reload();
-      }
-      return importFn(); // return promise anyway to satisfy types
-    })
+    importFn()
+      .then((mod) => {
+        sessionStorage.removeItem("chunk_reload");
+        return mod;
+      })
+      .catch(() => {
+        // Chunk failed to load (likely stale hash after deploy) — reload once
+        const key = "chunk_reload";
+        if (!sessionStorage.getItem(key)) {
+          sessionStorage.setItem(key, "1");
+          window.location.reload();
+        }
+        return importFn(); // return promise anyway to satisfy types
+      })
   );
 }
 

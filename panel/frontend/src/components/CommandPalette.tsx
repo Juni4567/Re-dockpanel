@@ -179,6 +179,10 @@ export default function CommandPalette() {
             onKeyDown={handleKeyDown}
             placeholder="Search pages, actions..."
             aria-label="Search commands"
+            role="combobox"
+            aria-expanded={true}
+            aria-controls="command-palette-listbox"
+            aria-activedescendant={filtered[selectedIndex] ? `cmd-opt-${filtered[selectedIndex].id}` : undefined}
             className="w-full py-3.5 bg-transparent text-sm text-dark-50 placeholder-dark-300 outline-none ring-0 focus:outline-none focus:ring-0"
           />
           <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] text-dark-300 border border-dark-500 rounded bg-dark-700/50 shrink-0">
@@ -187,7 +191,13 @@ export default function CommandPalette() {
         </div>
 
         {/* Results */}
-        <div ref={listRef} className="max-h-80 overflow-y-auto py-2">
+        <div
+          id="command-palette-listbox"
+          role="listbox"
+          aria-label="Navigation commands"
+          ref={listRef}
+          className="max-h-80 overflow-y-auto py-2"
+        >
           {filtered.length === 0 ? (
             <div className="px-4 py-8 text-center text-sm text-dark-300">
               No results for &ldquo;{query}&rdquo;
@@ -204,6 +214,9 @@ export default function CommandPalette() {
                   return (
                     <button
                       key={cmd.id}
+                      id={`cmd-opt-${cmd.id}`}
+                      role="option"
+                      aria-selected={selectedIndex === idx}
                       onClick={() => go(cmd.path)}
                       onMouseEnter={() => setSelectedIndex(idx)}
                       className={`w-full flex items-center gap-3 px-4 py-2.5 text-left text-sm transition-colors ${

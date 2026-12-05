@@ -1,0 +1,394 @@
+use crate::{downloads, state};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+fn dockpanel_bin_dir() -> Result<PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "Could not determine LOCALAPPDATA or USERPROFILE".to_string())?;
+    let dir = base.join("DockPanel").join("bin");
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;
+    Ok(dir)
+}
+
+/// Ensures the requested PHP major.minor version (e.g. "8.3") is installed locally,
+/// downloading it from windows.php.net if missing.
+pub async fn ensure_php_version_installed<F>(version: &str, mut on_progress: F) -> Result<PathBuf, String>
+where
+    F: FnMut(&str, &str, &str, Option<u8>),
+{
+    let clean_ver = version.trim().to_string();
+    if let Some(existing) = state::find_php_binary_exact(&clean_ver) {
+        on_progress(
+            "php",
+            &format!("PHP {} runtime ready ({})", clean_ver, existing.display()),
+            "done",
+            Some(100),
+        );
+        return Ok(existing);
+    }
+
+    let base_dir = state::dockpanel_php_dir()
+        .ok_or_else(|| "Could not determine USERPROFILE directory for PHP runtime".to_string())?;
+    let target_dir = base_dir.join(format!("php{}", clean_ver));
+
+    on_progress(
+        "php",
+        &format!("Downloading & installing PHP {} x64 runtime...", clean_ver),
+        "in_progress",
+        Some(20),
+    );
+
+    let target_str = target_dir.to_string_lossy().replace('\'', "''");
+    let ver_escaped = clean_ver.replace('\'', "''");
+    let ps_script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ver = '{ver}'
+$dest = '{dest}'
+$zipPath = Join-Path $env:TEMP "dockpanel_php_$ver.zip"
+
+$downloadUrl = $null
+try {{
+    $releases = Invoke-RestMethod -Uri 'https://windows.php.net/downloads/releases/releases.json' -TimeoutSec 20
+    $entry = $releases.$ver
+    if ($entry) {{
+        $buildProp = $entry.PSObject.Properties | Where-Object {{ $_.Name -match '^(nts|ts)-vs\d+-x64$' }} | Sort-Object Name | Select-Object -First 1
+        if ($buildProp -and $buildProp.Value.zip.path) {{
+            $downloadUrl = 'https://windows.php.net/downloads/releases/' + $buildProp.Value.zip.path
+        }}
+    }}
+}} catch {{}}
+
+if (-not $downloadUrl) {{
+    $archHtml = (Invoke-WebRequest -Uri 'https://windows.php.net/downloads/releases/archives/' -TimeoutSec 20 -UseBasicParsing).Content
+    $escapedVer = [regex]::Escape($ver)
+    $matches = [regex]::Matches($archHtml, "php-$escapedVer\.\d+(?:-nts)?-Win32-v[sc]\d+-x64\.zip") | ForEach-Object {{ $_.Value }} | Sort-Object -Descending -Unique
+    $picked = $matches | Select-Object -First 1
+    if ($picked) {{
+        $downloadUrl = 'https://windows.php.net/downloads/releases/archives/' + $picked
+    }}
+}}
+
+if (-not $downloadUrl) {{
+    throw "Could not find an official Windows x64 release package for PHP $ver on windows.php.net."
+}}
+
+Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -TimeoutSec 180 -UseBasicParsing
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
+Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+
+$devIni = Join-Path $dest 'php.ini-development'
+$targetIni = Join-Path $dest 'php.ini'
+if ((Test-Path $devIni) -and -not (Test-Path $targetIni)) {{
+    $ini = Get-Content -Raw $devIni
+    $ini = $ini -replace ';extension_dir = "ext"', 'extension_dir = "ext"'
+    foreach ($ext in @('curl','fileinfo','gd','mbstring','mysqli','openssl','pdo_mysql','pdo_sqlite','sqlite3','zip')) {{
+        $ini = $ini -replace ";extension=$ext", "extension=$ext"
+    }}
+    Set-Content -Path $targetIni -Value $ini -Encoding ASCII
+}}
+
+$phpExe = Join-Path $dest 'php.exe'
+if (-not (Test-Path $phpExe)) {{
+    throw "php.exe was not found after extraction in $dest"
+}}
+Write-Output $phpExe
+"#,
+        ver = ver_escaped,
+        dest = target_str
+    );
+
+    let out = tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script]);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.output()
+    })
+    .await
+    .map_err(|e| format!("PHP install task failed: {}", e))?
+    .map_err(|e| format!("Failed to launch PowerShell for PHP install: {}", e))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() { stderr } else { stdout });
+    }
+
+    let exe_path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    if !exe_path.is_file() {
+        return Err(format!("Installed PHP binary not found at {}", exe_path.display()));
+    }
+    on_progress(
+        "php",
+        &format!("PHP {} installed ({})", clean_ver, exe_path.display()),
+        "done",
+        Some(100),
+    );
+    Ok(exe_path)
+}
+
+/// Ensures `composer.phar` is available locally with SHA-256 verification.
+pub async fn ensure_composer_phar() -> Result<PathBuf, String> {
+    let bin_dir = dockpanel_bin_dir()?;
+    let phar_path = bin_dir.join("composer.phar");
+    if phar_path.is_file() {
+        return Ok(phar_path);
+    }
+
+    const COMPOSER_URL: &str = "https://getcomposer.org/download/latest-stable/composer.phar";
+    const COMPOSER_SHA_URL: &str = "https://getcomposer.org/download/latest-stable/composer.phar.sha256";
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+
+    let expected_sha = client
+        .get(COMPOSER_SHA_URL)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch Composer SHA-256: {}", e))?
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read Composer SHA-256: {}", e))?;
+    let expected = expected_sha.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Composer SHA-256 response was invalid".to_string());
+    }
+
+    let tmp_path = bin_dir.join("composer.phar.tmp");
+    downloads::download_with_progress(COMPOSER_URL, &tmp_path, 180, |_| {}).await?;
+
+    let bytes = fs::read(&tmp_path).map_err(|e| format!("Failed to read downloaded composer.phar: {}", e))?;
+    let actual = hex::encode(Sha256::digest(&bytes));
+    if actual != expected {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Composer SHA-256 mismatch (expected {}, got {})", expected, actual));
+    }
+
+    fs::rename(&tmp_path, &phar_path).map_err(|e| format!("Failed to save composer.phar: {}", e))?;
+    Ok(phar_path)
+}
+
+fn clear_placeholder_files(site_dir: &Path) {
+    for name in ["index.php", "index.html", "index.htm"] {
+        let p = site_dir.join(name);
+        if p.is_file() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+fn run_php_tool(php_exe: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = std::process::Command::new(php_exe);
+    cmd.args(args)
+        .current_dir(dir)
+        .env("COMPOSER_ALLOW_SUPERUSER", "1")
+        .env("COMPOSER_NO_INTERACTION", "1");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to run {}: {}", php_exe.display(), e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() { stderr } else { stdout });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn configure_laravel_env(site_dir: &Path, domain: &str, title: Option<&str>, db_engine: &str, db_port: Option<u16>) {
+    // Ensure required writable directories exist
+    for sub in [
+        "storage/framework/sessions",
+        "storage/framework/views",
+        "storage/framework/cache/data",
+        "storage/logs",
+        "bootstrap/cache",
+    ] {
+        let _ = fs::create_dir_all(site_dir.join(sub));
+    }
+
+    let env_path = site_dir.join(".env");
+    if !env_path.is_file() {
+        let example = site_dir.join(".env.example");
+        if example.is_file() {
+            let _ = fs::copy(example, &env_path);
+        }
+    }
+    if let Ok(mut content) = fs::read_to_string(&env_path) {
+        let app_name = title.filter(|s| !s.trim().is_empty()).unwrap_or(domain);
+        content = replace_env_line(&content, "APP_NAME", &format!("\"{}\"", app_name.replace('"', "")));
+        content = replace_env_line(&content, "APP_URL", &format!("http://{}", domain));
+        content = replace_env_line(&content, "SESSION_DRIVER", "file");
+        if db_engine == "mariadb" {
+            if let Some(port) = db_port {
+                content = replace_env_line(&content, "DB_CONNECTION", "mysql");
+                content = replace_env_line(&content, "DB_HOST", "127.0.0.1");
+                content = replace_env_line(&content, "DB_PORT", &port.to_string());
+            }
+        } else {
+            let db_file = site_dir.join("database").join("database.sqlite");
+            if let Some(parent) = db_file.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if !db_file.exists() {
+                let _ = fs::write(&db_file, b"");
+            }
+            content = replace_env_line(&content, "DB_CONNECTION", "sqlite");
+            content = replace_env_line(
+                &content,
+                "DB_DATABASE",
+                &db_file.to_string_lossy().replace('\\', "/"),
+            );
+        }
+        let _ = fs::write(&env_path, content);
+    }
+}
+
+fn configure_codeigniter_env(site_dir: &Path, domain: &str) {
+    let env_path = site_dir.join(".env");
+    if !env_path.is_file() {
+        let example = site_dir.join("env");
+        if example.is_file() {
+            let _ = fs::copy(example, &env_path);
+        }
+    }
+    if let Ok(mut content) = fs::read_to_string(&env_path) {
+        content = content.replace("# CI_ENVIRONMENT = production", "CI_ENVIRONMENT = development");
+        content = content.replace("# app.baseURL = ''", &format!("app.baseURL = 'http://{}/'", domain));
+        let _ = fs::write(&env_path, content);
+    }
+}
+
+fn replace_env_line(content: &str, key: &str, val: &str) -> String {
+    let prefix = format!("{}=", key);
+    let mut found = false;
+    let mut lines: Vec<String> = content
+        .lines()
+        .map(|l| {
+            let trimmed = l.trim_start();
+            if trimmed.starts_with(&prefix) || trimmed.starts_with(&format!("# {}", prefix)) {
+                if !found {
+                    found = true;
+                    return format!("{}={}", key, val);
+                }
+            }
+            l.to_string()
+        })
+        .collect();
+    if !found {
+        lines.push(format!("{}={}", key, val));
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Installs Laravel, CodeIgniter, Symfony, Drupal, or Joomla into `site_dir`.
+pub async fn install_framework_with_progress<F>(
+    cms: &str,
+    cms_version: Option<&str>,
+    site_dir: &Path,
+    domain: &str,
+    php_exe: &Path,
+    title: Option<&str>,
+    db_engine: &str,
+    db_port: Option<u16>,
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(&str, &str, &str, Option<u8>),
+{
+    let package = match cms {
+        "laravel" => Some(("Laravel", "laravel/laravel")),
+        "codeigniter" => Some(("CodeIgniter 4", "codeigniter4/appstarter")),
+        "symfony" => Some(("Symfony", "symfony/skeleton")),
+        "drupal" => Some(("Drupal", "drupal/recommended-project")),
+        "joomla" => Some(("Joomla", "joomla/joomla-cms")),
+        _ => None,
+    };
+    let Some((label, pkg)) = package else {
+        return Err(format!("Unsupported framework preset: {}", cms));
+    };
+
+    let clean_version = cms_version
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-^~*".contains(c)))
+        .map(|v| v.to_string());
+
+    on_progress(
+        "cms",
+        &format!("Preparing Composer for {} installation...", label),
+        "in_progress",
+        Some(15),
+    );
+    let composer_phar = ensure_composer_phar().await?;
+
+    let ver_label = clean_version
+        .as_deref()
+        .map(|v| format!(" ({})", v))
+        .unwrap_or_default();
+    on_progress(
+        "cms",
+        &format!("Installing {}{} via Composer ({})...", label, ver_label, pkg),
+        "in_progress",
+        Some(40),
+    );
+
+    let sd = site_dir.to_path_buf();
+    let php = php_exe.to_path_buf();
+    let phar = composer_phar.clone();
+    let cms_owned = cms.to_string();
+    let domain_owned = domain.to_string();
+    let title_owned = title.map(|s| s.to_string());
+    let db_engine_owned = db_engine.to_string();
+    let version_owned = clean_version.clone();
+
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        fs::create_dir_all(&sd).map_err(|e| format!("Failed to create site dir: {}", e))?;
+        clear_placeholder_files(&sd);
+
+        let phar_str = phar.to_string_lossy().to_string();
+        let mut args = vec![phar_str.as_str(), "create-project", pkg, "."];
+        if let Some(ref v) = version_owned {
+            args.push(v.as_str());
+        }
+        args.extend(["--no-interaction", "--prefer-dist"]);
+        run_php_tool(&php, &sd, &args)?;
+
+        if cms_owned == "laravel" {
+            configure_laravel_env(&sd, &domain_owned, title_owned.as_deref(), &db_engine_owned, db_port);
+            let _ = run_php_tool(&php, &sd, &["artisan", "key:generate", "--force"]);
+            if db_engine_owned != "mariadb" {
+                let _ = run_php_tool(&php, &sd, &["artisan", "migrate", "--force"]);
+            }
+        } else if cms_owned == "codeigniter" {
+            configure_codeigniter_env(&sd, &domain_owned);
+        }
+
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Framework installer task error: {}", e))??;
+
+    on_progress(
+        "cms",
+        &format!("{} installed & configured", label),
+        "done",
+        Some(100),
+    );
+    Ok(())
+}

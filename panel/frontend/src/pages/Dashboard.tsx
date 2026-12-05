@@ -4,7 +4,7 @@ import { api } from "../api";
 import { useServer } from "../context/ServerContext";
 import { useAuth } from "../context/AuthContext";
 import { isNavVisible, navFlagsFor } from "../data/navItems";
-import { formatSize, formatRate, formatUptime, timeAgo } from "../utils/format";
+import { formatSize, formatRate, formatUptime, timeAgo, safeHttpUrl } from "../utils/format";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { isDesktopApp } from "../utils/desktop";
@@ -902,9 +902,9 @@ export default function Dashboard() {
           </div>
           {desktop ? (
             <div className="flex items-center gap-2">
-              {updateInfo.update_release_url && (
+              {safeHttpUrl(updateInfo.update_release_url) && (
                 <a
-                  href={updateInfo.update_release_url}
+                  href={safeHttpUrl(updateInfo.update_release_url)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded-lg text-xs font-medium transition-colors whitespace-nowrap"

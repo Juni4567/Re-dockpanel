@@ -17,8 +17,15 @@ function ServerSelector() {
     function handleClick(e: MouseEvent) {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     }
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
     document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleClick);
+      document.removeEventListener("keydown", handleKey);
+    };
   }, []);
 
   if (servers.length <= 1) return null;
@@ -26,8 +33,12 @@ function ServerSelector() {
   return (
     <div className="px-3 pt-2" ref={ref}>
       <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        aria-label="Select server"
         onClick={() => setOpen(!open)}
-        className="w-full flex items-center gap-2 px-3 py-2 rounded-lg bg-dark-800/50 border border-dark-600/50 text-sm text-dark-200 hover:text-dark-100 hover:border-dark-400 transition-colors"
+        className="w-full flex items-center gap-2 px-3 py-2 rounded-lg bg-dark-800/50 border border-dark-600/50 text-sm text-dark-200 hover:text-dark-100 hover:border-dark-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500"
       >
         <div className={`w-2 h-2 rounded-full shrink-0 ${activeServer?.status === "online" ? "bg-rust-500" : activeServer?.status === "offline" ? "bg-danger-500" : "bg-dark-400"}`} />
         <span className="flex-1 text-left truncate">{activeServer?.name || "Select server"}</span>
@@ -137,7 +148,7 @@ export default function Sidebar({ showHeader = false, flatNav = false }: Sidebar
       {!isDesktop && <ServerSelector />}
 
       {/* Nav */}
-      <nav className="flex-1 px-3 pt-4 overflow-y-auto sidebar-scroll-fade">
+      <nav aria-label="Main navigation" className="flex-1 px-3 pt-4 overflow-y-auto sidebar-scroll-fade">
         {flatNav && navItems ? (
           /* Flat nav — no group labels */
           <div className="space-y-1">
@@ -145,10 +156,10 @@ export default function Sidebar({ showHeader = false, flatNav = false }: Sidebar
               <NavLink
                 key={item.to}
                 to={item.to}
-                end
+                end={item.to === "/"}
                 onClick={() => state.setSidebarOpen(false)}
                 className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors ${
+                  `flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
                     isActive
                       ? "bg-rust-500/10 text-rust-400"
                       : "text-dark-300 hover:text-dark-100 hover:bg-dark-700/30"
@@ -198,10 +209,10 @@ export default function Sidebar({ showHeader = false, flatNav = false }: Sidebar
                   <NavLink
                     key={item.label}
                     to={item.to}
-                    end
+                    end={item.to === "/"}
                     onClick={() => state.setSidebarOpen(false)}
                     className={({ isActive }) =>
-                      `flex items-center gap-3 px-4 py-2 transition-colors text-sm ${
+                      `flex items-center gap-3 px-4 py-2 transition-colors text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
                         isActive
                           ? "bg-rust-500/10 text-rust-400 font-bold border-l-2 border-rust-500"
                           : "text-dark-300 hover:text-dark-100 hover:bg-dark-700/30"

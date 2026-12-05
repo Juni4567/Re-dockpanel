@@ -3,6 +3,7 @@ import { useParams, Link } from "react-router-dom";
 import { api } from "../api";
 import { UPLOAD_MAX_FILE_BYTES, uploadTooLargeMessage } from "../constants";
 import { showGlobalNotification } from "../context/NotificationContext";
+import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
 
 interface FileEntry {
   name: string;
@@ -632,13 +633,15 @@ export default function Files() {
     <div className="p-6 lg:p-8 flex flex-col min-h-screen">
       {/* Top Header / Breadcrumbs */}
       <div className="mb-4">
-        <div className="flex items-center gap-2 text-sm text-dark-300 mb-2">
-          <Link to={`/sites/${id}`} className="hover:text-dark-100 font-mono">
-            {site?.domain || "Site"}
-          </Link>
-          <span>/</span>
-          <span className="text-dark-50 font-medium">Files</span>
-        </div>
+        <Breadcrumbs
+          items={[
+            { label: "Sites", to: "/sites" },
+            { label: site?.domain || "Site", to: `/sites/${id}`, mono: true },
+            { label: "Files" },
+          ]}
+          className="mb-3"
+        />
+        {id && <SiteSubNav siteId={id} />}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">

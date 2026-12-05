@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useParams, Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import SiteThumbnail from "../components/SiteThumbnail";
+import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import ProvisionLog from "../components/ProvisionLog";
 import DatabaseImportPanel from "../components/DatabaseImportPanel";
@@ -78,8 +79,9 @@ interface CliHistoryItem {
   success: boolean;
 }
 
-export default function WordPress() {
-  const { id } = useParams<{ id: string }>();
+export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; embedded?: boolean }) {
+  const { id: routeId } = useParams<{ id: string }>();
+  const id = siteId ?? routeId;
   const [site, setSite] = useState<Site | null>(null);
   const [info, setInfo] = useState<WpInfo | null>(null);
   const [dbInfo, setDbInfo] = useState<WpDbInfo | null>(null);
@@ -805,7 +807,19 @@ export default function WordPress() {
   });
 
   return (
-    <div className="p-6 lg:p-8 animate-fade-up space-y-6">
+    <div className={embedded ? "space-y-6" : "p-6 lg:p-8 animate-fade-up space-y-6"}>
+      {!embedded && id && (
+        <>
+          <Breadcrumbs
+            items={[
+              { label: "Sites", to: "/sites" },
+              { label: domain || "Site", to: `/sites/${id}`, mono: true },
+              { label: "WordPress" },
+            ]}
+          />
+          <SiteSubNav siteId={id} isWordPress />
+        </>
+      )}
       {error ? (
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-8 text-center max-w-md mx-auto">
           <div className="w-16 h-16 bg-danger-500/15 rounded-2xl flex items-center justify-center mx-auto mb-4">
@@ -1000,15 +1014,18 @@ export default function WordPress() {
               {/* Site Title Row with Inline Edit & Visit Site */}
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <Link
-                    to="/wordpress-toolkit"
-                    className="p-1 text-dark-400 hover:text-dark-100 rounded hover:bg-dark-700 transition-colors"
-                    title="Back to WordPress Toolkit"
-                  >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" />
-                    </svg>
-                  </Link>
+                  {!embedded && (
+                    <Link
+                      to={`/sites/${id}`}
+                      className="p-1 text-dark-400 hover:text-dark-100 rounded hover:bg-dark-700 transition-colors"
+                      title="Back to site overview"
+                      aria-label="Back to site overview"
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" />
+                      </svg>
+                    </Link>
+                  )}
                   {isEditingTitle ? (
                     <input
                       type="text"
@@ -3252,4 +3269,8 @@ export default function WordPress() {
       )}
     </div>
   );
+}
+
+export default function WordPress() {
+  return <WordPressPanel />;
 }

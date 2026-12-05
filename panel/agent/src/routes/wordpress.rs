@@ -427,7 +427,7 @@ async fn clear_cache(
             Json(serde_json::json!({"error": e})),
         )
     })?;
-    let cache_result = tokio::process::Command::new("wp")
+    let cache_result = crate::safe_cmd::safe_command("wp")
         .args([
             "cache", "flush",
             &format!("--path={path}"),
@@ -436,7 +436,7 @@ async fn clear_cache(
         .output()
         .await;
 
-    let transient_result = tokio::process::Command::new("wp")
+    let transient_result = crate::safe_cmd::safe_command("wp")
         .args([
             "transient", "delete", "--expired",
             &format!("--path={path}"),
@@ -471,7 +471,7 @@ async fn optimize_db(
             Json(serde_json::json!({"error": e})),
         )
     })?;
-    let output = tokio::process::Command::new("wp")
+    let output = crate::safe_cmd::safe_command("wp")
         .args([
             "db", "optimize",
             &format!("--path={path}"),
@@ -535,7 +535,7 @@ async fn search_replace_route(
         args.push("--dry-run".to_string());
     }
 
-    let output = tokio::process::Command::new("wp")
+    let output = crate::safe_cmd::safe_command("wp")
         .args(&args)
         .output()
         .await;
@@ -584,7 +584,7 @@ async fn reset_admin_password(
     })?;
 
     // Get the first admin user login
-    let get_admin = tokio::process::Command::new("wp")
+    let get_admin = crate::safe_cmd::safe_command("wp")
         .args([
             "user", "list",
             "--role=administrator",
@@ -613,7 +613,7 @@ async fn reset_admin_password(
         ));
     }
 
-    let result = tokio::process::Command::new("wp")
+    let result = crate::safe_cmd::safe_command("wp")
         .args([
             "user", "update", &admin_login,
             &format!("--user_pass={}", body.new_password),

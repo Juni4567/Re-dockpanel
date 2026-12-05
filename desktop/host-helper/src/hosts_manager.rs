@@ -11,9 +11,13 @@ pub fn validate_ip(ip: &str) -> Result<IpAddr, String> {
     if trimmed.is_empty() {
         return Err("IP address cannot be empty".to_string());
     }
-    trimmed
+    let parsed = trimmed
         .parse::<IpAddr>()
-        .map_err(|e| format!("Invalid IP address format: {e}"))
+        .map_err(|e| format!("Invalid IP address format: {e}"))?;
+    if !parsed.is_loopback() {
+        return Err("Only loopback IP addresses (127.0.0.1 / ::1) are permitted".to_string());
+    }
+    Ok(parsed)
 }
 
 pub fn validate_domain(domain: &str) -> Result<&str, String> {

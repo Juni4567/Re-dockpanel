@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import { formatSize, formatDate } from "../utils/format";
 import { isDesktopApp } from "../utils/desktop";
 import ProvisionLog from "../components/ProvisionLog";
+import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
 
 interface Backup {
   id: string;
@@ -226,16 +227,15 @@ export default function Backups() {
   return (
     <div className="p-6 lg:p-8">
       {/* Breadcrumb */}
-      <div className="mb-6">
-        <Link
-          to={`/sites/${id}`}
-          className="text-sm text-dark-200 hover:text-dark-50"
-        >
-          {site?.domain || "Site"}
-        </Link>
-        <span className="text-sm text-dark-300 mx-2">/</span>
-        <span className="text-sm text-dark-50 font-medium">Backups</span>
-      </div>
+      <Breadcrumbs
+        items={[
+          { label: "Sites", to: "/sites" },
+          { label: site?.domain || "Site", to: `/sites/${id}`, mono: true },
+          { label: "Backups" },
+        ]}
+        className="mb-3"
+      />
+      {id && <SiteSubNav siteId={id} />}
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">

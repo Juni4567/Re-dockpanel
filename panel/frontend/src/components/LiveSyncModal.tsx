@@ -29,8 +29,6 @@ export default function LiveSyncModal({
   initialMode = "push",
   onClose,
 }: LiveSyncModalProps) {
-  if (!isOpen) return null;
-
   const [mode, setMode] = useState<"push" | "pull">(initialMode);
   const [remoteUrl, setRemoteUrl] = useState(() => {
     return typeof localStorage !== "undefined"
@@ -55,6 +53,8 @@ export default function LiveSyncModal({
   const [progress, setProgress] = useState<ProgressStep[]>([]);
   const [syncResult, setSyncResult] = useState<{ success: boolean; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  if (!isOpen) return null;
 
   const handleTestConnection = async () => {
     if (!remoteUrl.trim()) {

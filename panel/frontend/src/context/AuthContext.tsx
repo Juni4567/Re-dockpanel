@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
-import { api, ApiError } from "../api";
+import { api, getDesktopAuthHeaders } from "../api";
 import { logger } from "../utils/logger";
 
 interface User {
@@ -27,7 +27,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch("/api/auth/me", { credentials: "same-origin" })
+    fetch("/api/auth/me", {
+      credentials: "same-origin",
+      headers: getDesktopAuthHeaders(),
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) setUser(data);
@@ -74,6 +77,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // "Server not found or access denied". Clearing it here stops the leak at
     // the source; `ServerContext` also self-heals a browser that is already dirty.
     localStorage.removeItem("dp-active-server");
+    localStorage.removeItem("dockpanel-sync-token");
+    localStorage.removeItem("dockpanel-sync-url");
+    sessionStorage.removeItem("dp:passkey-return");
     setUser(null);
   };
 

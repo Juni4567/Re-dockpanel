@@ -57,6 +57,28 @@ export class ApiError extends Error {
   }
 }
 
+export function getDesktopAuthHeaders(): Record<string, string> {
+  if (typeof window !== "undefined") {
+    const token = (window as unknown as { __DOCKPANEL_TOKEN__?: string }).__DOCKPANEL_TOKEN__;
+    if (token) {
+      return { Authorization: `Bearer ${token}` };
+    }
+  }
+  return {};
+}
+
+/** Appends ?token=... for EventSource/SSE endpoints in Desktop mode. */
+export function withDesktopToken(url: string): string {
+  if (typeof window !== "undefined") {
+    const token = (window as unknown as { __DOCKPANEL_TOKEN__?: string }).__DOCKPANEL_TOKEN__;
+    if (token) {
+      const sep = url.includes("?") ? "&" : "?";
+      return `${url}${sep}token=${encodeURIComponent(token)}`;
+    }
+  }
+  return url;
+}
+
 async function request<T = unknown>(
   path: string,
   options?: RequestInit
@@ -65,8 +87,9 @@ async function request<T = unknown>(
   const method = (options?.method || "GET").toUpperCase();
   const headers: Record<string, string> = {
     "X-Requested-With": "DockPanel",
+    ...getDesktopAuthHeaders(),
   };
-  if (options?.body) headers["Content-Type"] = "application/json";
+  if (options?.body !== undefined) headers["Content-Type"] = "application/json";
 
   // Multi-server: attach X-Server-Id header if a server is selected
   const serverId = localStorage.getItem("dp-active-server");
@@ -105,6 +128,8 @@ async function request<T = unknown>(
       (data as { code?: string }).code === CODE_SESSION_INVALID &&
       !PUBLIC_PATHS.has(window.location.pathname)
     ) {
+      localStorage.removeItem("dockpanel-sync-token");
+      localStorage.removeItem("dockpanel-sync-url");
       window.location.href = "/login";
     }
     throw new ApiError(
@@ -163,6 +188,10 @@ function uploadWithProgress<T = unknown>(
     xhr.open("POST", `${BASE}${path}`, true);
     xhr.setRequestHeader("Content-Type", "application/json");
     xhr.setRequestHeader("X-Requested-With", "DockPanel");
+    const desktopHeaders = getDesktopAuthHeaders();
+    if (desktopHeaders.Authorization) {
+      xhr.setRequestHeader("Authorization", desktopHeaders.Authorization);
+    }
 
     const serverId = localStorage.getItem("dp-active-server");
     if (serverId) xhr.setRequestHeader("X-Server-Id", serverId);
@@ -245,19 +274,22 @@ function uploadWithProgress<T = unknown>(
 }
 
 export const api = {
-  get: <T = unknown>(path: string) => request<T>(path),
-  post: <T = unknown>(path: string, body?: unknown) =>
+  get: <T = unknown>(path: string, options?: { signal?: AbortSignal }) =>
+    request<T>(path, { signal: options?.signal }),
+  post: <T = unknown>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
     request<T>(path, {
       method: "POST",
-      body: body ? JSON.stringify(body) : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: options?.signal,
     }),
-  put: <T = unknown>(path: string, body?: unknown) =>
+  put: <T = unknown>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
     request<T>(path, {
       method: "PUT",
-      body: body ? JSON.stringify(body) : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: options?.signal,
     }),
-  delete: <T = unknown>(path: string) =>
-    request<T>(path, { method: "DELETE" }),
+  delete: <T = unknown>(path: string, options?: { signal?: AbortSignal }) =>
+    request<T>(path, { method: "DELETE", signal: options?.signal }),
   upload: <T = unknown>(
     path: string,
     body: unknown,

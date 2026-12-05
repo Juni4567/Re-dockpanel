@@ -430,21 +430,18 @@ export default function Telemetry() {
   // Phase 4 W4: poll /update/status while applying so the modal reflects
   // live progress. Stops when the state transitions out of in_flight.
   useEffect(() => {
-    if (!showApplyProgress) return;
+    if (!showApplyProgress || (updateState && updateState.state !== "in_flight")) return;
     const tick = async () => {
-      await loadUpdateState();
-      await loadSnapshots();
+      try {
+        await loadUpdateState();
+        await loadSnapshots();
+      } catch {
+        // Ignore transient poll errors; next tick will retry
+      }
     };
     const interval = setInterval(tick, 2000);
     return () => clearInterval(interval);
-  }, [showApplyProgress]);
-
-  useEffect(() => {
-    if (showApplyProgress && updateState && updateState.state !== "in_flight") {
-      // Update flow reached a terminal state — leave the modal open so
-      // the operator can read the outcome, but stop polling.
-    }
-  }, [updateState, showApplyProgress]);
+  }, [showApplyProgress, updateState?.state]);
 
   const flash = (text: string, type: string) => {
     setMessage({ text, type });

@@ -559,8 +559,13 @@ pub async fn copy_entry(from: &Path, to: &Path) -> Result<(), String> {
     if !from.exists() {
         return Err("Source does not exist".into());
     }
-    if to.exists() {
+    if tokio::fs::symlink_metadata(to).await.is_ok() {
         return Err("Destination already exists".into());
+    }
+    if let Ok(meta) = tokio::fs::symlink_metadata(from).await {
+        if meta.file_type().is_symlink() {
+            return Err("Copying symlinks is not allowed".into());
+        }
     }
     if let Some(parent) = to.parent() {
         if !parent.exists() {
@@ -601,13 +606,18 @@ pub async fn chmod_entry(path: &Path, mode_str: &str, recursive: bool) -> Result
     }
 
     let trimmed = mode_str.trim();
-    if !trimmed.chars().all(|c| ('0'..='7').contains(&c)) || trimmed.len() < 3 || trimmed.len() > 4 {
-        return Err("Invalid permissions mode format (must be 3 or 4 octal digits, e.g. 0755, 0644)".into());
+    let valid_mode = match trimmed.len() {
+        3 => trimmed.chars().all(|c| ('0'..='7').contains(&c)),
+        4 => trimmed.starts_with('0') && trimmed[1..].chars().all(|c| ('0'..='7').contains(&c)),
+        _ => false,
+    };
+    if !valid_mode {
+        return Err("Invalid permissions mode (must be 000-777 or 0000-0777; SUID/SGID/sticky bits are forbidden)".into());
     }
 
     let mut cmd = crate::safe_cmd::safe_command("chmod");
     if recursive && path.is_dir() {
-        cmd.arg("-R");
+        cmd.args(["-R", "-P"]);
     }
     cmd.arg(trimmed).arg(path.to_string_lossy().as_ref());
 
@@ -630,10 +640,18 @@ pub async fn chown_entry(path: &Path, owner: &str, recursive: bool) -> Result<()
     if !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ':') {
         return Err("Invalid owner format".into());
     }
+    let allowed_owner = trimmed == "www-data:www-data"
+        || trimmed == "www-data"
+        || trimmed.starts_with("dockpanel-");
+    if !allowed_owner {
+        return Err("Owner must be www-data:www-data or a site SFTP account".into());
+    }
 
     let mut cmd = crate::safe_cmd::safe_command("chown");
     if recursive && path.is_dir() {
-        cmd.arg("-R");
+        cmd.args(["-R", "-h"]);
+    } else {
+        cmd.arg("-h");
     }
     cmd.arg(trimmed).arg(path.to_string_lossy().as_ref());
 

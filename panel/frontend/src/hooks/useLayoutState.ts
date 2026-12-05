@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
-import { api } from "../api";
+import { api, withDesktopToken } from "../api";
 import { navGroups, isNavVisible, type NavGroup } from "../data/navItems";
 
 const themeOrder = ["terminal", "midnight", "ember", "arctic", "clean", "clean-dark"] as const;
@@ -174,7 +174,7 @@ export function useLayoutState(): LayoutState {
 
   // SSE connection for real-time notification delivery
   useEffect(() => {
-    const es = new EventSource("/api/notifications/stream");
+    const es = new EventSource(withDesktopToken("/api/notifications/stream"));
     es.onmessage = (event) => {
       // Refresh unread count on any new notification
       api.get<{ count: number }>("/notifications/unread-count")

@@ -5,6 +5,7 @@ mod cleanup;
 mod databases;
 mod downloads;
 mod files;
+mod frameworks;
 mod git_repo;
 mod hosts_manager;
 pub mod live_sync;
@@ -147,7 +148,20 @@ async fn create_site_handler(
         .and_then(|v| v.as_u64())
         .and_then(|p| u16::try_from(p).ok());
     let cms = payload.get("cms").and_then(|v| v.as_str());
+    let cms_version = payload.get("cms_version").and_then(|v| v.as_str()).map(|s| s.to_string());
     let preset = payload.get("php_preset").and_then(|v| v.as_str());
+    let req_upload_mb = payload
+        .get("max_upload_mb")
+        .and_then(|v| v.as_i64())
+        .map(|v| v as i32);
+    let req_memory_mb = payload
+        .get("php_memory_mb")
+        .and_then(|v| v.as_i64())
+        .map(|v| v as i32);
+    let req_workers = payload
+        .get("php_max_workers")
+        .and_then(|v| v.as_i64())
+        .map(|v| v as i32);
     let connect_existing = payload
         .get("connect_existing")
         .and_then(|v| v.as_bool())
@@ -175,9 +189,24 @@ async fn create_site_handler(
     }
 
     match state.create_site_with_options(domain, Some(runtime), php, custom_root, app_command, proxy_port) {
-        Ok(site) => {
+        Ok(mut site) => {
+            let effective_preset = cms.or(preset).unwrap_or("generic");
             if let Some(p) = cms.or(preset).filter(|s| !s.is_empty() && *s != "generic") {
                 state.update_site_preset(&site.id, p);
+            }
+            let (def_upload, def_mem, def_workers) = match (runtime, effective_preset) {
+                ("php", "wordpress") => (128, 256, 8),
+                ("php", "laravel") => (64, 256, 8),
+                ("php", "codeigniter") => (64, 128, 6),
+                _ => (64, 256, 4),
+            };
+            if let Ok(updated) = state.update_site_limits(
+                &site.id,
+                Some(req_upload_mb.unwrap_or(def_upload)),
+                Some(req_memory_mb.unwrap_or(def_mem)),
+                Some(req_workers.unwrap_or(def_workers)),
+            ) {
+                site = updated;
             }
             let site_dir = state.site_dir(&site);
             let existing_wp = connect_existing && wordpress::inspect_site_folder(&site_dir).is_wordpress;
@@ -185,6 +214,13 @@ async fn create_site_handler(
                 && !existing_wp
                 && site.runtime == "php"
                 && (cms == Some("wordpress") || preset == Some("wordpress"));
+            let wants_framework = !connect_existing
+                && !wants_wp
+                && site.runtime == "php"
+                && matches!(
+                    cms,
+                    Some("laravel" | "codeigniter" | "symfony" | "drupal" | "joomla")
+                );
             let prov_key = format!("site:{}", site.id);
 
             let wp_req = wordpress::InstallWpRequest {
@@ -241,6 +277,22 @@ async fn create_site_handler(
                 let mut bg_wp_req = wp_req;
                 let prov_key_bg = prov_key.clone();
                 tokio::spawn(async move {
+                    if let Err(e) = frameworks::ensure_php_version_installed(&bg_php, |step, lbl, st, pct| {
+                        bg_state.push_install_progress(&prov_key_bg, step, lbl, st, pct, None, false);
+                    })
+                    .await
+                    {
+                        bg_state.push_install_progress(
+                            &prov_key_bg,
+                            "complete",
+                            &format!("PHP {} install failed: {}", bg_php, e),
+                            "error",
+                            None,
+                            Some(&e),
+                            true,
+                        );
+                        return;
+                    }
                     let use_mariadb = bg_wp_req.db_engine.as_deref() == Some("mariadb");
                     if use_mariadb {
                         if bg_state.get_mariadb_port().is_none() {
@@ -432,6 +484,154 @@ async fn create_site_handler(
                             );
                         }
                     }
+                });
+
+                let fresh = state.get_site(&site.id).unwrap_or(site);
+                return Json(fresh).into_response();
+            }
+
+            if stream && !connect_existing && !wants_wp {
+                state.push_install_progress(
+                    &prov_key,
+                    "dir",
+                    &format!("Created local site folder: {}", site_dir.display()),
+                    "done",
+                    None,
+                    None,
+                    false,
+                );
+                state.push_install_progress(
+                    &prov_key,
+                    "hosts",
+                    &format!("Registered {} in Windows hosts & local SSL", site.domain),
+                    "done",
+                    None,
+                    None,
+                    false,
+                );
+
+                let bg_state = state.clone();
+                let bg_site_id = site.id.clone();
+                let bg_domain = site.domain.clone();
+                let bg_runtime = site.runtime.clone();
+                let bg_php = site.php_version.clone();
+                let bg_app_cmd = site.app_command.clone();
+                let bg_site_dir = site_dir.clone();
+                let bg_cms = cms.map(|s| s.to_string());
+                let bg_cms_version = cms_version.clone();
+                let bg_title = payload
+                    .get("site_title")
+                    .or_else(|| payload.get("title"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let bg_db_engine = requested_db_engine.clone();
+                let prov_key_bg = prov_key.clone();
+
+                tokio::spawn(async move {
+                    let mut php_exe_opt: Option<std::path::PathBuf> = None;
+                    if bg_runtime == "php" {
+                        match frameworks::ensure_php_version_installed(&bg_php, |step, lbl, st, pct| {
+                            bg_state.push_install_progress(&prov_key_bg, step, lbl, st, pct, None, false);
+                        })
+                        .await
+                        {
+                            Ok(p) => php_exe_opt = Some(p),
+                            Err(e) => {
+                                bg_state.push_install_progress(
+                                    &prov_key_bg,
+                                    "complete",
+                                    &format!("PHP {} install failed: {}", bg_php, e),
+                                    "error",
+                                    None,
+                                    Some(&e),
+                                    true,
+                                );
+                                return;
+                            }
+                        }
+                    }
+
+                    if wants_framework {
+                        if let (Some(cms_name), Some(php_exe)) = (bg_cms.as_deref(), php_exe_opt.as_deref()) {
+                            let db_port = bg_state.get_mariadb_port();
+                            if let Err(e) = frameworks::install_framework_with_progress(
+                                cms_name,
+                                bg_cms_version.as_deref(),
+                                &bg_site_dir,
+                                &bg_domain,
+                                php_exe,
+                                bg_title.as_deref(),
+                                &bg_db_engine,
+                                db_port,
+                                |step, lbl, st, pct| {
+                                    bg_state.push_install_progress(&prov_key_bg, step, lbl, st, pct, None, false);
+                                },
+                            )
+                            .await
+                            {
+                                bg_state.record_event(
+                                    "install_framework_error",
+                                    "site",
+                                    &bg_domain,
+                                    &format!("{} Install Failed", cms_name),
+                                    &e,
+                                    "critical",
+                                );
+                                bg_state.push_install_progress(
+                                    &prov_key_bg,
+                                    "complete",
+                                    &format!("{} install failed: {}", cms_name, e),
+                                    "error",
+                                    None,
+                                    Some(&e),
+                                    true,
+                                );
+                                return;
+                            }
+                        }
+                    }
+
+                    let _ = bg_state.ensure_site_ssl(&bg_domain);
+                    bg_state.stop_domain_workers(&bg_domain);
+                    let _ = bg_state.start_site(&bg_site_id);
+                    let port = bg_state.get_router_config().active_port;
+                    let url = if port == 80 {
+                        format!("http://{}", bg_domain)
+                    } else {
+                        format!("http://{}:{}", bg_domain, port)
+                    };
+                    let runtime_desc = match bg_runtime.as_str() {
+                        "node" => format!("Node.js ({})", bg_app_cmd.as_deref().unwrap_or("npm start")),
+                        "static" => "Static HTTP".to_string(),
+                        "proxy" => "Reverse Proxy".to_string(),
+                        _ => format!("PHP {}", bg_php),
+                    };
+                    bg_state.record_event(
+                        "create_site",
+                        "site",
+                        &bg_domain,
+                        "Site Created",
+                        &format!("Created local site {} ({})", url, runtime_desc),
+                        "success",
+                    );
+                    bg_state.push_install_progress(
+                        &prov_key_bg,
+                        "runtime",
+                        &format!("Started {} worker & local router", runtime_desc),
+                        "done",
+                        None,
+                        None,
+                        false,
+                    );
+                    bg_state.push_install_progress(
+                        &prov_key_bg,
+                        "complete",
+                        &format!("{} is live at {}", bg_domain, url),
+                        "done",
+                        None,
+                        None,
+                        true,
+                    );
                 });
 
                 let fresh = state.get_site(&site.id).unwrap_or(site);
@@ -10094,8 +10294,25 @@ where
     8080
 }
 
-fn start_embedded_server(state: Arc<AppState>) -> u16 {
-    let (port_tx, port_rx) = std::sync::mpsc::channel::<u16>();
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn start_embedded_server(state: Arc<AppState>) -> (u16, String) {
+    let (port_tx, port_rx) = std::sync::mpsc::channel::<(u16, String)>();
+    let session_token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let token_for_thread = session_token.clone();
 
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -10133,14 +10350,71 @@ fn start_embedded_server(state: Arc<AppState>) -> u16 {
             state.set_api_port(Some(port));
             let _ = state.sync_agent_exposure();
 
-            let api_routes = build_api_router(state.clone());
+            let expected_token = Arc::new(token_for_thread.clone());
+            let auth_layer = axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let expected = expected_token.clone();
+                    async move {
+                        let auth_ok = req
+                            .headers()
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.strip_prefix("Bearer "))
+                            .map(|tok| constant_time_eq(tok.as_bytes(), expected.as_bytes()))
+                            .unwrap_or(false);
+                        let query_ok = if !auth_ok {
+                            req.uri()
+                                .query()
+                                .and_then(|q| {
+                                    q.split('&').find_map(|pair| pair.strip_prefix("token="))
+                                })
+                                .map(|tok| constant_time_eq(tok.as_bytes(), expected.as_bytes()))
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        };
+                        if !auth_ok && !query_ok {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                Json(serde_json::json!({
+                                    "error": "Unauthorized",
+                                    "code": "session_invalid"
+                                })),
+                            )
+                                .into_response();
+                        }
+                        next.run(req).await
+                    }
+                },
+            );
+
+            let api_routes = build_api_router(state.clone()).layer(auth_layer);
+
+            let allowed_origin = format!("http://127.0.0.1:{}", port)
+                .parse::<axum::http::HeaderValue>()
+                .expect("valid loopback origin");
+            let cors = CorsLayer::new()
+                .allow_origin(allowed_origin)
+                .allow_methods([
+                    axum::http::Method::GET,
+                    axum::http::Method::POST,
+                    axum::http::Method::PUT,
+                    axum::http::Method::DELETE,
+                    axum::http::Method::OPTIONS,
+                ])
+                .allow_headers([
+                    header::AUTHORIZATION,
+                    header::CONTENT_TYPE,
+                    header::HeaderName::from_static("x-requested-with"),
+                    header::HeaderName::from_static("x-server-id"),
+                ]);
 
             let app = Router::new()
                 .nest("/api", api_routes)
                 .fallback(static_handler)
-                .layer(CorsLayer::permissive());
+                .layer(cors);
 
-            let _ = port_tx.send(port);
+            let _ = port_tx.send((port, token_for_thread));
 
             // Sample local Windows CPU/RAM/disk metrics every 10s for Dashboard history charts
             {
@@ -10277,7 +10551,8 @@ fn start_embedded_server(state: Arc<AppState>) -> u16 {
         });
     });
 
-    port_rx.recv().expect("Failed to receive port from server thread")
+    let (port, _token) = port_rx.recv().expect("Failed to receive port from server thread");
+    (port, session_token)
 }
 
 fn main() {
@@ -10289,7 +10564,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--server-only") {
         let state = Arc::new(AppState::new());
-        let port = start_embedded_server(state);
+        let (port, _token) = start_embedded_server(state);
         println!("DOCKPANEL_EMBEDDED_PORT={}", port);
         std::thread::park();
         return;
@@ -10304,7 +10579,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState::new());
 
     // Start in-memory embedded HTTP server
-    let port = start_embedded_server(state.clone());
+    let (port, session_token) = start_embedded_server(state.clone());
 
     // Ensure the embedded server is actively accepting connections before creating the webview
     let test_addr = format!("127.0.0.1:{}", port);
@@ -10323,9 +10598,13 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         .with_min_inner_size(LogicalSize::new(1024.0, 600.0))
         .build(&event_loop)?;
 
-    // JavaScript shim injecting window.__DOCKPANEL__ and window.__TAURI__ for desktop detection
-    let init_script = r#"
+    // JavaScript shim injecting window.__DOCKPANEL__, per-session token, and window.__TAURI__
+    let init_script = format!(
+        r#"
         window.__DOCKPANEL__ = true;
+        window.__DOCKPANEL_TOKEN__ = "{token}";"#,
+        token = session_token
+    ) + r#"
         window.__TAURI__ = {
             invoke: function(cmd, args) {
                 return new Promise(function(resolve, reject) {
@@ -10384,6 +10663,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
 
         console.log("DockPanel Desktop (Pure Rust Edition) connected to embedded engine.");
     "#;
+    let init_script = &init_script;
 
     let target_url = format!("http://127.0.0.1:{}/", port);
 

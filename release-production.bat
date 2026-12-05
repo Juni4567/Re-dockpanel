@@ -184,9 +184,9 @@ if errorlevel 1 (
 )
 if exist "desktop\installer\DockPanel-Desktop-Setup.exe" set "SETUP_ASSET=desktop\installer\DockPanel-Desktop-Setup.exe"
 
-REM --- 6. Commit & push all changes ---
-echo [5/6] Staging, committing, and pushing all changes...
-git add -A
+REM --- 6. Commit & push release manifest changes (never `git add -A`) ---
+echo [5/6] Staging, committing, and pushing release files...
+git add -- CHANGELOG.md panel\frontend\package.json desktop\installer\setup.iss desktop\dockpanel-app\Cargo.toml desktop\dockpanel-cli\Cargo.toml desktop\dockpanel-runtime\Cargo.toml desktop\host-helper\Cargo.toml panel\agent\Cargo.toml panel\backend\Cargo.toml panel\cli\Cargo.toml panel\mcp\Cargo.toml
 git diff --cached --quiet
 if errorlevel 1 (
     git commit -m "chore(release): %TAG%"
@@ -201,8 +201,27 @@ if errorlevel 1 (
     exit /b 1
 )
 
-REM --- 7. Create GitHub Release with bumped version and commit-title changelog ---
-echo [6/6] Creating GitHub Release %TAG%...
+REM --- 7. Append SHA-256 checksums & Create GitHub Release ---
+echo [6/6] Computing SHA-256 checksums and creating GitHub Release %TAG%...
+powershell -NoProfile -Command ^
+    "$notesPath = $env:NOTES_FILE;" ^
+    "$setupAsset = $env:SETUP_ASSET;" ^
+    "$binAsset = 'desktop\installer\bin\dockpanel.exe';" ^
+    "$extra = \"`n## Checksums (SHA-256)`n\";" ^
+    "if ($setupAsset -and (Test-Path $setupAsset)) {" ^
+    "  $h = (Get-FileHash -Path $setupAsset -Algorithm SHA256).Hash.ToUpper();" ^
+    "  $extra += \"- ``DockPanel-Desktop-Setup.exe``: ``$h```n\";" ^
+    "}" ^
+    "if (Test-Path $binAsset) {" ^
+    "  $h2 = (Get-FileHash -Path $binAsset -Algorithm SHA256).Hash.ToUpper();" ^
+    "  $extra += \"- ``dockpanel.exe``: ``$h2```n\";" ^
+    "}" ^
+    "Add-Content -Path $notesPath -Value $extra -Encoding UTF8"
+if errorlevel 1 (
+    echo [ERROR] Failed to compute release SHA-256 checksums.
+    exit /b 1
+)
+
 if defined SETUP_ASSET (
     gh release create "%TAG%" "desktop\installer\bin\dockpanel.exe" "%SETUP_ASSET%" --title "%TAG%" --notes-file "%NOTES_FILE%"
 ) else (

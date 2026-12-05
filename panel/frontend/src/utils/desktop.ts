@@ -70,8 +70,8 @@ export async function openDesktopFolder(domain: string): Promise<boolean> {
   try {
     const tauri = typeof window !== "undefined" ? (window as any).__TAURI__ : undefined;
     if (!tauri) {
-      console.log(`[Desktop Fallback] Open folder: ${path}`);
-      return true;
+      console.warn(`[Desktop Fallback] Open folder unavailable outside desktop shell: ${path}`);
+      return false;
     }
     await invokeDesktop("open_folder", { path });
     return true;
@@ -103,8 +103,8 @@ export async function openDesktopVSCode(domain: string): Promise<boolean> {
   try {
     const tauri = typeof window !== "undefined" ? (window as any).__TAURI__ : undefined;
     if (!tauri) {
-      console.log(`[Desktop Fallback] Open VS Code: ${path}`);
-      return true;
+      console.warn(`[Desktop Fallback] Open VS Code unavailable outside desktop shell: ${path}`);
+      return false;
     }
     await invokeDesktop("open_vscode", { path });
     return true;

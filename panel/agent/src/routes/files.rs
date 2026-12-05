@@ -384,8 +384,17 @@ async fn copy_entry(
         for src in sources {
             let safe_from = files::resolve_safe_child(&domain, src)
                 .map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
-            let filename = safe_from.file_name().ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid filename"))?;
-            let safe_to = safe_dest_dir.join(filename);
+            let filename = safe_from
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid filename"))?;
+            let rel_dest = if dest_dir.trim().is_empty() || dest_dir.trim() == "/" || dest_dir.trim() == "." {
+                filename.to_string()
+            } else {
+                format!("{}/{}", dest_dir.trim_end_matches('/'), filename)
+            };
+            let safe_to = files::resolve_safe_path(&domain, &rel_dest)
+                .map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
             files::copy_entry(&safe_from, &safe_to)
                 .await
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;

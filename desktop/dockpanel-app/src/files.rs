@@ -41,9 +41,19 @@ pub fn resolve_safe_path(base_dir: &Path, rel_path: &str) -> Result<PathBuf, Str
         }
     }
 
-    if let (Ok(canon_base), Ok(canon_target)) = (base_dir.canonicalize(), resolved.canonicalize()) {
-        if !canon_target.starts_with(&canon_base) {
-            return Err("Path escapes site directory".to_string());
+    if let Ok(canon_base) = base_dir.canonicalize() {
+        // Walk up to the nearest existing ancestor so symlinks/junctions cannot bypass checks for new paths
+        let mut probe = resolved.as_path();
+        while !probe.exists() {
+            match probe.parent() {
+                Some(p) => probe = p,
+                None => break,
+            }
+        }
+        if let Ok(canon_probe) = probe.canonicalize() {
+            if !canon_probe.starts_with(&canon_base) {
+                return Err("Path escapes site directory".to_string());
+            }
         }
     }
     Ok(resolved)

@@ -193,7 +193,18 @@ pub async fn download_and_launch_update(state: &AppState) -> Result<serde_json::
         .as_str()
         .ok_or_else(|| "No DockPanel-Desktop-Setup.exe asset attached to release".to_string())?
         .to_string();
-    let expected_sha = info["expected_sha256"].as_str().map(String::from);
+    let expected_sha = info["expected_sha256"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .ok_or_else(|| "Release is missing SHA-256 checksum; refusing unverified installer".to_string())?;
+
+    if !download_url.starts_with("https://github.com/")
+        && !download_url.starts_with("https://objects.githubusercontent.com/")
+    {
+        return Err("Refusing update download from untrusted host".to_string());
+    }
 
     let dest_dir = updates_cache_dir();
     std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
@@ -202,14 +213,12 @@ pub async fn download_and_launch_update(state: &AppState) -> Result<serde_json::
     downloads::download_with_progress(&download_url, &installer_path, 300, |_| {}).await?;
 
     let actual_sha = downloads::sha256_file_hex(&installer_path)?.to_ascii_uppercase();
-    if let Some(ref exp) = expected_sha {
-        if !actual_sha.eq_ignore_ascii_case(exp) {
-            let _ = std::fs::remove_file(&installer_path);
-            return Err(format!(
-                "Installer SHA-256 verification failed (expected {}, got {})",
-                exp, actual_sha
-            ));
-        }
+    if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
+        let _ = std::fs::remove_file(&installer_path);
+        return Err(format!(
+            "Installer SHA-256 verification failed (expected {}, got {})",
+            expected_sha, actual_sha
+        ));
     }
 
     #[cfg(windows)]
@@ -224,7 +233,7 @@ pub async fn download_and_launch_update(state: &AppState) -> Result<serde_json::
         "version": version,
         "installer_path": installer_path.to_string_lossy().to_string(),
         "sha256": actual_sha,
-        "sha256_verified": expected_sha.is_some(),
+        "sha256_verified": true,
     }))
 }
 

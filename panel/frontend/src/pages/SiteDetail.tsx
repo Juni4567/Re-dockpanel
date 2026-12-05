@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useNavigate, Link, useSearchParams } from "react-router-dom";
-import { api, ApiError } from "../api";
+import { api, ApiError, withDesktopToken } from "../api";
 import { formatDate } from "../utils/format";
 import { statusColors, runtimeLabelsDetailed as runtimeLabels } from "../constants";
 import { PrereqCallout, useDnsPrereq, prereqBlocks } from "../components/Prerequisite";
@@ -15,6 +15,8 @@ import { buildSiteExternalUrl } from "../components/PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
 import { useAuth } from "../context/AuthContext";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
+import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
+import { WordPressPanel } from "./WordPress";
 
 interface Site {
   id: string;
@@ -373,7 +375,11 @@ export default function SiteDetail() {
       .catch(() => {});
   };
 
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeSiteTab: "overview" | "wordpress" =
+    searchParams.get("tab") === "wordpress" && site?.php_preset === "wordpress"
+      ? "wordpress"
+      : "overview";
 
   useEffect(() => {
     const tab = searchParams.get("tab");
@@ -416,7 +422,7 @@ export default function SiteDetail() {
     if (!showAccessLogs || !liveLogs || !id) return;
 
     if (isDesktopApp()) {
-      const es = new EventSource(`/api/sites/${id}/logs/stream?type=${logType}&lines=200`);
+      const es = new EventSource(withDesktopToken(`/api/sites/${id}/logs/stream?type=${logType}&lines=200`));
       const applyLines = (text: string) => {
         if (logType === "access") setAccessLogs(text);
         else if (logType === "error") setErrorLogs(text);
@@ -800,14 +806,13 @@ export default function SiteDetail() {
 
   return (
     <div className="p-6 lg:p-8">
-      {/* Breadcrumb */}
-      <div className="mb-6">
-        <Link to="/sites" className="text-sm text-dark-200 hover:text-dark-100">
-          Sites
-        </Link>
-        <span className="text-sm text-dark-300 mx-2">/</span>
-        <span className="text-sm text-dark-50 font-medium font-mono">{site.domain}</span>
-      </div>
+      <Breadcrumbs
+        items={[
+          { label: "Sites", to: "/sites" },
+          { label: site.domain, mono: true },
+          ...(activeSiteTab === "wordpress" ? [{ label: "WordPress" }] : []),
+        ]}
+      />
 
       {/* Header */}
       <div className="flex items-start justify-between mb-6">
@@ -945,16 +950,21 @@ export default function SiteDetail() {
               {/* Install / Manage WordPress */}
               {(!site?.runtime || site.runtime === "php" || site.runtime === "static") && (
                 site?.php_preset === "wordpress" ? (
-                  <Link
-                    to={`/sites/${id}/wordpress`}
-                    className="px-4 py-2 bg-[#0073aa] hover:bg-[#005177] text-white rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 shadow-sm"
-                    title="Manage WordPress Toolkit"
+                  <button
+                    type="button"
+                    onClick={() => setSearchParams(activeSiteTab === "wordpress" ? {} : { tab: "wordpress" })}
+                    className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-1.5 shadow-sm ${
+                      activeSiteTab === "wordpress"
+                        ? "bg-dark-700 text-dark-50 hover:bg-dark-600"
+                        : "bg-[#0073aa] hover:bg-[#005177] text-white"
+                    }`}
+                    title={activeSiteTab === "wordpress" ? "Back to Site Overview" : "Manage WordPress inside this site"}
                   >
                     <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
                       <path d="M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 10-10S17.514 2 12 2zm0 2c1.67 0 3.214.52 4.488 1.401L5.401 16.488A7.957 7.957 0 0 1 4 12c0-4.411 3.589-8 8-8zm0 16c-1.67 0-3.214-.52-4.488-1.401L18.599 7.512A7.957 7.957 0 0 1 20 12c0 4.411-3.589 8-8 8z" />
                     </svg>
-                    WordPress
-                  </Link>
+                    {activeSiteTab === "wordpress" ? "Site Overview" : "WordPress"}
+                  </button>
                 ) : (
                   <button
                     onClick={() => setShowInstallWpModal(true)}
@@ -1099,6 +1109,18 @@ export default function SiteDetail() {
           />
         )}
       </div>
+
+      <SiteSubNav
+        siteId={id!}
+        isWordPress={site.php_preset === "wordpress"}
+        activeSection={activeSiteTab}
+        onSelectTab={(tab) => setSearchParams(tab === "wordpress" ? { tab: "wordpress" } : {})}
+      />
+
+      {activeSiteTab === "wordpress" ? (
+        <WordPressPanel siteId={id} embedded />
+      ) : (
+        <>
       {/* Disabled banner */}
       {site.enabled === false && (
         <div className="mb-4 px-4 py-3 rounded-lg text-sm bg-warn-500/10 text-warn-500 border border-warn-500/20 flex items-center justify-between">
@@ -1834,9 +1856,10 @@ export default function SiteDetail() {
         </Link>
         {(!site.runtime || site.runtime === "php" || site.runtime === "static" || site.php_preset === "wordpress") && (
           site.php_preset === "wordpress" ? (
-            <Link
-              to={`/sites/${id}/wordpress`}
-              className="bg-dark-800 rounded-lg border border-dark-500 p-5 hover:border-accent-400 hover:shadow-sm transition-all group"
+            <button
+              type="button"
+              onClick={() => setSearchParams({ tab: "wordpress" })}
+              className="bg-dark-800 rounded-lg border border-dark-500 p-5 hover:border-accent-400 hover:shadow-sm transition-all group text-left"
             >
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-accent-500/10 rounded-lg text-accent-400 group-hover:bg-accent-500/20 transition-colors">
@@ -1849,7 +1872,7 @@ export default function SiteDetail() {
                   <p className="text-xs text-dark-200">Manage WP</p>
                 </div>
               </div>
-            </Link>
+            </button>
           ) : (
             <button
               onClick={() => setShowInstallWpModal(true)}
@@ -3610,6 +3633,8 @@ export default function SiteDetail() {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* The SSL message used to render here — at the bottom of the whole page,
           far below the SSL card whose buttons produce it. It now renders inside
@@ -3621,7 +3646,10 @@ export default function SiteDetail() {
           onClose={() => setShowInstallWpModal(false)}
           siteId={id!}
           domain={site.domain}
-          onSuccess={fetchSite}
+          onSuccess={() => {
+            fetchSite();
+            setSearchParams({ tab: "wordpress" });
+          }}
         />
       )}
       {site && (

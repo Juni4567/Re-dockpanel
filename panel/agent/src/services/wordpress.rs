@@ -1221,7 +1221,7 @@ pub async fn db_info(domain: &str) -> Result<serde_json::Value, String> {
     }))
 }
 
-/// Run an arbitrary WP-CLI command in the site's directory safely.
+/// Run a safe, allowlisted WP-CLI command in the site's directory.
 /// Returns (success, output).
 pub async fn run_cli(domain: &str, command: &str) -> Result<(bool, String), String> {
     let clean = command.trim();
@@ -1234,6 +1234,33 @@ pub async fn run_cli(domain: &str, command: &str) -> Result<(bool, String), Stri
     let parts: Vec<&str> = clean.split_whitespace().collect();
     if parts.is_empty() {
         return Err("Command is empty".to_string());
+    }
+
+    // Security: reject dangerous subcommands and flags that allow arbitrary PHP/shell/DB/file execution
+    const ALLOWED_SUBCOMMANDS: &[&str] = &[
+        "cache", "transient", "rewrite", "cron", "plugin", "theme", "option",
+        "core", "user", "media", "post", "comment", "taxonomy", "term",
+        "menu", "widget", "sidebar", "role", "cap", "maintenance-mode",
+        "search-replace", "language",
+    ];
+    let subcmd = parts[0].to_ascii_lowercase();
+    if !ALLOWED_SUBCOMMANDS.contains(&subcmd.as_str()) {
+        return Err(format!(
+            "WP-CLI subcommand '{}' is not permitted via the web terminal",
+            parts[0]
+        ));
+    }
+    for part in &parts {
+        let lower = part.to_ascii_lowercase();
+        if lower.starts_with("--require")
+            || lower.starts_with("--exec")
+            || lower.starts_with("--ssh")
+            || lower.starts_with("--path")
+            || lower.starts_with("--url")
+            || lower == "--allow-root"
+        {
+            return Err(format!("Flag '{}' is not permitted", part));
+        }
     }
 
     ensure_cli().await?;
