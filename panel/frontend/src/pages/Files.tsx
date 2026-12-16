@@ -4,7 +4,7 @@ import { api, withDesktopToken } from "../api";
 import { isDesktopApp } from "../utils/desktop";
 import { UPLOAD_MAX_FILE_BYTES, uploadTooLargeMessage } from "../constants";
 import { showGlobalNotification } from "../context/NotificationContext";
-import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
+import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Modal from "../components/Modal";
 import { formatDate as formatDateShared, formatSize as formatSizeShared } from "../utils/format";
@@ -714,24 +714,16 @@ export default function Files() {
   };
 
   return (
-    <div className="p-6 lg:p-8 flex flex-col min-h-screen">
-      {/* Top Header / Breadcrumbs */}
+    <SiteWorkspaceShell
+      siteId={id || ""}
+      site={site}
+      activeSection="files"
+      isWordPress={site?.php_preset === "wordpress"}
+      onSiteStatusChange={(s) => setSite((prev) => (prev ? { ...prev, status: s } : prev))}
+      className="flex flex-col min-h-screen"
+    >
+      {/* File Manager Toolbar */}
       <div className="mb-4">
-        <Breadcrumbs
-          items={[
-            { label: "Sites", to: "/sites" },
-            { label: site?.domain || "Site", to: `/sites/${id}`, mono: true },
-            { label: "Files" },
-          ]}
-          className="mb-3"
-        />
-        {id && (
-          <SiteSubNav
-            siteId={id}
-            isWordPress={site?.php_preset === "wordpress"}
-            activeSection="files"
-          />
-        )}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">
@@ -2082,6 +2074,6 @@ export default function Files() {
           onCancel={() => setPendingDiscardAction(null)}
         />
       )}
-    </div>
+    </SiteWorkspaceShell>
   );
 }

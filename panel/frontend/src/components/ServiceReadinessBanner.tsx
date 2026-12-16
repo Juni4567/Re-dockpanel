@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { isDesktopApp } from "../utils/desktop";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
+import { MetricInfoTip } from "./FieldHelp";
 
 export interface SystemServiceItem {
   id: string;
@@ -23,49 +24,64 @@ export interface ServicesStatusPayload {
   services: SystemServiceItem[];
 }
 
-function statusPillClasses(status: string): {
-  wrap: string;
+function statusIndicator(status: string): {
   dot: string;
+  chip: string;
   label: string;
 } {
   switch (status) {
     case "ready":
       return {
-        wrap: "bg-emerald-500/10 border-emerald-500/30 text-emerald-300",
         dot: "bg-emerald-400",
+        chip: "text-dark-200 hover:text-dark-50 hover:bg-dark-800/90 border-dark-700/80",
         label: "Ready",
       };
     case "starting":
       return {
-        wrap: "bg-amber-500/15 border-amber-500/35 text-amber-200",
         dot: "bg-amber-400 animate-ping",
+        chip: "text-amber-200 bg-amber-500/10 border-amber-500/30",
         label: "Starting...",
       };
     case "error":
       return {
-        wrap: "bg-danger-500/15 border-danger-500/35 text-danger-300",
         dot: "bg-danger-400",
+        chip: "text-danger-300 bg-danger-500/10 border-danger-500/30",
         label: "Error",
       };
     case "stopped":
       return {
-        wrap: "bg-warn-500/15 border-warn-500/35 text-warn-300",
         dot: "bg-warn-400",
+        chip: "text-warn-300 bg-warn-500/10 border-warn-500/30",
         label: "Stopped",
       };
     case "standby":
       return {
-        wrap: "bg-dark-800 border-dark-600 text-dark-300",
         dot: "bg-dark-400",
+        chip: "text-dark-300 border-dark-700/70",
         label: "Standby",
       };
     case "not_installed":
     default:
       return {
-        wrap: "bg-dark-800/70 border-dark-700 text-dark-400",
         dot: "bg-dark-500",
+        chip: "text-dark-400 border-dark-700/60",
         label: "Not Installed",
       };
+  }
+}
+
+function serviceRoute(id: string): string | null {
+  switch (id) {
+    case "mariadb":
+      return "/databases";
+    case "php":
+      return "/sites";
+    case "mail_catcher":
+      return "/mail";
+    case "redis":
+      return "/settings?tab=services";
+    default:
+      return null;
   }
 }
 
@@ -84,20 +100,43 @@ export function ServiceReadinessView({
   onStartMariaDb?: () => void;
   onRefresh?: () => void;
 }) {
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!popoverOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!popoverRef.current?.contains(e.target as Node)) setPopoverOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPopoverOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [popoverOpen]);
+
   const mdb = data.services.find((s) => s.id === "mariadb");
   const needsMariaDbStart = Boolean(mdb && (mdb.status === "stopped" || mdb.status === "error"));
+  const readyCount = data.services.filter((s) => s.status === "ready").length;
+  const totalCount = data.services.length;
+  const hasAttention = data.initializing || needsMariaDbStart || data.services.some((s) => s.status === "error");
 
-  if (collapsed && !data.initializing && !needsMariaDbStart) {
+  // Compact floating pill when collapsed & healthy
+  if (collapsed && !hasAttention) {
     return (
       <div className="px-4 lg:px-6 pt-2 flex justify-end">
         <button
           type="button"
           onClick={onToggleCollapse}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-dark-900/90 border border-emerald-500/30 text-emerald-300 hover:bg-dark-800 transition-colors"
           title={data.summary}
         >
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-          System Ready ({data.services.filter((s) => s.status === "ready").length}/{data.services.length})
+          System Ready ({readyCount}/{totalCount})
         </button>
       </div>
     );
@@ -105,44 +144,96 @@ export function ServiceReadinessView({
 
   return (
     <div
+      ref={popoverRef}
       role="status"
       aria-live="polite"
-      className={`border-b px-4 lg:px-6 py-2.5 transition-colors ${
+      className={`relative border-b px-4 lg:px-6 py-1.5 transition-colors ${
         data.initializing
           ? "bg-amber-500/10 border-amber-500/30"
           : needsMariaDbStart
           ? "bg-warn-500/10 border-warn-500/30"
-          : "bg-dark-900/70 border-dark-700/70"
+          : "bg-dark-900/75 border-dark-700/70"
       }`}
     >
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-2 min-w-0">
-          {data.initializing ? (
-            <span className="w-4 h-4 border-2 border-amber-400 border-t-transparent rounded-full animate-spin shrink-0" />
-          ) : needsMariaDbStart ? (
-            <span className="w-2.5 h-2.5 rounded-full bg-warn-400 shrink-0" />
-          ) : (
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" />
-          )}
-          <span
-            className={`text-xs font-semibold ${
-              data.initializing
-                ? "text-amber-200"
-                : needsMariaDbStart
-                ? "text-warn-300"
-                : "text-emerald-300"
-            }`}
+      {/* Single-line sleek telemetry strip */}
+      <div className="flex items-center justify-between gap-2 min-h-[28px]">
+        {/* Left: Status badge + inline compact service chips */}
+        <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            onClick={() => setPopoverOpen((v) => !v)}
+            aria-expanded={popoverOpen}
+            className="inline-flex items-center gap-1.5 shrink-0 text-xs font-medium hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 rounded px-1 -mx-1"
+            title="Inspect local services"
           >
-            {data.initializing
-              ? "Starting Services"
-              : needsMariaDbStart
-              ? "Database Offline"
-              : "System Ready"}
-          </span>
-          <span className="text-xs text-dark-300 truncate">{data.summary}</span>
+            {data.initializing ? (
+              <span className="w-3.5 h-3.5 border-2 border-amber-400 border-t-transparent rounded-full animate-spin shrink-0" />
+            ) : needsMariaDbStart ? (
+              <span className="w-2 h-2 rounded-full bg-warn-400 shrink-0" />
+            ) : (
+              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+            )}
+            <span
+              className={`font-semibold whitespace-nowrap ${
+                data.initializing
+                  ? "text-amber-200"
+                  : needsMariaDbStart
+                  ? "text-warn-300"
+                  : "text-emerald-300"
+              }`}
+            >
+              {data.initializing
+                ? "Starting Services"
+                : needsMariaDbStart
+                ? "Database Offline"
+                : "System Ready"}
+            </span>
+            <span className="text-[11px] font-mono text-dark-400">
+              {readyCount}/{totalCount}
+            </span>
+          </button>
+
+          <span className="h-3.5 w-px bg-dark-700 shrink-0 hidden sm:inline-block" aria-hidden="true" />
+
+          {/* Compact single-row service chips */}
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            {data.services.map((svc) => {
+              const st = statusIndicator(svc.status);
+              const portLabel = svc.port ? ` :${svc.port}` : "";
+              const statusText =
+                svc.status === "ready" && portLabel
+                  ? `Ready${portLabel}`
+                  : svc.status === "ready" && svc.active_workers !== undefined
+                  ? `Ready (${svc.active_workers} active)`
+                  : st.label;
+
+              const chipInner = (
+                <span
+                  title={`${svc.name}: ${svc.detail}`}
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-mono whitespace-nowrap transition-colors ${st.chip}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${st.dot}`} />
+                  <span className="font-medium">{svc.name}</span>
+                  <span className="opacity-75">{statusText}</span>
+                </span>
+              );
+
+              const href = serviceRoute(svc.id);
+              return href ? (
+                <Link key={svc.id} to={href} className="shrink-0">
+                  {chipInner}
+                </Link>
+              ) : (
+                <span key={svc.id} className="shrink-0">
+                  {chipInner}
+                </span>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        {/* Right: Quick actions, InfoTip, Details popover trigger, Collapse */}
+        <div className="flex items-center gap-1.5 shrink-0">
           {needsMariaDbStart && onStartMariaDb && (
             <button
               type="button"
@@ -150,77 +241,130 @@ export function ServiceReadinessView({
               disabled={startingMariaDb}
               className="px-2.5 py-1 rounded bg-rust-500 hover:bg-rust-600 text-white text-[11px] font-semibold transition-colors disabled:opacity-50"
             >
-              {startingMariaDb ? "Starting MariaDB..." : "Start MariaDB"}
+              {startingMariaDb ? "Starting..." : "Start MariaDB"}
             </button>
           )}
+          <MetricInfoTip
+            label="Local Services Status"
+            description="Live status of the bundled local runtime services powering your sites on this machine."
+            items={[
+              "HTTP Router handles .local / .test domains and HTTPS termination.",
+              "PHP & Workers spawn on-demand per active site to keep RAM low.",
+              "MariaDB provides local databases; Mail Catcher captures outbound SMTP on port 1025.",
+            ]}
+            ctaLabel="Manage Services & Updates"
+            ctaTo="/settings?tab=services"
+          />
           {onRefresh && (
             <button
               type="button"
               onClick={onRefresh}
-              className="px-2 py-1 rounded border border-dark-600 bg-dark-800 hover:bg-dark-700 text-[11px] font-mono text-dark-300 transition-colors"
+              className="p-1 rounded text-dark-400 hover:text-dark-100 hover:bg-dark-800 transition-colors"
               title="Refresh service status"
+              aria-label="Refresh service status"
             >
-              Refresh
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"
+                />
+              </svg>
             </button>
           )}
-          {!data.initializing && (
+          <button
+            type="button"
+            onClick={() => setPopoverOpen((v) => !v)}
+            className="px-2 py-0.5 rounded border border-dark-700 bg-dark-800/80 hover:bg-dark-700 text-[11px] font-mono text-dark-300 hover:text-dark-100 transition-colors hidden md:inline-flex items-center gap-1"
+            aria-expanded={popoverOpen}
+          >
+            <span>Services</span>
+            <svg
+              className={`w-3 h-3 transition-transform ${popoverOpen ? "rotate-180" : ""}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={2}
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+            </svg>
+          </button>
+          {!hasAttention && (
             <button
               type="button"
               onClick={onToggleCollapse}
-              className="px-2 py-1 rounded text-[11px] font-mono text-dark-400 hover:text-dark-100 transition-colors"
+              className="p-1 rounded text-dark-400 hover:text-dark-100 hover:bg-dark-800 transition-colors text-[11px]"
+              title="Minimize status bar"
+              aria-label="Minimize status bar"
             >
-              Hide
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
+              </svg>
             </button>
           )}
         </div>
       </div>
 
-      <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-        {data.services.map((svc) => {
-          const st = statusPillClasses(svc.status);
-          const portLabel = svc.port ? ` :${svc.port}` : "";
-          const badge = (
-            <span
-              key={svc.id}
-              title={`${svc.name}: ${svc.detail}`}
-              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-mono ${st.wrap}`}
+      {/* Expandable Service Inspector Popover */}
+      {popoverOpen && (
+        <div className="absolute left-4 right-4 sm:left-auto sm:right-6 top-full mt-1.5 z-40 sm:w-[440px] rounded-lg border border-dark-600 bg-dark-900 shadow-2xl p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-dark-700">
+            <div>
+              <h3 className="text-xs font-semibold text-dark-50">Local Runtime Services</h3>
+              <p className="text-[11px] text-dark-400 mt-0.5">{data.summary}</p>
+            </div>
+            <Link
+              to="/system"
+              onClick={() => setPopoverOpen(false)}
+              className="text-[11px] font-medium text-rust-400 hover:text-rust-300 shrink-0"
             >
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${st.dot}`} />
-              <span className="font-semibold">{svc.name}</span>
-              <span className="opacity-80">
-                {svc.status === "ready" && portLabel
-                  ? `Ready${portLabel}`
-                  : svc.status === "ready" && svc.active_workers !== undefined
-                  ? `Ready (${svc.active_workers} active)`
-                  : st.label}
-              </span>
-            </span>
-          );
-
-          if (svc.id === "mariadb") {
-            return (
-              <Link key={svc.id} to="/databases" className="hover:opacity-90 transition-opacity">
-                {badge}
-              </Link>
-            );
-          }
-          if (svc.id === "php") {
-            return (
-              <Link key={svc.id} to="/sites" className="hover:opacity-90 transition-opacity">
-                {badge}
-              </Link>
-            );
-          }
-          if (svc.id === "mail_catcher") {
-            return (
-              <Link key={svc.id} to="/mail" className="hover:opacity-90 transition-opacity">
-                {badge}
-              </Link>
-            );
-          }
-          return badge;
-        })}
-      </div>
+              System Telemetry →
+            </Link>
+          </div>
+          <div className="divide-y divide-dark-800">
+            {data.services.map((svc) => {
+              const st = statusIndicator(svc.status);
+              const href = serviceRoute(svc.id);
+              return (
+                <div key={svc.id} className="py-2 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${st.dot}`} />
+                      <span className="text-xs font-semibold text-dark-100">{svc.name}</span>
+                      {svc.port ? (
+                        <span className="text-[10px] font-mono text-dark-400">:{svc.port}</span>
+                      ) : null}
+                    </div>
+                    <p className="text-[11px] text-dark-400 truncate mt-0.5 pl-4">{svc.detail}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {svc.id === "mariadb" && (svc.status === "stopped" || svc.status === "error") && onStartMariaDb ? (
+                      <button
+                        type="button"
+                        onClick={onStartMariaDb}
+                        disabled={startingMariaDb}
+                        className="px-2 py-1 rounded bg-rust-500 hover:bg-rust-600 text-white text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        {startingMariaDb ? "Starting..." : "Start"}
+                      </button>
+                    ) : href ? (
+                      <Link
+                        to={href}
+                        onClick={() => setPopoverOpen(false)}
+                        className="px-2 py-1 rounded bg-dark-800 hover:bg-dark-700 border border-dark-700 text-[11px] text-dark-200"
+                      >
+                        Open
+                      </Link>
+                    ) : (
+                      <span className="text-[11px] font-mono text-dark-400">{st.label}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

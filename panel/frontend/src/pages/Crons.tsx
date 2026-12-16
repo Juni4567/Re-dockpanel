@@ -3,7 +3,7 @@ import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
-import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
+import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
 import type { SiteSummary as Site } from "../types/site";
 
 interface Cron {
@@ -147,26 +147,15 @@ export default function Crons() {
   };
 
   return (
-    <div className="p-6 lg:p-8">
-      {/* Breadcrumb */}
-      <Breadcrumbs
-        items={[
-          { label: "Sites", to: "/sites" },
-          { label: site?.domain || "Site", to: `/sites/${id}`, mono: true },
-          { label: "Cron Jobs" },
-        ]}
-        className="mb-3"
-      />
-      {id && (
-        <SiteSubNav
-          siteId={id}
-          isWordPress={site?.php_preset === "wordpress"}
-          activeSection="crons"
-        />
-      )}
-
+    <SiteWorkspaceShell
+      siteId={id || ""}
+      site={site}
+      activeSection="crons"
+      isWordPress={site?.php_preset === "wordpress"}
+      onSiteStatusChange={(s) => setSite((prev) => (prev ? { ...prev, status: s } : prev))}
+    >
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-dark-700">
         <div>
           <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Cron Jobs</h1>
           <p className="text-sm text-dark-200 font-mono mt-1">{site?.domain}</p>
@@ -459,6 +448,6 @@ export default function Crons() {
           </div>
         )}
       </div>
-    </div>
+    </SiteWorkspaceShell>
   );
 }

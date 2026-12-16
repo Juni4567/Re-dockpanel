@@ -6,7 +6,7 @@ import { useAuth } from "../context/AuthContext";
 import { formatSize, formatDate } from "../utils/format";
 import { isDesktopApp } from "../utils/desktop";
 import ProvisionLog from "../components/ProvisionLog";
-import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
+import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
 import type { SiteSummary as Site } from "../types/site";
 
 interface Backup {
@@ -224,26 +224,15 @@ export default function Backups() {
   };
 
   return (
-    <div className="p-6 lg:p-8">
-      {/* Breadcrumb */}
-      <Breadcrumbs
-        items={[
-          { label: "Sites", to: "/sites" },
-          { label: site?.domain || "Site", to: `/sites/${id}`, mono: true },
-          { label: "Backups" },
-        ]}
-        className="mb-3"
-      />
-      {id && (
-        <SiteSubNav
-          siteId={id}
-          isWordPress={site?.php_preset === "wordpress"}
-          activeSection="backups"
-        />
-      )}
-
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
+    <SiteWorkspaceShell
+      siteId={id || ""}
+      site={site}
+      activeSection="backups"
+      isWordPress={site?.php_preset === "wordpress"}
+      onSiteStatusChange={(s) => setSite((prev) => (prev ? { ...prev, status: s } : prev))}
+    >
+      {/* Section Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-dark-700">
         <div>
           <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Backups</h1>
           <p className="text-sm text-dark-200 mt-1 font-mono">{site?.domain}</p>
@@ -614,6 +603,6 @@ export default function Backups() {
           </div>
         )}
       </div>
-    </div>
+    </SiteWorkspaceShell>
   );
 }

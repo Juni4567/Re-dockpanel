@@ -3,7 +3,8 @@ import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { formatDate } from "../utils/format";
-import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
+import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
+import type { SiteSummary } from "../types/site";
 import ProvisionLog from "../components/ProvisionLog";
 import ConfirmDialog from "../components/ConfirmDialog";
 import SiteGitRepoPanel from "../components/SiteGitRepoPanel";
@@ -60,6 +61,7 @@ export default function Deploy() {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
   const desktop = isDesktopApp();
+  const [siteInfo, setSiteInfo] = useState<SiteSummary | null>(null);
   const [siteDomain, setSiteDomain] = useState<string | null>(null);
   const [siteRuntime, setSiteRuntime] = useState<string | undefined>(undefined);
   const [sitePreset, setSitePreset] = useState<string | null>(null);
@@ -148,8 +150,9 @@ export default function Deploy() {
   // own "Sites / {domain} / ..." trail.
   useEffect(() => {
     api
-      .get<{ domain: string; runtime?: string; php_preset?: string | null }>(`/sites/${id}`)
+      .get<SiteSummary>(`/sites/${id}`)
       .then((s) => {
+        setSiteInfo(s);
         setSiteDomain(s.domain);
         setSiteRuntime(s.runtime);
         setSitePreset(s.php_preset ?? null);
@@ -289,26 +292,14 @@ export default function Deploy() {
   }
 
   return (
-    <div className="p-6 lg:p-8 space-y-6">
-      {/* Breadcrumb */}
-      <div>
-        <Breadcrumbs
-          items={[
-            { label: "Sites", to: "/sites" },
-            { label: siteDomain || "Site", to: `/sites/${id}`, mono: true },
-            { label: desktop ? "Git Repository" : "Git Deploy" },
-          ]}
-          className="mb-3"
-        />
-        {id && (
-          <SiteSubNav
-            siteId={id}
-            isWordPress={sitePreset === "wordpress"}
-            activeSection="deploy"
-          />
-        )}
-      </div>
-
+    <SiteWorkspaceShell
+      siteId={id || ""}
+      site={siteInfo}
+      activeSection="deploy"
+      isWordPress={sitePreset === "wordpress"}
+      onSiteStatusChange={(s) => setSiteInfo((prev) => (prev ? { ...prev, status: s } : prev))}
+    >
+      <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">
           {desktop ? "Git Repository" : "Git Repository & Deploy"}
@@ -815,6 +806,7 @@ export default function Deploy() {
       )}
       </>
       )}
-    </div>
+      </div>
+    </SiteWorkspaceShell>
   );
 }

@@ -15,16 +15,16 @@ interface BreadcrumbsProps {
 /**
  * Accessible breadcrumb navigation bar (`<nav aria-label="Breadcrumb">`).
  */
-export function Breadcrumbs({ items, className = "mb-5" }: BreadcrumbsProps) {
+export function Breadcrumbs({ items, className = "mb-4" }: BreadcrumbsProps) {
   return (
     <nav aria-label="Breadcrumb" className={className}>
-      <ol className="flex items-center flex-wrap gap-1.5 text-sm">
+      <ol className="flex items-center flex-wrap gap-1.5 text-xs">
         {items.map((item, idx) => {
           const isLast = idx === items.length - 1;
           return (
             <li key={`${item.label}-${idx}`} className="flex items-center gap-1.5">
               {idx > 0 && (
-                <span aria-hidden="true" className="text-dark-400 select-none">
+                <span aria-hidden="true" className="text-dark-500 select-none">
                   /
                 </span>
               )}
@@ -40,7 +40,7 @@ export function Breadcrumbs({ items, className = "mb-5" }: BreadcrumbsProps) {
               ) : (
                 <span
                   aria-current={isLast ? "page" : undefined}
-                  className={`text-dark-50 font-medium ${item.mono ? "font-mono" : ""}`}
+                  className={`text-dark-100 font-medium ${item.mono ? "font-mono" : ""}`}
                 >
                   {item.label}
                 </span>
@@ -53,16 +53,27 @@ export function Breadcrumbs({ items, className = "mb-5" }: BreadcrumbsProps) {
   );
 }
 
+export type SiteSectionKey =
+  | "overview"
+  | "wordpress"
+  | "files"
+  | "backups"
+  | "config"
+  | "security"
+  | "logs"
+  | "crons"
+  | "deploy";
+
 interface SiteSubNavProps {
   siteId: string;
   isWordPress?: boolean;
-  activeSection?: "overview" | "wordpress" | "files" | "backups" | "crons" | "deploy";
-  onSelectTab?: (tab: "overview" | "wordpress") => void;
+  activeSection?: SiteSectionKey;
+  onSelectTab?: (tab: "overview" | "wordpress" | "config" | "security" | "logs") => void;
 }
 
 /**
- * Persistent site-context tab bar for fast, predictable switching between
- * Overview, WordPress, Files, Backups, Crons, and Deploy.
+ * Persistent site-context tab bar for predictable, zero-shift switching across
+ * Overview, WordPress, Files, Backups, Config, Security, Logs, Crons, and Deploy.
  */
 export function SiteSubNav({
   siteId,
@@ -71,7 +82,10 @@ export function SiteSubNav({
   onSelectTab,
 }: SiteSubNavProps) {
   const location = useLocation();
-  const current =
+  const desktop = isDesktopApp();
+  const queryTab = new URLSearchParams(location.search).get("tab");
+
+  const current: SiteSectionKey =
     activeSection ??
     (location.pathname.endsWith("/files")
       ? "files"
@@ -81,61 +95,60 @@ export function SiteSubNav({
           ? "crons"
           : location.pathname.endsWith("/deploy")
             ? "deploy"
-            : location.pathname.endsWith("/wordpress")
+            : location.pathname.endsWith("/wordpress") || queryTab === "wordpress"
               ? "wordpress"
-              : "overview");
+              : queryTab === "config"
+                ? "config"
+                : queryTab === "security"
+                  ? "security"
+                  : queryTab === "logs"
+                    ? "logs"
+                    : "overview");
 
   const tabClass = (active: boolean) =>
     `px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
       active
-        ? "bg-rust-500/15 text-rust-400 border border-rust-500/30"
-        : "text-dark-300 hover:text-dark-100 hover:bg-dark-700/60 border border-transparent"
+        ? "bg-rust-500/15 text-rust-300 border border-rust-500/35 shadow-sm"
+        : "text-dark-300 hover:text-dark-50 hover:bg-dark-800/80 border border-transparent"
     }`;
+
+  const renderDetailTab = (
+    key: "overview" | "wordpress" | "config" | "security" | "logs",
+    label: string
+  ) => {
+    const isActive = current === key;
+    if (onSelectTab) {
+      return (
+        <button
+          key={key}
+          type="button"
+          onClick={() => onSelectTab(key)}
+          aria-current={isActive ? "page" : undefined}
+          className={tabClass(isActive)}
+        >
+          {label}
+        </button>
+      );
+    }
+    return (
+      <Link
+        key={key}
+        to={key === "overview" ? `/sites/${siteId}` : `/sites/${siteId}?tab=${key}`}
+        aria-current={isActive ? "page" : undefined}
+        className={tabClass(isActive)}
+      >
+        {label}
+      </Link>
+    );
+  };
 
   return (
     <nav
       aria-label="Site modules"
-      className="flex items-center gap-1.5 overflow-x-auto pb-1 mb-6 border-b border-dark-700/80"
+      className="flex items-center gap-1 overflow-x-auto pb-2 border-b border-dark-700/80"
     >
-      {onSelectTab ? (
-        <button
-          type="button"
-          onClick={() => onSelectTab("overview")}
-          aria-current={current === "overview" ? "page" : undefined}
-          className={tabClass(current === "overview")}
-        >
-          Overview
-        </button>
-      ) : (
-        <Link
-          to={`/sites/${siteId}`}
-          aria-current={current === "overview" ? "page" : undefined}
-          className={tabClass(current === "overview")}
-        >
-          Overview
-        </Link>
-      )}
-
-      {isWordPress &&
-        (onSelectTab ? (
-          <button
-            type="button"
-            onClick={() => onSelectTab("wordpress")}
-            aria-current={current === "wordpress" ? "page" : undefined}
-            className={tabClass(current === "wordpress")}
-          >
-            WordPress
-          </button>
-        ) : (
-          <Link
-            to={`/sites/${siteId}?tab=wordpress`}
-            aria-current={current === "wordpress" ? "page" : undefined}
-            className={tabClass(current === "wordpress")}
-          >
-            WordPress
-          </Link>
-        ))}
-
+      {renderDetailTab("overview", "Overview")}
+      {isWordPress && renderDetailTab("wordpress", "WordPress")}
       <Link
         to={`/sites/${siteId}/files`}
         aria-current={current === "files" ? "page" : undefined}
@@ -150,7 +163,10 @@ export function SiteSubNav({
       >
         Backups
       </Link>
-      {!isDesktopApp() && (
+      {renderDetailTab("config", "Config")}
+      {!desktop && renderDetailTab("security", "Security")}
+      {renderDetailTab("logs", "Logs")}
+      {!desktop && (
         <Link
           to={`/sites/${siteId}/crons`}
           aria-current={current === "crons" ? "page" : undefined}
@@ -164,7 +180,7 @@ export function SiteSubNav({
         aria-current={current === "deploy" ? "page" : undefined}
         className={tabClass(current === "deploy")}
       >
-        Deploy
+        {desktop ? "Git" : "Deploy"}
       </Link>
     </nav>
   );
