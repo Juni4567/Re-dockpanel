@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
@@ -420,7 +420,7 @@ pub async fn update(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
 
-    if !["core", "plugins", "themes"].contains(&target.as_str()) {
+    if !["core", "plugins", "themes", "all"].contains(&target.as_str()) {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid target"));
     }
 
@@ -463,6 +463,7 @@ pub async fn plugin_action(
         "delete",
         "update",
         "install",
+        "rollback",
         "enable-autoupdate",
         "disable-autoupdate",
         "enable-all-autoupdate",
@@ -500,6 +501,7 @@ pub async fn theme_action(
         "delete",
         "update",
         "install",
+        "rollback",
         "enable-autoupdate",
         "disable-autoupdate",
         "enable-all-autoupdate",
@@ -1316,4 +1318,389 @@ pub async fn reinstall_core(
     ).await;
 
     Ok(Json(resp))
+}
+
+#[derive(serde::Deserialize)]
+pub struct ChangeDbPasswordRequest {
+    pub new_password: String,
+}
+
+/// POST /api/sites/{id}/wordpress/change-db-password — Atomically rotates the real
+/// MySQL/MariaDB database user password (`ALTER USER`), persists encrypted credentials,
+/// and updates `DB_PASSWORD` in `wp-config.php`.
+pub async fn change_db_password(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ChangeDbPasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let new_password = body.new_password.trim().to_string();
+    if new_password.len() < 8
+        || new_password.contains('\0')
+        || new_password.contains('\n')
+        || new_password.contains('\r')
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Database password must be at least 8 characters without control characters",
+        ));
+    }
+
+    let site: crate::models::Site = sqlx::query_as(&format!(
+        "SELECT s.* FROM sites s WHERE {}",
+        crate::helpers::SITE_CALLER_PREDICATE
+    ))
+    .bind(id)
+    .bind(claims.sub)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| internal_error("wp change_db_password site", e))?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Site not found"))?;
+    let agent = crate::helpers::agent_for_site_server(&state, site.server_id, &site.domain).await?;
+
+    // Identify the linked database record matching wp-config DB_NAME (fallback to latest site DB).
+    let wp_db_info = agent
+        .get(&format!("/wordpress/{}/db-info", site.domain))
+        .await
+        .ok();
+    let wp_db_name = wp_db_info
+        .as_ref()
+        .and_then(|v| v.get("db_name").and_then(|s| s.as_str()))
+        .unwrap_or("")
+        .to_string();
+
+    let db_row: Option<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, name, engine, db_password_enc FROM databases \
+         WHERE site_id = $1 ORDER BY (name = $2) DESC, created_at DESC LIMIT 1",
+    )
+    .bind(site.id)
+    .bind(&wp_db_name)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| internal_error("wp change_db_password db lookup", e))?;
+
+    let (db_id, db_name, engine, old_password_enc) = db_row.ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "No managed database is linked to this WordPress site; update credentials directly in Database Manager.",
+        )
+    })?;
+    if engine == "sqlite" {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "SQLite databases are file-based and do not use passwords.",
+        ));
+    }
+
+    let old_password = crate::services::secrets_crypto::decrypt_credential_or_legacy(
+        &old_password_enc,
+        &state.config.jwt_secret,
+    );
+
+    // 1. Rotate password inside the actual DB container (ALTER USER).
+    let container = format!("dockpanel-db-{db_name}");
+    agent
+        .post(
+            "/databases/reset-password",
+            Some(serde_json::json!({
+                "container": container,
+                "engine": engine,
+                "user": db_name,
+                "old_password": old_password,
+                "new_password": new_password,
+            })),
+        )
+        .await
+        .map_err(|e| agent_error("Database password rotation", e))?;
+
+    // 2. Persist encrypted password in panel DB.
+    let encrypted =
+        crate::services::secrets_crypto::encrypt_credential(&new_password, &state.config.jwt_secret)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Encryption failed: {e}")))?;
+    sqlx::query("UPDATE databases SET db_password_enc = $1 WHERE id = $2")
+        .bind(&encrypted)
+        .bind(db_id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| internal_error("wp change_db_password save", e))?;
+
+    // 3. Sync DB_PASSWORD in wp-config.php.
+    agent
+        .post(
+            &format!("/wordpress/{}/change-db-password", site.domain),
+            Some(serde_json::json!({ "new_password": new_password })),
+        )
+        .await
+        .map_err(|e| agent_error("Sync wp-config.php DB_PASSWORD", e))?;
+
+    activity::log_activity(
+        &state.db,
+        claims.sub,
+        &claims.email,
+        "wordpress.change_db_password",
+        Some("site"),
+        Some(&site.domain),
+        Some(&db_name),
+        None,
+        claims.key_id,
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": format!("Updated database user password and synced wp-config.php for '{}'", db_name),
+    })))
+}
+
+/// POST /api/sites/{id}/wordpress/sso-login — Mint a 1-click single-use WP-Admin SSO link.
+pub async fn sso_login(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let site: crate::models::Site = sqlx::query_as(&format!(
+        "SELECT s.* FROM sites s WHERE {}",
+        crate::helpers::SITE_CALLER_PREDICATE
+    ))
+    .bind(id)
+    .bind(claims.sub)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| internal_error("wp sso_login", e))?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Site not found"))?;
+    let agent = crate::helpers::agent_for_site_server(&state, site.server_id, &site.domain).await?;
+
+    let resp = agent
+        .post(
+            &format!("/wordpress/{}/sso-login", site.domain),
+            Some(serde_json::json!({ "ssl_enabled": site.ssl_enabled })),
+        )
+        .await
+        .map_err(|e| agent_error("WP SSO login", e))?;
+
+    activity::log_activity(
+        &state.db,
+        claims.sub,
+        &claims.email,
+        "wordpress.sso_login",
+        Some("site"),
+        Some(&site.domain),
+        None,
+        None,
+        claims.key_id,
+    )
+    .await;
+
+    Ok(Json(resp))
+}
+
+#[derive(serde::Deserialize)]
+pub struct DebugLogQuery {
+    pub lines: Option<usize>,
+}
+
+/// GET /api/sites/{id}/wordpress/debug-log — Read tail of `wp-content/debug.log`.
+pub async fn get_debug_log(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(q): Query<DebugLogQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
+    let lines = q.lines.unwrap_or(200).clamp(20, 500);
+    let resp = agent
+        .get(&format!("/wordpress/{domain}/debug-log?lines={lines}"))
+        .await
+        .map_err(|e| agent_error("WP debug log", e))?;
+    Ok(Json(resp))
+}
+
+/// DELETE /api/sites/{id}/wordpress/debug-log — Clear `wp-content/debug.log`.
+pub async fn clear_debug_log(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
+    let resp = agent
+        .delete(&format!("/wordpress/{domain}/debug-log"))
+        .await
+        .map_err(|e| agent_error("WP clear debug log", e))?;
+    Ok(Json(resp))
+}
+
+#[derive(serde::Deserialize)]
+pub struct WpOrgSearchQuery {
+    #[serde(default = "default_wporg_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub q: String,
+}
+
+fn default_wporg_kind() -> String {
+    "plugin".to_string()
+}
+
+/// GET /api/wordpress/wporg-search — Search the official WordPress.org Plugin/Theme directory.
+pub async fn wporg_search(
+    AuthUser(_claims): AuthUser,
+    Query(query): Query<WpOrgSearchQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let kind = query.kind.trim().to_ascii_lowercase();
+    if kind != "plugin" && kind != "theme" {
+        return Err(err(StatusCode::BAD_REQUEST, "kind must be 'plugin' or 'theme'"));
+    }
+    let q = query.q.trim();
+    if q.len() > 100 {
+        return Err(err(StatusCode::BAD_REQUEST, "Search query too long"));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent("DockPanel/2.260")
+        .build()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("HTTP client error: {e}")))?;
+
+    let mut url = if kind == "theme" {
+        reqwest::Url::parse("https://api.wordpress.org/themes/info/1.2/")
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+    } else {
+        reqwest::Url::parse("https://api.wordpress.org/plugins/info/1.2/")
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+    };
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("action", if kind == "theme" { "query_themes" } else { "query_plugins" });
+        qp.append_pair("request[per_page]", "12");
+        if q.is_empty() {
+            qp.append_pair("request[browse]", "popular");
+        } else {
+            qp.append_pair("request[search]", q);
+        }
+    }
+
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("WordPress.org API unreachable: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(err(StatusCode::BAD_GATEWAY, "WordPress.org directory search failed"));
+    }
+    let raw: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("Invalid WordPress.org response: {e}")))?;
+
+    let list_key = if kind == "theme" { "themes" } else { "plugins" };
+    let items: Vec<serde_json::Value> = raw
+        .get(list_key)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|item| {
+                    let author_str = item
+                        .get("author")
+                        .and_then(|a| a.as_str().or_else(|| a.get("display_name").and_then(|d| d.as_str())))
+                        .unwrap_or("")
+                        .to_string();
+                    serde_json::json!({
+                        "slug": item.get("slug").and_then(|v| v.as_str()).unwrap_or(""),
+                        "name": item.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                        "version": item.get("version").and_then(|v| v.as_str()).unwrap_or(""),
+                        "author": author_str,
+                        "rating": item.get("rating").and_then(|v| v.as_u64()).unwrap_or(0),
+                        "active_installs": item.get("active_installs").and_then(|v| v.as_u64()).unwrap_or(0),
+                        "short_description": item
+                            .get("short_description")
+                            .or_else(|| item.get("description"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .chars()
+                            .take(180)
+                            .collect::<String>(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(Json(serde_json::json!({ "kind": kind, "items": items })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct WpOrgVersionsQuery {
+    #[serde(default = "default_wporg_kind")]
+    pub kind: String,
+    pub slug: String,
+}
+
+/// GET /api/wordpress/wporg-versions — Fetch available release versions from WordPress.org for rollback.
+pub async fn wporg_versions(
+    AuthUser(_claims): AuthUser,
+    Query(query): Query<WpOrgVersionsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let kind = query.kind.trim().to_ascii_lowercase();
+    if kind != "plugin" && kind != "theme" {
+        return Err(err(StatusCode::BAD_REQUEST, "kind must be 'plugin' or 'theme'"));
+    }
+    let slug = query.slug.trim();
+    if slug.is_empty()
+        || slug.len() > 128
+        || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid plugin/theme slug"));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent("DockPanel/2.260")
+        .build()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("HTTP client error: {e}")))?;
+
+    let url = if kind == "theme" {
+        format!(
+            "https://api.wordpress.org/themes/info/1.2/?action=theme_information&request[slug]={slug}&request[fields][versions]=true"
+        )
+    } else {
+        format!(
+            "https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]={slug}&request[fields][versions]=true"
+        )
+    };
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("WordPress.org API unreachable: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(err(StatusCode::NOT_FOUND, "Not found in WordPress.org directory"));
+    }
+    let raw: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("Invalid WordPress.org response: {e}")))?;
+
+    let mut versions: Vec<String> = raw
+        .get("versions")
+        .and_then(|v| v.as_object())
+        .map(|map| {
+            map.keys()
+                .filter(|k| k.as_str() != "trunk")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    // Sort semantic versions descending so latest versions appear first.
+    versions.sort_by(|a, b| {
+        let parse = |s: &str| -> Vec<u64> {
+            s.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect()
+        };
+        parse(b).cmp(&parse(a)).then_with(|| b.cmp(a))
+    });
+    versions.truncate(20);
+
+    Ok(Json(serde_json::json!({
+        "kind": kind,
+        "slug": slug,
+        "latest_version": raw.get("version").and_then(|v| v.as_str()),
+        "versions": versions,
+    })))
 }

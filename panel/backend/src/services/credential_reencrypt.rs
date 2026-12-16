@@ -88,6 +88,7 @@ pub const COVERED_MODULES: &[(&str, &str)] = &[
     ("system", "settings.value"),
     ("sites", "databases.db_password_enc"),
     ("migration", "databases.db_password_enc"),
+    ("wordpress", "databases.db_password_enc"),
     ("mail", "mail_domains.dkim_private_key"),
     ("dns", "dns_zones.cf_api_token"),
     ("backup_destinations", "backup_destinations.config"),
