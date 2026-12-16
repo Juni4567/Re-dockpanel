@@ -283,13 +283,29 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
             "/sites/{id}/backups/{bid}/download",
             get(download_backup_handler),
         )
+        .route(
+            "/sites/{id}/backups/{bid}/upload-s3",
+            post(site_backup_upload_s3_handler),
+        )
         .route("/sites/{id}/backups/{bid}", delete(delete_backup_handler))
         .route("/backup-destinations/selectable", get(|| async { Json(serde_json::json!([])) }))
         .route(
             "/sites/{id}/backup-schedule",
-            get(|| async { Json(serde_json::Value::Null) })
-                .put(|| async { Json(serde_json::json!({"ok": true})) })
-                .delete(|| async { Json(serde_json::json!({"ok": true})) }),
+            get(site_backup_schedule_get_handler)
+                .put(site_backup_schedule_put_handler)
+                .delete(site_backup_schedule_delete_handler),
+        )
+        .route(
+            "/sites/{id}/backups/schedule",
+            put(site_backup_schedule_put_handler),
+        )
+        .route(
+            "/desktop/backups/s3-config",
+            get(desktop_s3_config_get_handler).put(desktop_s3_config_put_handler),
+        )
+        .route(
+            "/desktop/backups/s3-test",
+            post(desktop_s3_test_handler),
         )
         .route("/sites/{id}/files", get(files_list_handler).delete(files_delete_handler))
         .route("/sites/{id}/files/tree", get(files_tree_handler))

@@ -267,3 +267,117 @@ pub(crate) async fn delete_backup_handler(
     }
 }
 
+pub(crate) async fn site_backup_schedule_get_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let enabled = !site.backup_schedule.eq_ignore_ascii_case("off");
+    let keep = state
+        .get_settings()
+        .get("backup_retention_count")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(backups::DEFAULT_BACKUP_RETENTION_COUNT);
+    Json(serde_json::json!({
+        "id": site.id,
+        "schedule": site.backup_schedule,
+        "enabled": enabled,
+        "retention_count": keep,
+        "last_run": site.last_scheduled_backup_at,
+        "last_status": if site.last_scheduled_backup_at.is_some() { Some("success") } else { None::<&str> },
+    }))
+    .into_response()
+}
+
+pub(crate) async fn site_backup_schedule_put_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let enabled = payload.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let raw_sched = if !enabled {
+        "off"
+    } else {
+        payload.get("schedule").and_then(|v| v.as_str()).unwrap_or("off")
+    };
+    match state.set_site_backup_schedule(&id, raw_sched) {
+        Ok(site) => Json(serde_json::json!({
+            "ok": true,
+            "schedule": site.backup_schedule,
+            "enabled": site.backup_schedule != "off",
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn site_backup_schedule_delete_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.set_site_backup_schedule(&id, "off") {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::NOT_FOUND, e),
+    }
+}
+
+pub(crate) async fn desktop_s3_config_get_handler(State(state): State<Arc<AppState>>) -> Response {
+    Json(crate::backup_scheduler::load_s3_config(&state, false)).into_response()
+}
+
+pub(crate) async fn desktop_s3_config_put_handler(
+    State(state): State<Arc<AppState>>,
+    Json(cfg): Json<crate::backup_scheduler::S3BackupConfig>,
+) -> Response {
+    match crate::backup_scheduler::save_s3_config(&state, &cfg) {
+        Ok(saved) => Json(saved).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn desktop_s3_test_handler(
+    State(state): State<Arc<AppState>>,
+    payload: Option<Json<crate::backup_scheduler::S3BackupConfig>>,
+) -> Response {
+    let mut cfg = payload
+        .map(|Json(c)| c)
+        .unwrap_or_else(|| crate::backup_scheduler::load_s3_config(&state, true));
+    if cfg.secret_access_key.trim().is_empty() {
+        cfg.secret_access_key = crate::backup_scheduler::load_s3_config(&state, true).secret_access_key;
+    }
+    match crate::backup_scheduler::test_s3_connection(&cfg).await {
+        Ok(msg) => Json(serde_json::json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+pub(crate) async fn site_backup_upload_s3_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, bid)): Path<(String, String)>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let archive_path = match backups::resolve_backup_file_for(&state.get_default_sites_dir(), &site.domain, &bid) {
+        Ok(p) => p,
+        Err(e) => return json_err(StatusCode::NOT_FOUND, e),
+    };
+    let cfg = crate::backup_scheduler::load_s3_config(&state, true);
+    match crate::backup_scheduler::upload_backup_to_s3(&cfg, &site.domain, &archive_path).await {
+        Ok(key) => {
+            state.record_event(
+                "s3_backup_upload",
+                "backup",
+                &site.domain,
+                "Uploaded Backup to S3/R2",
+                &format!("Uploaded {} to s3://{}/{}", bid, cfg.bucket, key),
+                "success",
+            );
+            Json(serde_json::json!({ "ok": true, "key": key, "bucket": cfg.bucket })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+

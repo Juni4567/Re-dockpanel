@@ -8,6 +8,7 @@ import PhpVersionPicker from "../components/PhpVersionPicker";
 import AgentExposureCard from "../components/AgentExposureCard";
 import DesktopStorageCard from "../components/DesktopStorageCard";
 import DesktopRedisCard from "../components/DesktopRedisCard";
+import DesktopS3BackupCard from "../components/DesktopS3BackupCard";
 import { isDesktopApp } from "../utils/desktop";
 import { timeAgo } from "../utils/format";
 import { applyTheme, readStoredTheme } from "../hooks/useLayoutState";
@@ -1366,6 +1367,7 @@ export default function Settings() {
             }
           }}
         />
+        <DesktopS3BackupCard onMessage={setMessage} />
         </>
         ) : (<>
         {/* Feature #9: Disk Cleanup */}

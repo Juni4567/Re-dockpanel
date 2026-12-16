@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub mod adminer;
+pub mod backup_scheduler;
 mod backups;
 pub mod blueprints;
 mod cleanup;
@@ -433,6 +434,20 @@ fn start_embedded_server(state: Arc<AppState>) -> (u16, String) {
                         })
                         .await;
                     }
+                }
+            });
+
+            // Periodic Scheduled Backups tick: check hourly for sites with daily/weekly local backup schedule
+            let sched_state = state.clone();
+            tokio::spawn(async move {
+                let one_hour = std::time::Duration::from_secs(3600);
+                let mut ticker = tokio::time::interval_at(
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(120),
+                    one_hour,
+                );
+                loop {
+                    ticker.tick().await;
+                    let _ = backup_scheduler::run_due_scheduled_backups(&sched_state).await;
                 }
             });
 

@@ -80,6 +80,14 @@ pub struct LocalSite {
     pub staging_safe_mode: bool,
     #[serde(default)]
     pub multisite_mode: Option<String>,
+    #[serde(default = "default_backup_schedule")]
+    pub backup_schedule: String,
+    #[serde(default)]
+    pub last_scheduled_backup_at: Option<String>,
+}
+
+fn default_backup_schedule() -> String {
+    "off".to_string()
 }
 
 fn default_xdebug_mode() -> String {
@@ -2980,6 +2988,8 @@ server.listen(port, '127.0.0.1', () => {{
             local_cron_enabled: false,
             staging_safe_mode: false,
             multisite_mode: None,
+            backup_schedule: default_backup_schedule(),
+            last_scheduled_backup_at: None,
         };
 
         {
@@ -4433,6 +4443,55 @@ return false;
         };
         self.save_data();
         Ok(updated)
+    }
+
+    pub fn set_site_backup_schedule(
+        &self,
+        id_or_domain: &str,
+        schedule: &str,
+    ) -> Result<LocalSite, String> {
+        let norm = match schedule.trim().to_ascii_lowercase().as_str() {
+            "" | "off" | "none" | "disabled" => "off".to_string(),
+            "daily" | "0 2 * * *" | "0 4 * * *" => "daily".to_string(),
+            "weekly" | "0 2 * * 0" => "weekly".to_string(),
+            other => {
+                return Err(format!(
+                    "Unsupported backup schedule '{}'. Use off, daily, or weekly",
+                    other
+                ))
+            }
+        };
+        let updated = {
+            let mut data = self.data.lock().unwrap();
+            let Some(s) = data
+                .sites
+                .iter_mut()
+                .find(|s| s.id == id_or_domain || s.domain.eq_ignore_ascii_case(id_or_domain))
+            else {
+                return Err("Site not found".to_string());
+            };
+            s.backup_schedule = norm;
+            s.updated_at = chrono::Utc::now().to_rfc3339();
+            s.clone()
+        };
+        self.save_data();
+        Ok(updated)
+    }
+
+    pub fn mark_site_scheduled_backup_now(&self, id_or_domain: &str) -> Result<(), String> {
+        {
+            let mut data = self.data.lock().unwrap();
+            let Some(s) = data
+                .sites
+                .iter_mut()
+                .find(|s| s.id == id_or_domain || s.domain.eq_ignore_ascii_case(id_or_domain))
+            else {
+                return Err("Site not found".to_string());
+            };
+            s.last_scheduled_backup_at = Some(chrono::Utc::now().to_rfc3339());
+        }
+        self.save_data();
+        Ok(())
     }
 
     pub fn record_event(

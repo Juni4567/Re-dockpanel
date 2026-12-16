@@ -22,9 +22,9 @@
 - [x] **3D. Local Cron & WP-Cron Inspector:** Inspect WordPress cron hooks / Laravel scheduled tasks, highlight overdue jobs, 1-click "Run Now", and optional background local cron runner.
 
 ## Milestone 4 — Production-Safe Delta Sync, Staging Safe Mode, Multisite & Scheduled Backups
-- [ ] **4A. Delta File Sync + Selective Table Sync + Dry-Run Diff:** Manifest-based delta sync endpoints on Cloud Agent/API & Desktop, optional `exclude_uploads`, WooCommerce Production-Safe table preset (protects live orders/users/comments), Dry-Run Diff Preview, and automatic pre-sync rollback snapshot.
-- [ ] **4B. WooCommerce/WordPress Staging Safe Mode & Multisite:** 1-click Staging Safe Mode mu-plugin (blocks outbound external webhooks/payments, routes all mail to Mail Catcher, disables indexing) + WordPress Multisite wildcard subdomain routing & hosts/SSL sync.
-- [ ] **4C. Desktop Scheduled Backups & Offsite S3/R2 Sync:** Per-site `off`/`daily`/`weekly` automatic backups respecting retention policy + pure-Rust SigV4 S3/Cloudflare R2/B2 upload with DPAPI-encrypted credentials.
+- [x] **4A. Delta File Sync + Selective Table Sync + Dry-Run Diff:** Manifest-based delta sync endpoints on Cloud Agent/API & Desktop, optional `exclude_uploads`, WooCommerce Production-Safe table preset (protects live orders/users/comments), Dry-Run Diff Preview, and automatic pre-sync rollback snapshot.
+- [x] **4B. WooCommerce/WordPress Staging Safe Mode & Multisite:** 1-click Staging Safe Mode mu-plugin (blocks outbound external webhooks/payments, routes all mail to Mail Catcher, disables indexing) + WordPress Multisite wildcard subdomain routing & hosts/SSL sync.
+- [x] **4C. Desktop Scheduled Backups & Offsite S3/R2 Sync:** Per-site `off`/`daily`/`weekly` automatic backups respecting retention policy + pure-Rust SigV4 S3/Cloudflare R2/B2 upload with DPAPI-encrypted credentials.
 
 ## Milestone 5 — Closed-Loop AI-Agent MCP Upgrade & `SKILL.md` v2
 - [ ] **5A. Closed-Loop Agent Diagnostics & Safe Rollback:** `diagnose_request` (HTTP status + exact request-window PHP errors + latency) and `safe_checkpoint` / `safe_rollback` (pre-edit snapshot + health check + auto-rollback).
