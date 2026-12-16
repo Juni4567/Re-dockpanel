@@ -31,5 +31,5 @@
 - [x] **5B. Extended CLI, MCP Tools & `SKILL.md` v2:** Add `tunnel`, `blueprint`, `xdebug`, `process`, and `cron` CLI commands & MCP tools with schema + `SKILL.md` drift-guard verification.
 
 ## Milestone 6 — Automated Windows Release CI & Cross-Platform OS Layer
-- [ ] **6A. Automated Windows Release CI (`.github/workflows/desktop-release.yml`):** Automated frontend build, Rust test/release build, Inno Setup installer compilation, optional Azure Trusted Signing hook, and SHA-256 asset attachment on `v*` tags.
-- [ ] **6B. Cross-Platform `platform/` OS Abstraction Layer:** Extract Windows-specific OS hooks (hosts, disk space, job/process groups, open URL/folder, DPAPI secrets) into `platform/{mod,windows,unix}.rs` for macOS/Linux readiness.
+- [x] **6A. Automated Windows Release CI (`.github/workflows/desktop-release.yml`):** Automated frontend build, Rust test/release build, Inno Setup installer compilation, optional Azure Trusted Signing hook, and SHA-256 asset attachment on `v*` tags.
+- [x] **6B. Cross-Platform `platform/` OS Abstraction Layer:** Extract Windows-specific OS hooks (hosts, disk space, job/process groups, open URL/folder, DPAPI secrets) into `platform/{mod,windows,unix}.rs` for macOS/Linux readiness.

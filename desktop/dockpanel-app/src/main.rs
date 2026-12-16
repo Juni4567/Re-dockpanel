@@ -16,6 +16,7 @@ pub mod live_sync;
 mod logging;
 pub mod mail_catcher;
 pub mod mariadb;
+pub mod platform;
 pub mod processes;
 pub mod redis_service;
 pub mod router;
@@ -52,25 +53,7 @@ use wry::WebViewBuilder;
 struct Assets;
 
 pub fn open_external_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let res = std::process::Command::new("rundll32.exe")
-            .args(["url.dll,FileProtocolHandler", trimmed])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-        res.is_ok()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = trimmed;
-        true
-    }
+    platform::open_external_url(url)
 }
 
 

@@ -1,0 +1,158 @@
+name: Desktop Release (Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag name for dry-run packaging"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-desktop:
+    name: Build, Test & Package Windows Installer
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: panel/frontend/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: Install frontend dependencies & run Vitest
+        shell: pwsh
+        run: |
+          npm --prefix panel/frontend ci
+          npm --prefix panel/frontend test -- --run
+
+      - name: Build embedded frontend assets
+        shell: pwsh
+        run: npm --prefix panel/frontend run build
+
+      - name: Run Desktop Rust workspace tests
+        shell: pwsh
+        run: cargo test --workspace --manifest-path desktop/Cargo.toml
+
+      - name: Build Desktop release binaries (ring-only TLS)
+        shell: pwsh
+        run: cargo build --release --workspace --manifest-path desktop/Cargo.toml
+
+      - name: Stage release binaries & mkcert for Inno Setup
+        shell: pwsh
+        run: |
+          $binDir = "desktop/installer/bin"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item "desktop/target/release/dockpanel.exe" "$binDir/dockpanel.exe" -Force
+          Copy-Item "desktop/target/release/dockpanel-host-helper.exe" "$binDir/dockpanel-host-helper.exe" -Force
+          Copy-Item "desktop/target/release/dockpanel-cli.exe" "$binDir/dockpanel-cli.exe" -Force
+
+          $mkcertPath = "$binDir/mkcert.exe"
+          if (-not (Test-Path $mkcertPath)) {
+            $mkcertUrl = "https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-windows-amd64.exe"
+            Invoke-WebRequest -Uri $mkcertUrl -OutFile $mkcertPath
+          }
+          Get-ChildItem $binDir | Format-Table Name, Length
+
+      - name: Sign binaries with Azure Trusted Signing (optional)
+        if: ${{ secrets.AZURE_SIGNING_ENDPOINT != '' }}
+        uses: azure/trusted-signing-action@v0.5.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          files-folder: desktop/installer/bin
+          files-folder-filter: dockpanel*.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $candidates = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "desktop/installer/setup.iss"
+
+      - name: Sign installer with Azure Trusted Signing (optional)
+        if: ${{ secrets.AZURE_SIGNING_ENDPOINT != '' }}
+        uses: azure/trusted-signing-action@v0.5.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          files-folder: desktop/installer
+          files-folder-filter: DockPanel-Desktop-Setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Generate SHA-256 checksums (installer listed first for updater.rs)
+        shell: pwsh
+        run: |
+          $setup = "desktop/installer/DockPanel-Desktop-Setup.exe"
+          $cli = "desktop/installer/bin/dockpanel-cli.exe"
+          $app = "desktop/installer/bin/dockpanel.exe"
+          $lines = @(
+            "$((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower())  DockPanel-Desktop-Setup.exe",
+            "$((Get-FileHash $cli -Algorithm SHA256).Hash.ToLower())  dockpanel-cli.exe",
+            "$((Get-FileHash $app -Algorithm SHA256).Hash.ToLower())  dockpanel.exe"
+          )
+          $lines | Set-Content -Path "desktop/installer/DockPanel-Desktop-Setup.exe.sha256" -Encoding Ascii
+          Get-Content "desktop/installer/DockPanel-Desktop-Setup.exe.sha256"
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dockpanel-desktop-windows-x64
+          path: |
+            desktop/installer/DockPanel-Desktop-Setup.exe
+            desktop/installer/DockPanel-Desktop-Setup.exe.sha256
+            desktop/installer/bin/dockpanel-cli.exe
+            desktop/installer/bin/dockpanel.exe
+
+      - name: Attach assets to GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            desktop/installer/DockPanel-Desktop-Setup.exe
+            desktop/installer/DockPanel-Desktop-Setup.exe.sha256
+            desktop/installer/bin/dockpanel-cli.exe
+          generate_release_notes: true

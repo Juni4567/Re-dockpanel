@@ -1,4 +1,3 @@
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -57,151 +56,14 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
-/// Encrypts a secret string for local storage using Windows DPAPI (`CryptProtectData`),
-/// prefixed with `dpapi:`. Falls back cleanly on non-Windows targets.
+/// Encrypts a secret string for local storage via the OS platform layer (Windows DPAPI on Windows).
 pub fn protect_secret(plain: &str) -> Result<String, String> {
-    if plain.is_empty() {
-        return Ok(String::new());
-    }
-    #[cfg(windows)]
-    {
-        use std::ffi::c_void;
-        #[repr(C)]
-        struct DataBlob {
-            cb_data: u32,
-            pb_data: *mut u8,
-        }
-        #[link(name = "crypt32")]
-        extern "system" {
-            fn CryptProtectData(
-                p_data_in: *const DataBlob,
-                sz_data_descr: *const u16,
-                p_optional_entropy: *const DataBlob,
-                pv_reserved: *mut c_void,
-                p_prompt_struct: *const c_void,
-                dw_flags: u32,
-                p_data_out: *mut DataBlob,
-            ) -> i32;
-        }
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
-        }
-
-        let mut in_bytes = plain.as_bytes().to_vec();
-        let blob_in = DataBlob {
-            cb_data: in_bytes.len() as u32,
-            pb_data: in_bytes.as_mut_ptr(),
-        };
-        let mut blob_out = DataBlob {
-            cb_data: 0,
-            pb_data: std::ptr::null_mut(),
-        };
-        const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
-        let ok = unsafe {
-            CryptProtectData(
-                &blob_in,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut blob_out,
-            )
-        };
-        if ok == 0 || blob_out.pb_data.is_null() {
-            return Err("Windows DPAPI CryptProtectData failed".to_string());
-        }
-        let protected = unsafe {
-            let slice = std::slice::from_raw_parts(blob_out.pb_data, blob_out.cb_data as usize);
-            let out = format!("dpapi:{}", B64.encode(slice));
-            LocalFree(blob_out.pb_data as *mut c_void);
-            out
-        };
-        Ok(protected)
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(format!("plain:{}", B64.encode(plain.as_bytes())))
-    }
+    crate::platform::protect_secret(plain)
 }
 
 /// Decrypts a secret stored via `protect_secret`.
 pub fn unprotect_secret(stored: &str) -> Result<String, String> {
-    let trimmed = stored.trim();
-    if trimmed.is_empty() {
-        return Ok(String::new());
-    }
-    if let Some(b64) = trimmed.strip_prefix("plain:") {
-        let bytes = B64.decode(b64).map_err(|e| format!("Invalid encoded secret: {e}"))?;
-        return String::from_utf8(bytes).map_err(|e| e.to_string());
-    }
-    if let Some(b64) = trimmed.strip_prefix("dpapi:") {
-        #[cfg(windows)]
-        {
-            use std::ffi::c_void;
-            #[repr(C)]
-            struct DataBlob {
-                cb_data: u32,
-                pb_data: *mut u8,
-            }
-            #[link(name = "crypt32")]
-            extern "system" {
-                fn CryptUnprotectData(
-                    p_data_in: *const DataBlob,
-                    ppsz_data_descr: *mut *mut u16,
-                    p_optional_entropy: *const DataBlob,
-                    pv_reserved: *mut c_void,
-                    p_prompt_struct: *const c_void,
-                    dw_flags: u32,
-                    p_data_out: *mut DataBlob,
-                ) -> i32;
-            }
-            #[link(name = "kernel32")]
-            extern "system" {
-                fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
-            }
-            let mut enc = B64
-                .decode(b64)
-                .map_err(|e| format!("Invalid DPAPI base64 payload: {e}"))?;
-            let blob_in = DataBlob {
-                cb_data: enc.len() as u32,
-                pb_data: enc.as_mut_ptr(),
-            };
-            let mut blob_out = DataBlob {
-                cb_data: 0,
-                pb_data: std::ptr::null_mut(),
-            };
-            const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
-            let ok = unsafe {
-                CryptUnprotectData(
-                    &blob_in,
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    CRYPTPROTECT_UI_FORBIDDEN,
-                    &mut blob_out,
-                )
-            };
-            if ok == 0 || blob_out.pb_data.is_null() {
-                return Err("Windows DPAPI CryptUnprotectData failed".to_string());
-            }
-            let plain = unsafe {
-                let slice = std::slice::from_raw_parts(blob_out.pb_data, blob_out.cb_data as usize);
-                let s = String::from_utf8(slice.to_vec()).map_err(|e| e.to_string());
-                LocalFree(blob_out.pb_data as *mut c_void);
-                s
-            }?;
-            return Ok(plain);
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = b64;
-            return Err("DPAPI-protected secrets can only be decrypted on Windows".to_string());
-        }
-    }
-    Ok(trimmed.to_string())
+    crate::platform::unprotect_secret(stored)
 }
 
 pub fn load_s3_config(state: &AppState, include_secret: bool) -> S3BackupConfig {
