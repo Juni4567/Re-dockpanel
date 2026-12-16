@@ -3,6 +3,16 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { formatSize } from "../utils/format";
 
+export interface PhpRuntimeUsage {
+  version: string;
+  path: string;
+  bytes: number;
+  sites: string[];
+  site_count: number;
+  is_default: boolean;
+  removable: boolean;
+}
+
 export interface StorageSummaryResponse {
   default_sites_dir: string;
   db_storage_dir: string;
@@ -15,6 +25,22 @@ export interface StorageSummaryResponse {
   legacy_databases_dir?: string;
   legacy_databases_bytes?: number;
   has_legacy_db_data?: boolean;
+  backups_dir?: string;
+  backups_bytes?: number;
+  legacy_backups_dir?: string;
+  legacy_backups_bytes?: number;
+  backup_retention_count?: number;
+  mail_inbox_bytes?: number;
+  system_drive_free_bytes?: number | null;
+  sites_drive_free_bytes?: number | null;
+  low_disk_space?: boolean;
+  runtimes?: {
+    php_bytes: number;
+    mariadb_bytes: number;
+    shims_bytes: number;
+    total_bytes: number;
+    php_versions: PhpRuntimeUsage[];
+  };
   total_reclaimable_bytes: number;
   caches: {
     download_cache: { path: string; bytes: number; file_count: number };
@@ -30,7 +56,9 @@ interface DesktopStorageCardProps {
   autoCleanupSafeFiles: boolean;
   autoCleanupDownloadCache: boolean;
   autoCleanupWebviewCache: boolean;
+  backupRetentionCount?: number;
   onToggleSetting: (key: string, next: boolean) => Promise<void>;
+  onChangeBackupRetention?: (count: number) => Promise<void>;
   onMessage: (msg: { text: string; type: "success" | "error" | "" }) => void;
   refreshTrigger?: number;
   initialSummary?: StorageSummaryResponse;
@@ -61,16 +89,24 @@ export async function cleanSelectedSafeCategories(
   });
 }
 
+export async function uninstallUnusedPhpVersion(
+  version: string
+): Promise<{ ok?: boolean; version?: string; freed_bytes?: number }> {
+  return api.delete<{ ok?: boolean; version?: string; freed_bytes?: number }>(
+    `/desktop/php-versions/${encodeURIComponent(version)}`
+  );
+}
+
 const CACHE_ROWS: { key: CacheKey; label: string; hint: string }[] = [
   {
     key: "download_cache",
     label: "Download Cache",
-    hint: "Cached WordPress, PHP & MariaDB ZIP archives (re-downloaded on demand)",
+    hint: "Cached WordPress & plugin archives in %LOCALAPPDATA%\\DockPanel\\cache (PHP & MariaDB ZIPs auto-delete after install)",
   },
   {
     key: "temp_files",
     label: "Temp Working Files",
-    hint: "Stale DockPanel temporary SQL/PHP files in %TEMP%",
+    hint: "Stale DockPanel temporary SQL/PHP/sync files in %TEMP%",
   },
   {
     key: "update_installers",
@@ -85,20 +121,29 @@ const CACHE_ROWS: { key: CacheKey; label: string; hint: string }[] = [
   {
     key: "logs",
     label: "Orphan & Oversized Site Logs",
-    hint: "Deletes logs for removed sites & trims logs over 5 MB to latest 256 KB",
+    hint: "Deletes orphan/legacy logs, trims logs over 5 MB to 256 KB, and caps total logs at 20 MB",
   },
   {
     key: "webview_cache",
     label: "WebView2 Browser Cache",
-    hint: "Embedded browser HTTP/code cache (preserves login & app settings)",
+    hint: "Embedded browser HTTP, GPU/Dawn & Edge component caches (preserves login & app settings)",
   },
+];
+
+const RETENTION_OPTIONS = [
+  { value: 3, label: "Keep last 3 backups / site" },
+  { value: 5, label: "Keep last 5 backups / site (Recommended)" },
+  { value: 10, label: "Keep last 10 backups / site" },
+  { value: 0, label: "Unlimited (manual cleanup)" },
 ];
 
 export default function DesktopStorageCard({
   autoCleanupSafeFiles,
   autoCleanupDownloadCache,
   autoCleanupWebviewCache,
+  backupRetentionCount,
   onToggleSetting,
+  onChangeBackupRetention,
   onMessage,
   refreshTrigger = 0,
   initialSummary,
@@ -107,7 +152,12 @@ export default function DesktopStorageCard({
   const [loading, setLoading] = useState(!initialSummary);
   const [cleaning, setCleaning] = useState(false);
   const [migrating, setMigrating] = useState(false);
+  const [removingPhp, setRemovingPhp] = useState<string | null>(null);
+  const [savingRetention, setSavingRetention] = useState(false);
   const [selected, setSelected] = useState<Record<CacheKey, boolean>>(DEFAULT_CACHE_SELECTION);
+
+  const effectiveRetention =
+    backupRetentionCount ?? summary?.backup_retention_count ?? 5;
 
   const loadSummary = useCallback(async () => {
     setLoading(true);
@@ -127,8 +177,7 @@ export default function DesktopStorageCard({
     }
   }, [loadSummary, refreshTrigger, initialSummary]);
 
-  const handleCleanSelected = async () => {
-    const categories = (Object.keys(selected) as CacheKey[]).filter((k) => selected[k]);
+  const handleCleanCategories = async (categories: CacheKey[]) => {
     if (categories.length === 0) {
       onMessage({ text: "Select at least one cache category to clean", type: "error" });
       return;
@@ -149,6 +198,62 @@ export default function DesktopStorageCard({
       });
     } finally {
       setCleaning(false);
+    }
+  };
+
+  const handleCleanSelected = async () => {
+    const categories = (Object.keys(selected) as CacheKey[]).filter((k) => selected[k]);
+    await handleCleanCategories(categories);
+  };
+
+  const handleCleanAllSafe = async () => {
+    const allCats: CacheKey[] = [
+      "download_cache",
+      "temp_files",
+      "update_installers",
+      "thumbnails",
+      "logs",
+      "webview_cache",
+    ];
+    await handleCleanCategories(allCats);
+  };
+
+  const handleUninstallPhp = async (version: string) => {
+    setRemovingPhp(version);
+    try {
+      const res = await uninstallUnusedPhpVersion(version);
+      onMessage({
+        text: `Removed unused PHP ${version} runtime (freed ${formatSize(res?.freed_bytes ?? 0)})`,
+        type: "success",
+      });
+      await loadSummary();
+    } catch (e) {
+      onMessage({
+        text: e instanceof Error ? e.message : `Failed removing PHP ${version}`,
+        type: "error",
+      });
+    } finally {
+      setRemovingPhp(null);
+    }
+  };
+
+  const handleRetentionChange = async (nextCount: number) => {
+    setSavingRetention(true);
+    try {
+      if (onChangeBackupRetention) {
+        await onChangeBackupRetention(nextCount);
+      } else {
+        await api.put("/settings", { backup_retention_count: String(nextCount) });
+        onMessage({ text: "Backup retention policy saved", type: "success" });
+      }
+      setSummary((prev) => (prev ? { ...prev, backup_retention_count: nextCount } : prev));
+    } catch (e) {
+      onMessage({
+        text: e instanceof Error ? e.message : "Failed saving backup retention",
+        type: "error",
+      });
+    } finally {
+      setSavingRetention(false);
     }
   };
 
@@ -188,6 +293,15 @@ export default function DesktopStorageCard({
     .filter((k) => selected[k])
     .reduce((acc, k) => acc + getCategoryBytes(k), 0);
 
+  const totalDbBytes = (summary?.mariadb_bytes ?? 0) + (summary?.sqlite_bytes ?? 0);
+  const totalRuntimeBytes = summary?.runtimes?.total_bytes ?? 0;
+  const totalBackupsBytes =
+    (summary?.backups_bytes ?? 0) + (summary?.legacy_backups_bytes ?? 0);
+  const phpVersions = summary?.runtimes?.php_versions ?? [];
+  const hasFreeBytes =
+    typeof summary?.system_drive_free_bytes === "number" ||
+    typeof summary?.sites_drive_free_bytes === "number";
+
   return (
     <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
       <div className="px-5 py-3 border-b border-dark-600 flex items-center justify-between gap-2 flex-wrap">
@@ -196,7 +310,7 @@ export default function DesktopStorageCard({
             Storage, Database Location &amp; Safe Auto-Cleanup
           </h3>
           <p className="text-xs text-dark-200 mt-0.5">
-            All MariaDB &amp; SQLite database files live inside your Default Websites Directory alongside your sites
+            Databases &amp; site backups stay inside your Default Websites Directory; caches &amp; WebView2 stay bounded automatically
           </p>
         </div>
         <button
@@ -210,8 +324,69 @@ export default function DesktopStorageCard({
       </div>
 
       <div className="p-5 space-y-5">
-        {/* Unified Database Storage Info */}
-        <div className="border border-dark-500 bg-dark-900/50 rounded-lg p-4 space-y-2">
+        {/* Low Disk Space Warning Banner */}
+        {summary?.low_disk_space && (
+          <div className="border border-amber-500/50 bg-amber-500/10 rounded-lg p-3.5 flex items-center justify-between gap-3 flex-wrap">
+            <div className="text-xs text-amber-200">
+              <strong className="font-semibold text-amber-100">Low disk space detected (&lt; 2 GB free).</strong>{" "}
+              Clean safe caches, remove unused PHP runtimes, or prune database bloat to prevent installs or backups from failing.
+            </div>
+            <button
+              type="button"
+              disabled={cleaning}
+              onClick={handleCleanAllSafe}
+              className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-100 rounded text-xs font-medium shrink-0 disabled:opacity-50"
+            >
+              Clean All Safe Files
+            </button>
+          </div>
+        )}
+
+        {/* Storage Health Overview Tiles */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="border border-dark-500 bg-dark-900/50 rounded-lg p-3">
+            <div className="text-[11px] uppercase font-mono text-dark-400">Free Disk Space</div>
+            <div className="text-sm font-mono text-dark-50 mt-1">
+              {hasFreeBytes ? (
+                <>
+                  {typeof summary?.system_drive_free_bytes === "number" && (
+                    <div>System: {formatSize(summary.system_drive_free_bytes)}</div>
+                  )}
+                  {typeof summary?.sites_drive_free_bytes === "number" &&
+                    summary.sites_drive_free_bytes !== summary.system_drive_free_bytes && (
+                      <div className="text-xs text-dark-300">
+                        Sites drive: {formatSize(summary.sites_drive_free_bytes)}
+                      </div>
+                    )}
+                </>
+              ) : (
+                "—"
+              )}
+            </div>
+          </div>
+          <div className="border border-dark-500 bg-dark-900/50 rounded-lg p-3">
+            <div className="text-[11px] uppercase font-mono text-dark-400">Databases</div>
+            <div className="text-sm font-mono text-dark-50 mt-1">{formatSize(totalDbBytes)}</div>
+            <div className="text-[11px] text-dark-400 mt-0.5">MariaDB + SQLite</div>
+          </div>
+          <div className="border border-dark-500 bg-dark-900/50 rounded-lg p-3">
+            <div className="text-[11px] uppercase font-mono text-dark-400">Runtimes</div>
+            <div className="text-sm font-mono text-dark-50 mt-1">{formatSize(totalRuntimeBytes)}</div>
+            <div className="text-[11px] text-dark-400 mt-0.5">
+              PHP ({phpVersions.length}) · MariaDB · Shims
+            </div>
+          </div>
+          <div className="border border-dark-500 bg-dark-900/50 rounded-lg p-3">
+            <div className="text-[11px] uppercase font-mono text-dark-400">Backups &amp; Caches</div>
+            <div className="text-sm font-mono text-dark-50 mt-1">
+              {formatSize(totalBackupsBytes)} / {formatSize(summary?.total_reclaimable_bytes ?? 0)}
+            </div>
+            <div className="text-[11px] text-dark-400 mt-0.5">Backups · Reclaimable</div>
+          </div>
+        </div>
+
+        {/* Unified Database & Backup Storage Info */}
+        <div className="border border-dark-500 bg-dark-900/50 rounded-lg p-4 space-y-3">
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div className="min-w-0">
               <div className="text-sm font-medium text-dark-50">
@@ -255,12 +430,110 @@ export default function DesktopStorageCard({
               {summary.legacy_mariadb_dir}
             </p>
           )}
+
+          {/* Smart Site Backups Location & Retention */}
+          <div className="pt-3 border-t border-dark-700 flex items-center justify-between gap-3 flex-wrap">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-dark-100">
+                Smart Site Backups ({formatSize(totalBackupsBytes)})
+              </div>
+              <p className="text-[11px] font-mono text-dark-300 break-all mt-0.5">
+                {summary?.backups_dir || "(uses Default Websites Directory)\\.dockpanel-backups"}
+              </p>
+              <p className="text-[11px] text-dark-400 mt-0.5">
+                Automatically excludes <code>node_modules/</code>, <code>vendor/</code>, <code>.git/</code>, caches &amp; logs.
+              </p>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-dark-200 shrink-0">
+              <span>Retention:</span>
+              <select
+                aria-label="Backup retention policy"
+                value={effectiveRetention}
+                disabled={savingRetention}
+                onChange={(e) => handleRetentionChange(Number(e.target.value))}
+                className="bg-dark-800 border border-dark-500 rounded px-2.5 py-1 text-xs text-dark-100 focus:outline-none focus:border-rust-500"
+              >
+                {RETENTION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         </div>
+
+        {/* Installed PHP Runtimes — Reclaim Space by Removing Unused Versions */}
+        {phpVersions.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="text-xs font-medium text-dark-200 uppercase font-mono tracking-wider">
+                Installed PHP Runtimes
+              </div>
+              <span className="text-xs font-mono text-dark-300">
+                Total: {formatSize(summary?.runtimes?.php_bytes ?? 0)}
+              </span>
+            </div>
+            <div className="divide-y divide-dark-700 border border-dark-500 rounded-lg bg-dark-900/40">
+              {phpVersions.map((pv) => (
+                <div
+                  key={pv.version}
+                  className="flex items-center justify-between gap-3 px-4 py-2.5 flex-wrap"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-mono font-medium text-dark-100">
+                        PHP {pv.version}
+                      </span>
+                      {pv.is_default && (
+                        <span className="px-1.5 py-0.5 rounded bg-rust-500/20 text-rust-300 text-[10px] font-mono">
+                          Default
+                        </span>
+                      )}
+                      {pv.site_count > 0 ? (
+                        <span className="px-1.5 py-0.5 rounded bg-dark-700 text-dark-200 text-[10px] font-mono">
+                          Used by {pv.site_count} {pv.site_count === 1 ? "site" : "sites"}
+                        </span>
+                      ) : !pv.is_default ? (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono">
+                          Unused
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-[11px] text-dark-400 truncate mt-0.5">
+                      {pv.sites.length > 0 ? pv.sites.join(", ") : pv.path}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="text-xs font-mono text-dark-200">
+                      {formatSize(pv.bytes)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!pv.removable || removingPhp === pv.version}
+                      title={
+                        pv.is_default
+                          ? "Change Default PHP Version before removing"
+                          : pv.site_count > 0
+                          ? "Switch assigned sites to another PHP version first"
+                          : `Remove unused PHP ${pv.version} runtime`
+                      }
+                      onClick={() => handleUninstallPhp(pv.version)}
+                      className="px-2.5 py-1 rounded text-xs font-medium border border-dark-500 text-dark-200 hover:border-red-500/50 hover:text-red-300 hover:bg-red-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {removingPhp === pv.version ? "Removing..." : "Remove"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Auto-Cleanup Settings */}
         <div className="space-y-2.5">
           <div className="text-xs font-medium text-dark-200 uppercase font-mono tracking-wider">
-            Automatic Safe Cleanup (On Startup)
+            Automatic Safe Cleanup (On Startup &amp; Every 6 Hours)
           </div>
           <label className="border border-dark-500 bg-dark-900/50 p-3.5 rounded-lg flex items-center justify-between gap-3 cursor-pointer">
             <div>
@@ -268,7 +541,7 @@ export default function DesktopStorageCard({
                 Auto-delete safe temp files, old installers &amp; trim huge logs
               </div>
               <p className="text-[11px] text-dark-300 mt-0.5">
-                Automatically removes stale DockPanel temp files (&gt;2h old), old update installers, orphan logs, and trims logs over 5 MB. Never touches websites or databases.
+                Automatically removes stale DockPanel temp files (&gt;2h old), old update installers, orphan/legacy logs, and caps total logs at 20 MB. Never touches websites or databases.
               </p>
             </div>
             <input
@@ -287,7 +560,7 @@ export default function DesktopStorageCard({
                   Auto-clean ZIP download cache (&gt;7d)
                 </div>
                 <p className="text-[11px] text-dark-300 mt-0.5">
-                  Removes cached WordPress/PHP/MariaDB archives older than 7 days
+                  Removes cached WordPress archives older than 7 days (PHP &amp; MariaDB ZIPs auto-delete on extract)
                 </p>
               </div>
               <input
@@ -305,7 +578,7 @@ export default function DesktopStorageCard({
                   Auto-clean WebView2 cache on startup
                 </div>
                 <p className="text-[11px] text-dark-300 mt-0.5">
-                  Clears embedded browser HTTP &amp; code cache before UI opens
+                  Clears embedded browser HTTP, GPU &amp; component caches before UI opens (capped at 32 MB)
                 </p>
               </div>
               <input
@@ -358,7 +631,15 @@ export default function DesktopStorageCard({
               );
             })}
           </div>
-          <div className="flex items-center justify-end gap-3 pt-1">
+          <div className="flex items-center justify-end gap-3 pt-1 flex-wrap">
+            <button
+              type="button"
+              disabled={cleaning}
+              onClick={handleCleanAllSafe}
+              className="px-3.5 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded-lg text-sm font-medium disabled:opacity-50"
+            >
+              Clean All Safe Files
+            </button>
             <button
               type="button"
               disabled={cleaning}

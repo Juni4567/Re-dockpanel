@@ -214,8 +214,9 @@ export default function Settings() {
   const [minimizeToTray, setMinimizeToTray] = useState(true);
   const [launchAtStartup, setLaunchAtStartup] = useState(false);
   const [autoCleanupSafeFiles, setAutoCleanupSafeFiles] = useState(true);
-  const [autoCleanupDownloadCache, setAutoCleanupDownloadCache] = useState(false);
+  const [autoCleanupDownloadCache, setAutoCleanupDownloadCache] = useState(true);
   const [autoCleanupWebviewCache, setAutoCleanupWebviewCache] = useState(false);
+  const [backupRetentionCount, setBackupRetentionCount] = useState(5);
   const [storageRefreshTrigger, setStorageRefreshTrigger] = useState(0);
   const [siteStartupMode, setSiteStartupMode] = useState("on_demand");
   const [siteIdleSleepMinutes, setSiteIdleSleepMinutes] = useState("15");
@@ -356,8 +357,10 @@ export default function Settings() {
         setMinimizeToTray(data.minimize_to_tray !== "false");
         setLaunchAtStartup(data.launch_at_startup === "true");
         setAutoCleanupSafeFiles(data.auto_cleanup_safe_files !== "false");
-        setAutoCleanupDownloadCache(data.auto_cleanup_download_cache === "true");
+        setAutoCleanupDownloadCache(data.auto_cleanup_download_cache !== "false");
         setAutoCleanupWebviewCache(data.auto_cleanup_webview_cache === "true");
+        const parsedRetention = Number.parseInt(data.backup_retention_count ?? "5", 10);
+        setBackupRetentionCount(Number.isFinite(parsedRetention) && parsedRetention >= 0 ? parsedRetention : 5);
         if (data.site_startup_mode) setSiteStartupMode(data.site_startup_mode);
         if (data.site_idle_sleep_minutes) setSiteIdleSleepMinutes(data.site_idle_sleep_minutes);
         api.get<typeof desktopSvcStatus>("/services/install-status").then(setDesktopSvcStatus).catch(() => {});
@@ -1323,8 +1326,23 @@ export default function Settings() {
           autoCleanupSafeFiles={autoCleanupSafeFiles}
           autoCleanupDownloadCache={autoCleanupDownloadCache}
           autoCleanupWebviewCache={autoCleanupWebviewCache}
+          backupRetentionCount={backupRetentionCount}
           refreshTrigger={storageRefreshTrigger}
           onMessage={setMessage}
+          onChangeBackupRetention={async (count) => {
+            const prev = backupRetentionCount;
+            setBackupRetentionCount(count);
+            try {
+              await api.put("/settings", { backup_retention_count: String(count) });
+              setMessage({ text: "Backup retention policy saved", type: "success" });
+            } catch (err) {
+              setBackupRetentionCount(prev);
+              setMessage({
+                text: err instanceof Error ? err.message : "Failed saving backup retention",
+                type: "error",
+              });
+            }
+          }}
           onToggleSetting={async (key, next) => {
             const setters: Record<string, (v: boolean) => void> = {
               auto_cleanup_safe_files: setAutoCleanupSafeFiles,
