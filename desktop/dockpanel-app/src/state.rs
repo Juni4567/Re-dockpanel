@@ -4019,15 +4019,23 @@ return false;
         crate::mariadb::ensure_data_dir_initialized(&data_dir, port)?;
 
         let mut cmd = std::process::Command::new(&daemon);
-        cmd.args([
-            &format!("--datadir={}", data_dir.to_string_lossy()),
-            &format!("--port={}", port),
-            "--bind-address=127.0.0.1",
-            "--skip-log-bin",
-            "--innodb-file-per-table=1",
-            "--innodb-temp-data-file-path=ibtmp1:12M:autoextend:max:512M",
-            "--console",
-        ]);
+        let mut args = vec![
+            format!("--datadir={}", data_dir.to_string_lossy()),
+            format!("--port={}", port),
+            "--bind-address=127.0.0.1".to_string(),
+            "--skip-log-bin".to_string(),
+            "--innodb-file-per-table=1".to_string(),
+            "--innodb-temp-data-file-path=ibtmp1:12M:autoextend:max:512M".to_string(),
+            "--innodb-undo-log-truncate=ON".to_string(),
+            "--console".to_string(),
+        ];
+        // Cap InnoDB redo log to 32 MB (instead of 96 MB default) on fresh data dirs or MariaDB 10.6+
+        if !data_dir.join("ib_logfile0").exists()
+            || crate::mariadb::supports_dynamic_redo_resize(&daemon)
+        {
+            args.push("--innodb-log-file-size=32M".to_string());
+        }
+        cmd.args(&args);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -4235,8 +4243,9 @@ return false;
         defaults.insert("launch_at_startup".to_string(), startup_default.to_string());
         defaults.insert("expose_cli_in_path".to_string(), "true".to_string());
         defaults.insert("auto_cleanup_safe_files".to_string(), "true".to_string());
-        defaults.insert("auto_cleanup_download_cache".to_string(), "false".to_string());
+        defaults.insert("auto_cleanup_download_cache".to_string(), "true".to_string());
         defaults.insert("auto_cleanup_webview_cache".to_string(), "false".to_string());
+        defaults.insert("backup_retention_count".to_string(), "5".to_string());
         defaults.insert(
             "site_startup_mode".to_string(),
             if cfg!(test) { "all_active" } else { "on_demand" }.to_string(),

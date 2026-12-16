@@ -11153,6 +11153,24 @@ fn start_embedded_server(state: Arc<AppState>) -> (u16, String) {
                 }
             });
 
+            // Periodic background janitor: clean expired caches, stale temp files, and oversized logs every 6 hours
+            let janitor_state = state.clone();
+            tokio::spawn(async move {
+                let six_hours = std::time::Duration::from_secs(6 * 3600);
+                let mut ticker = tokio::time::interval_at(
+                    tokio::time::Instant::now() + six_hours,
+                    six_hours,
+                );
+                loop {
+                    ticker.tick().await;
+                    let st_cl = janitor_state.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        cleanup::run_periodic_auto_cleanup(&st_cl)
+                    })
+                    .await;
+                }
+            });
+
             axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -11359,14 +11377,24 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
 
     let target_url = format!("http://127.0.0.1:{}/", port);
 
-    // Run safe auto-cleanup on startup before WebView2 opens locks on cache files
+    // Migrate WebView2 profile from Roaming %APPDATA% to machine-local %LOCALAPPDATA% and run
+    // safe auto-cleanup BEFORE WebView2 opens locks on cache files.
+    let data_dir = cleanup::migrate_webview_profile_to_local(&state.config_dir);
     let _ = cleanup::run_startup_auto_cleanup(&state);
-
-    let data_dir = state.config_dir.join("webview2");
     std::fs::create_dir_all(&data_dir).ok();
     let mut web_context = wry::WebContext::new(Some(data_dir));
 
-    let _webview = WebViewBuilder::with_web_context(&mut web_context)
+    #[cfg(windows)]
+    let webview_builder = {
+        use wry::WebViewBuilderExtWindows;
+        WebViewBuilder::with_web_context(&mut web_context).with_additional_browser_args(
+            "--disk-cache-size=33554432 --media-cache-size=8388608 --disable-component-update --disable-background-networking --disable-breakpad",
+        )
+    };
+    #[cfg(not(windows))]
+    let webview_builder = WebViewBuilder::with_web_context(&mut web_context);
+
+    let _webview = webview_builder
         .with_devtools(cfg!(debug_assertions))
         .with_initialization_script(init_script)
         .with_new_window_req_handler(|uri| {

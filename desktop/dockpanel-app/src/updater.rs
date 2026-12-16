@@ -174,10 +174,7 @@ pub async fn check_for_desktop_update(state: &AppState, force: bool) -> serde_js
 }
 
 fn updates_cache_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("TEMP"))
-        .unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("DockPanel").join("updates")
+    crate::cleanup::canonical_updates_cache_dir()
 }
 
 pub async fn download_and_launch_update(state: &AppState) -> Result<serde_json::Value, String> {
@@ -208,6 +205,7 @@ pub async fn download_and_launch_update(state: &AppState) -> Result<serde_json::
 
     let dest_dir = updates_cache_dir();
     std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+    crate::cleanup::preflight_disk_space(&dest_dir, 100 * 1024 * 1024, "Desktop update download")?;
     let installer_path = dest_dir.join(format!("DockPanel-Desktop-Setup-{}.exe", version));
 
     downloads::download_with_progress(&download_url, &installer_path, 300, |_| {}).await?;
@@ -219,6 +217,16 @@ pub async fn download_and_launch_update(state: &AppState) -> Result<serde_json::
             "Installer SHA-256 verification failed (expected {}, got {})",
             expected_sha, actual_sha
         ));
+    }
+
+    // Prune older installer versions so updates/ never accumulates stale ~9 MB EXEs
+    if let Ok(entries) = std::fs::read_dir(&dest_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p != installer_path && p.is_file() {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
     }
 
     #[cfg(windows)]

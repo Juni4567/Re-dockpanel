@@ -270,6 +270,41 @@ fn find_exe_in_tree(dir: &Path, names: &[&str]) -> Option<PathBuf> {
     None
 }
 
+/// Returns `true` if `daemon` is MariaDB 10.6+ (which safely resizes InnoDB redo logs on startup).
+pub fn supports_dynamic_redo_resize(daemon: &Path) -> bool {
+    let mut cmd = std::process::Command::new(daemon);
+    cmd.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(out) = cmd.output() else {
+        return false;
+    };
+    let text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if !text.to_ascii_lowercase().contains("mariadb") {
+        return false;
+    }
+    for token in text.split(|c: char| !c.is_ascii_digit() && c != '.') {
+        let mut parts = token.split('.');
+        if let (Some(maj), Some(min)) = (
+            parts.next().and_then(|p| p.parse::<u32>().ok()),
+            parts.next().and_then(|p| p.parse::<u32>().ok()),
+        ) {
+            if maj >= 11 || (maj == 10 && min >= 6) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Locates `mariadbd.exe` / `mysqld.exe` installed by DockPanel or locally on Windows.
 pub fn find_mariadbd_binary() -> Option<PathBuf> {
     let base = mariadb_base_dir();

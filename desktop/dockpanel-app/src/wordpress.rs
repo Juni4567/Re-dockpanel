@@ -83,10 +83,7 @@ pub fn is_wp_installed(site_dir: &Path) -> bool {
 }
 
 fn primary_cache_dir() -> PathBuf {
-    let local_app_data = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("APPDATA"))
-        .unwrap_or_else(|_| std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()));
-    PathBuf::from(local_app_data).join("DockPanel").join("cache")
+    crate::cleanup::canonical_download_cache_dir()
 }
 
 fn legacy_cache_dir() -> Option<PathBuf> {
@@ -2727,6 +2724,7 @@ where
         .unwrap_or_else(|| cdir.join("sqlite-database-integration.zip"));
 
     if !is_valid_zip_archive(&wp_zip, 5_000_000) {
+        crate::cleanup::preflight_disk_space(&cdir, 250 * 1024 * 1024, "WordPress Core download")?;
         on_progress("cms", "Starting download of official WordPress Core...", Some(0), None);
         crate::downloads::download_with_progress(
             "https://wordpress.org/latest.zip",
