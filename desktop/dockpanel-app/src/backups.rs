@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub const DEFAULT_BACKUP_RETENTION_COUNT: usize = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupEntry {
@@ -13,13 +17,25 @@ pub struct BackupEntry {
     pub databases_expected: i32,
 }
 
+/// Legacy backups root (`%USERPROFILE%\DockPanel\backups`) retained for read/restore/delete
+/// compatibility with archives created by earlier versions.
 pub fn backups_root_dir() -> PathBuf {
     let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
     PathBuf::from(user_profile).join("DockPanel").join("backups")
 }
 
+/// Canonical backups root stored alongside the user's websites (`<default_sites_dir>\.dockpanel-backups`)
+/// so backups never fill up the system `C:` drive when sites live on another drive.
+pub fn backups_root_for_sites_dir(sites_dir: &Path) -> PathBuf {
+    sites_dir.join(".dockpanel-backups")
+}
+
 pub fn site_backups_dir(domain: &str) -> PathBuf {
     backups_root_dir().join(domain.trim().to_lowercase())
+}
+
+pub fn site_backups_dir_for(sites_dir: &Path, domain: &str) -> PathBuf {
+    backups_root_for_sites_dir(sites_dir).join(domain.trim().to_lowercase())
 }
 
 fn validate_backup_filename(filename: &str) -> Result<&str, String> {
@@ -67,13 +83,16 @@ impl Drop for TempDirCleanup {
     }
 }
 
-pub fn list_site_backups(site_id: &str, domain: &str) -> Vec<BackupEntry> {
-    let dir = site_backups_dir(domain);
+fn collect_backups_in_dir(
+    dir: &Path,
+    site_id: &str,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<BackupEntry>,
+) {
     if !dir.is_dir() {
-        return Vec::new();
+        return;
     }
-    let mut entries = Vec::new();
-    if let Ok(rd) = fs::read_dir(&dir) {
+    if let Ok(rd) = fs::read_dir(dir) {
         for entry in rd.flatten() {
             let path = entry.path();
             if path.is_file()
@@ -84,6 +103,9 @@ pub fn list_site_backups(site_id: &str, domain: &str) -> Vec<BackupEntry> {
                     .unwrap_or(false)
             {
                 let filename = entry.file_name().to_string_lossy().to_string();
+                if !seen.insert(filename.to_ascii_lowercase()) {
+                    continue;
+                }
                 let meta = match entry.metadata() {
                     Ok(m) => m,
                     Err(_) => continue,
@@ -97,7 +119,7 @@ pub fn list_site_backups(site_id: &str, domain: &str) -> Vec<BackupEntry> {
                     })
                     .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
                 let sidecar = read_sidecar_meta(&path);
-                entries.push(BackupEntry {
+                out.push(BackupEntry {
                     id: filename.clone(),
                     site_id: site_id.to_string(),
                     filename,
@@ -109,37 +131,116 @@ pub fn list_site_backups(site_id: &str, domain: &str) -> Vec<BackupEntry> {
             }
         }
     }
-    entries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+}
+
+/// Lists backups for `domain` from `<sites_dir>/.dockpanel-backups/<domain>` as well as any
+/// legacy backups still residing under `%USERPROFILE%\DockPanel\backups\<domain>`.
+pub fn list_site_backups_for(sites_dir: &Path, site_id: &str, domain: &str) -> Vec<BackupEntry> {
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    let canonical = site_backups_dir_for(sites_dir, domain);
+    collect_backups_in_dir(&canonical, site_id, &mut seen, &mut entries);
+    #[cfg(not(test))]
+    {
+        let legacy = site_backups_dir(domain);
+        if legacy != canonical {
+            collect_backups_in_dir(&legacy, site_id, &mut seen, &mut entries);
+        }
+    }
+    entries.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.filename.cmp(&a.filename)));
     entries
 }
 
-pub fn resolve_backup_file(domain: &str, id_or_name: &str) -> Result<PathBuf, String> {
+/// Resolves a backup archive inside `<sites_dir>/.dockpanel-backups/<domain>`, falling back to
+/// the legacy `%USERPROFILE%\DockPanel\backups\<domain>` folder if needed.
+pub fn resolve_backup_file_for(
+    sites_dir: &Path,
+    domain: &str,
+    id_or_name: &str,
+) -> Result<PathBuf, String> {
     let clean = validate_backup_filename(id_or_name)?;
-    let path = site_backups_dir(domain).join(clean);
-    if !path.is_file() {
-        return Err("Backup archive not found".to_string());
+    let primary = site_backups_dir_for(sites_dir, domain).join(clean);
+    if primary.is_file() {
+        return Ok(primary);
     }
-    Ok(path)
+    #[cfg(not(test))]
+    {
+        let legacy = site_backups_dir(domain).join(clean);
+        if legacy.is_file() {
+            return Ok(legacy);
+        }
+    }
+    Err("Backup archive not found".to_string())
 }
 
-pub fn create_archive_sync(site_dir: &Path, domain: &str) -> Result<BackupEntry, String> {
-    create_archive_with_db(site_dir, domain, None)
+/// Prunes older `.zip` backup archives (and their `.meta.json` sidecars) inside `domain_dir`
+/// beyond `keep_count` newest archives. `keep_count == 0` disables pruning (unlimited).
+pub fn enforce_backup_retention(domain_dir: &Path, keep_count: usize) -> (usize, u64) {
+    if keep_count == 0 || !domain_dir.is_dir() {
+        return (0, 0);
+    }
+    let mut archives: Vec<(PathBuf, SystemTime, String, u64)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(domain_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("zip"))
+                    .unwrap_or(false)
+            {
+                let meta = match entry.metadata() {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                let name = entry.file_name().to_string_lossy().to_string();
+                archives.push((p, modified, name, meta.len()));
+            }
+        }
+    }
+    if archives.len() <= keep_count {
+        return (0, 0);
+    }
+    // Newest first (by mtime, then filename descending)
+    archives.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+    let mut deleted = 0usize;
+    let mut freed = 0u64;
+    for (path, _, _, len) in archives.into_iter().skip(keep_count) {
+        if fs::remove_file(&path).is_ok() {
+            remove_backup_sidecar(&path);
+            deleted += 1;
+            freed = freed.saturating_add(len);
+        }
+    }
+    (deleted, freed)
 }
 
-pub fn create_archive_with_db(
+/// Creates a space-efficient backup archive under `<sites_dir>/.dockpanel-backups/<domain>`
+/// (excluding `node_modules/`, `vendor/`, `.git/`, caches, and logs) and applies retention pruning.
+pub fn create_archive_for_sites_dir(
+    sites_dir: &Path,
     site_dir: &Path,
     domain: &str,
     mariadb_port: Option<u16>,
-) -> Result<BackupEntry, String> {
+    keep_count: usize,
+) -> Result<(BackupEntry, PathBuf), String> {
     if !site_dir.is_dir() {
         return Err("Site directory does not exist".to_string());
     }
-    let bdir = site_backups_dir(domain);
+    let bdir = site_backups_dir_for(sites_dir, domain);
     fs::create_dir_all(&bdir).map_err(|e| format!("Failed creating backup folder: {e}"))?;
+    crate::cleanup::preflight_disk_space(&bdir, 100 * 1024 * 1024, "site backup")?;
 
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-    let filename = format!("{}-{}.zip", domain.replace(['/', '\\'], "_"), stamp);
-    let archive_path = bdir.join(&filename);
+    let base_name = format!("{}-{}", domain.replace(['/', '\\'], "_"), stamp);
+    let mut filename = format!("{base_name}.zip");
+    let mut archive_path = bdir.join(&filename);
+    if archive_path.exists() {
+        let suffix = &uuid::Uuid::new_v4().simple().to_string()[..6];
+        filename = format!("{base_name}-{suffix}.zip");
+        archive_path = bdir.join(&filename);
+    }
 
     let wp_sqlite_count: i32 = if site_dir
         .join("wp-content")
@@ -180,7 +281,7 @@ pub fn create_archive_with_db(
         None
     };
 
-    crate::files::zip_directory_contents_native(site_dir, &archive_path)
+    crate::files::zip_directory_contents_filtered_native(site_dir, &archive_path, true)
         .map_err(|e| format!("Backup compression failed: {e}"))?;
 
     let sidecar = BackupSidecarMeta {
@@ -191,20 +292,21 @@ pub fn create_archive_with_db(
         let _ = fs::write(sidecar_meta_path(&archive_path), json);
     }
 
-    let size_bytes = fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
-    Ok(BackupEntry {
-        id: filename.clone(),
-        site_id: domain.to_string(),
-        filename,
-        size_bytes,
-        created_at: chrono::Utc::now().to_rfc3339(),
-        databases_included,
-        databases_expected,
-    })
-}
+    let _ = enforce_backup_retention(&bdir, keep_count);
 
-pub fn restore_archive_sync(site_dir: &Path, archive_path: &Path) -> Result<(), String> {
-    restore_archive_with_db(site_dir, archive_path, None)
+    let size_bytes = fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
+    Ok((
+        BackupEntry {
+            id: filename.clone(),
+            site_id: domain.to_string(),
+            filename,
+            size_bytes,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            databases_included,
+            databases_expected,
+        },
+        archive_path,
+    ))
 }
 
 pub fn restore_archive_with_db(
@@ -264,11 +366,77 @@ pub fn restore_archive_with_db(
 mod tests {
     use super::*;
 
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn test_backup_filename_validation() {
         assert!(validate_backup_filename("../evil.zip").is_err());
         assert!(validate_backup_filename("sub/file.zip").is_err());
         assert!(validate_backup_filename("not_a_zip.txt").is_err());
         assert_eq!(validate_backup_filename("site-2026.zip").unwrap(), "site-2026.zip");
+    }
+
+    #[test]
+    fn test_backup_excludes_bloat_stores_in_sites_dir_and_enforces_retention() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_bkp_test_{}", uuid::Uuid::new_v4()));
+        let _g = Guard(tmp.clone());
+        let sites_dir = tmp.join("sites");
+        let site_dir = sites_dir.join("shop.local");
+        fs::create_dir_all(site_dir.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(site_dir.join("vendor/lib")).unwrap();
+        fs::create_dir_all(site_dir.join(".git/objects")).unwrap();
+        fs::create_dir_all(site_dir.join("wp-content/cache")).unwrap();
+        fs::create_dir_all(site_dir.join("storage/logs")).unwrap();
+        fs::write(site_dir.join("index.php"), b"<?php echo 'ok';").unwrap();
+        fs::write(site_dir.join("node_modules/pkg/big.js"), vec![b'x'; 8192]).unwrap();
+        fs::write(site_dir.join("vendor/lib/autoload.php"), vec![b'y'; 4096]).unwrap();
+        fs::write(site_dir.join(".git/objects/pack"), vec![b'g'; 4096]).unwrap();
+        fs::write(site_dir.join("wp-content/cache/page.html"), b"cached").unwrap();
+        fs::write(site_dir.join("storage/logs/laravel.log"), b"log").unwrap();
+        fs::write(site_dir.join("debug.log"), b"log").unwrap();
+
+        // Seed 2 older archives first so create_archive_for_sites_dir(..., keep_count=2)
+        // automatically prunes the oldest archive + sidecar!
+        let bdir = site_backups_dir_for(&sites_dir, "shop.local");
+        fs::create_dir_all(&bdir).unwrap();
+        let oldest = bdir.join("shop.local-20200101-000001.zip");
+        let second = bdir.join("shop.local-20200101-000002.zip");
+        fs::write(&oldest, b"PKold1").unwrap();
+        fs::write(sidecar_meta_path(&oldest), b"{}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        fs::write(&second, b"PKold2").unwrap();
+        fs::write(sidecar_meta_path(&second), b"{}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        let (entry, archive_path) =
+            create_archive_for_sites_dir(&sites_dir, &site_dir, "shop.local", None, 2).unwrap();
+        assert!(archive_path.starts_with(sites_dir.join(".dockpanel-backups")));
+        assert!(archive_path.is_file());
+
+        // Inspect archive entries to guarantee bloat was excluded while index.php is kept
+        let file = fs::File::open(&archive_path).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let names: Vec<String> = (0..zip.len())
+            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n == "index.php"));
+        assert!(!names.iter().any(|n| n.contains("node_modules")));
+        assert!(!names.iter().any(|n| n.contains("vendor")));
+        assert!(!names.iter().any(|n| n.contains(".git")));
+        assert!(!names.iter().any(|n| n.contains("wp-content/cache")));
+        assert!(!names.iter().any(|n| n.ends_with(".log")));
+
+        // Verify oldest archive + sidecar were automatically pruned by retention=2
+        assert!(!oldest.exists());
+        assert!(!sidecar_meta_path(&oldest).exists());
+        let listed = list_site_backups_for(&sites_dir, "id1", "shop.local");
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|e| e.filename == entry.filename));
+        assert!(resolve_backup_file_for(&sites_dir, "shop.local", &entry.filename).is_ok());
     }
 }

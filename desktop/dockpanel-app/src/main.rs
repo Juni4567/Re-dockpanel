@@ -6892,7 +6892,8 @@ async fn list_backups_handler(
     };
     let sid = site.id.clone();
     let dom = site.domain.clone();
-    let entries = tokio::task::spawn_blocking(move || backups::list_site_backups(&sid, &dom))
+    let sites_dir = state.get_default_sites_dir();
+    let entries = tokio::task::spawn_blocking(move || backups::list_site_backups_for(&sites_dir, &sid, &dom))
         .await
         .unwrap_or_default();
     Json(entries).into_response()
@@ -6931,8 +6932,14 @@ async fn create_backup_handler(
             false,
         );
         let mariadb_port = state_bg.get_mariadb_port();
-        match backups::create_archive_with_db(&site_dir, &domain, mariadb_port) {
-            Ok(entry) => {
+        let sites_dir = state_bg.get_default_sites_dir();
+        let keep_count: usize = state_bg
+            .get_settings()
+            .get("backup_retention_count")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(backups::DEFAULT_BACKUP_RETENTION_COUNT);
+        match backups::create_archive_for_sites_dir(&sites_dir, &site_dir, &domain, mariadb_port, keep_count) {
+            Ok((entry, _)) => {
                 state_bg.record_event(
                     "create_backup",
                     "backup",
@@ -6987,7 +6994,7 @@ async fn restore_backup_handler(
     let Some(site) = state.get_site(&id) else {
         return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
-    let archive_path = match backups::resolve_backup_file(&site.domain, &bid) {
+    let archive_path = match backups::resolve_backup_file_for(&state.get_default_sites_dir(), &site.domain, &bid) {
         Ok(p) => p,
         Err(e) => return json_err(StatusCode::NOT_FOUND, e),
     };
@@ -7066,7 +7073,7 @@ async fn download_backup_handler(
     let Some(site) = state.get_site(&id) else {
         return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
-    let archive_path = match backups::resolve_backup_file(&site.domain, &bid) {
+    let archive_path = match backups::resolve_backup_file_for(&state.get_default_sites_dir(), &site.domain, &bid) {
         Ok(p) => p,
         Err(e) => return json_err(StatusCode::NOT_FOUND, e),
     };
@@ -7104,7 +7111,7 @@ async fn delete_backup_handler(
     let Some(site) = state.get_site(&id) else {
         return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
-    let archive_path = match backups::resolve_backup_file(&site.domain, &bid) {
+    let archive_path = match backups::resolve_backup_file_for(&state.get_default_sites_dir(), &site.domain, &bid) {
         Ok(p) => p,
         Err(e) => return json_err(StatusCode::NOT_FOUND, e),
     };

@@ -7,8 +7,48 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-const MAX_INBOX_MESSAGES: usize = 500;
+const MAX_INBOX_MESSAGES: usize = 200;
 const MAX_EMAIL_BYTES: usize = 25 * 1024 * 1024;
+const MAX_INBOX_TOTAL_BYTES: usize = 25 * 1024 * 1024;
+const MAX_STORED_RAW_BYTES: usize = 512 * 1024;
+
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = s[..end].to_string();
+    out.push_str("\n\n[... truncated by DockPanel storage guard ...]");
+    out
+}
+
+fn estimated_email_storage_bytes(m: &CapturedEmail) -> usize {
+    m.from.len()
+        + m.subject.len()
+        + m.text_body.len()
+        + m.html_body.len()
+        + m.raw.len()
+        + m.to.iter().map(|s| s.len()).sum::<usize>()
+        + m.cc.iter().map(|s| s.len()).sum::<usize>()
+        + 512
+}
+
+fn enforce_inbox_limits(msgs: &mut Vec<CapturedEmail>, max_count: usize, max_total_bytes: usize) -> bool {
+    let orig_len = msgs.len();
+    if msgs.len() > max_count {
+        msgs.truncate(max_count);
+    }
+    let mut total: usize = msgs.iter().map(estimated_email_storage_bytes).sum();
+    while msgs.len() > 1 && total > max_total_bytes {
+        if let Some(dropped) = msgs.pop() {
+            total = total.saturating_sub(estimated_email_storage_bytes(&dropped));
+        }
+    }
+    msgs.len() != orig_len
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmailAttachment {
@@ -95,21 +135,28 @@ impl MailCatcherStore {
     pub fn new(config_dir: &Path) -> Arc<Self> {
         let _ = fs::create_dir_all(config_dir);
         let inbox_path = config_dir.join("mail_inbox.json");
-        let messages = fs::read_to_string(&inbox_path)
+        let mut messages = fs::read_to_string(&inbox_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Vec<CapturedEmail>>(&raw).ok())
             .unwrap_or_default();
+        let trimmed = enforce_inbox_limits(&mut messages, MAX_INBOX_MESSAGES, MAX_INBOX_TOTAL_BYTES);
 
-        Arc::new(Self {
+        let store = Arc::new(Self {
             inbox_path,
             messages: Mutex::new(messages),
             smtp_port: Mutex::new(None),
             running: Mutex::new(false),
-        })
+        });
+        if trimmed {
+            if let Ok(guard) = store.messages.lock() {
+                store.persist_locked(&guard);
+            }
+        }
+        store
     }
 
     fn persist_locked(&self, msgs: &[CapturedEmail]) {
-        if let Ok(json) = serde_json::to_string_pretty(msgs) {
+        if let Ok(json) = serde_json::to_string(msgs) {
             let tmp = self.inbox_path.with_extension("json.tmp");
             if fs::write(&tmp, &json).is_ok() {
                 let _ = fs::rename(&tmp, &self.inbox_path);
@@ -160,9 +207,7 @@ impl MailCatcherStore {
         }
         let mut msgs = self.messages.lock().unwrap();
         msgs.insert(0, parsed.clone());
-        if msgs.len() > MAX_INBOX_MESSAGES {
-            msgs.truncate(MAX_INBOX_MESSAGES);
-        }
+        enforce_inbox_limits(&mut msgs, MAX_INBOX_MESSAGES, MAX_INBOX_TOTAL_BYTES);
         self.persist_locked(&msgs);
         parsed
     }
@@ -823,7 +868,7 @@ pub fn parse_raw_email(
         subject,
         text_body,
         html_body,
-        raw,
+        raw: truncate_utf8_prefix(&raw, MAX_STORED_RAW_BYTES),
         headers,
         attachments,
         size_bytes: raw_bytes.len(),
@@ -947,5 +992,33 @@ mod tests {
         assert_eq!(store.count(), 0);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_inbox_byte_cap_evicts_oldest_and_truncates_large_raw() {
+        let big_body = "A".repeat(MAX_STORED_RAW_BYTES + 10_000);
+        let raw_email = format!(
+            "From: a@test.local\r\nTo: b@test.local\r\nSubject: Big\r\n\r\n{}",
+            big_body
+        );
+        let parsed = parse_raw_email("a@test.local", &["b@test.local".into()], raw_email.as_bytes());
+        assert!(parsed.raw.len() < raw_email.len());
+        assert!(parsed.raw.contains("truncated by DockPanel storage guard"));
+        assert_eq!(parsed.size_bytes, raw_email.len());
+
+        let mut list: Vec<CapturedEmail> = (0..10)
+            .map(|i| {
+                let mut m = parsed.clone();
+                m.id = format!("id-{i}");
+                m.text_body = "x".repeat(400_000);
+                m.html_body.clear();
+                m.raw = "r".repeat(400_000);
+                m
+            })
+            .collect();
+        let trimmed = enforce_inbox_limits(&mut list, 200, 2_000_000);
+        assert!(trimmed);
+        assert!(list.len() <= 2);
+        assert_eq!(list[0].id, "id-0");
     }
 }

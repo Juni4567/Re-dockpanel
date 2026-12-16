@@ -5027,8 +5027,17 @@ pub fn smart_update_wp_with_context(
     if !is_wp_installed(site_dir) {
         return Err("WordPress is not installed on this site".to_string());
     }
-    let snapshot = crate::backups::create_archive_with_db(site_dir, domain, mariadb_port)?;
-    let backup_path = crate::backups::site_backups_dir(domain).join(&snapshot.filename);
+    let sites_dir = site_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| site_dir.to_path_buf());
+    let (snapshot, backup_path) = crate::backups::create_archive_for_sites_dir(
+        &sites_dir,
+        site_dir,
+        domain,
+        mariadb_port,
+        crate::backups::DEFAULT_BACKUP_RETENTION_COUNT,
+    )?;
     match update_wp_target(site_dir, domain, target) {
         Ok(res) => {
             let mut healthy = is_wp_installed(site_dir);

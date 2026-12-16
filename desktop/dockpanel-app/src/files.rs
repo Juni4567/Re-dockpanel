@@ -207,7 +207,7 @@ pub fn delete_entry(base_dir: &Path, rel_path: &str) -> Result<(), String> {
 
 fn should_skip_clone_rel_path(rel_unix: &str, name: &str, is_dir: bool, skip_caches: bool) -> bool {
     let lower_name = name.to_ascii_lowercase();
-    if is_dir && lower_name == ".dockpanel-db" {
+    if is_dir && (lower_name == ".dockpanel-db" || lower_name == ".dockpanel-backups") {
         return true;
     }
     if !skip_caches {
@@ -334,11 +334,55 @@ pub fn compress_paths(base_dir: &Path, sources: &[String], dest_rel: &str) -> Re
     Ok(clean_dest)
 }
 
+/// Returns `true` for reproducible dependency folders, caches, and ephemeral files that should
+/// be excluded from site backup archives to prevent multi-GB backup bloat.
+pub fn should_skip_backup_rel_path(rel_unix: &str, name: &str, is_dir: bool) -> bool {
+    let lower_name = name.to_ascii_lowercase();
+    let lower_rel = rel_unix.to_ascii_lowercase();
+    if is_dir {
+        if matches!(
+            lower_name.as_str(),
+            "node_modules"
+                | "vendor"
+                | ".git"
+                | ".dockpanel-db"
+                | ".dockpanel-backups"
+                | ".next"
+                | ".nuxt"
+                | ".cache"
+        ) {
+            return true;
+        }
+        const SKIP_BACKUP_SUBPATHS: &[&str] = &[
+            "wp-content/cache",
+            "wp-content/litespeed",
+            "wp-content/wflogs",
+            "wp-content/et-cache",
+            "wp-content/wp-rocket-config",
+            "storage/logs",
+            "storage/framework/cache",
+            "storage/framework/views",
+        ];
+        if SKIP_BACKUP_SUBPATHS.iter().any(|p| lower_rel == *p) {
+            return true;
+        }
+    } else if lower_name.ends_with(".tmp")
+        || lower_name.ends_with(".log")
+        || lower_name == ".ds_store"
+        || lower_name == "thumbs.db"
+        || lower_rel == "wp-content/debug.log"
+    {
+        return true;
+    }
+    false
+}
+
 fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
     zip: &mut zip::ZipWriter<W>,
     root_dir: &Path,
     prefix: &str,
     options: zip::write::SimpleFileOptions,
+    exclude_backup_bloat: bool,
 ) -> Result<usize, String> {
     let mut count = 0usize;
     let entries = fs::read_dir(root_dir)
@@ -347,7 +391,7 @@ fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         let rel = if prefix.is_empty() {
-            name
+            name.clone()
         } else {
             format!("{prefix}/{name}")
         };
@@ -358,11 +402,15 @@ fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
         if meta.file_type().is_symlink() {
             continue;
         }
-        if meta.is_dir() {
+        let is_dir = meta.is_dir();
+        if exclude_backup_bloat && should_skip_backup_rel_path(&rel, &name, is_dir) {
+            continue;
+        }
+        if is_dir {
             let dir_entry = format!("{rel}/");
             zip.add_directory(&dir_entry, options)
                 .map_err(|e| format!("Failed adding zip dir '{dir_entry}': {e}"))?;
-            count += add_dir_to_zip(zip, &path, &rel, options)?;
+            count += add_dir_to_zip(zip, &path, &rel, options, exclude_backup_bloat)?;
         } else if meta.is_file() {
             zip.start_file(&rel, options)
                 .map_err(|e| format!("Failed starting zip file '{rel}': {e}"))?;
@@ -401,7 +449,7 @@ pub fn zip_paths_native(sources: &[PathBuf], dst_zip: &Path) -> Result<usize, St
                 let dir_entry = format!("{name}/");
                 zip.add_directory(&dir_entry, options)
                     .map_err(|e| format!("Failed adding zip dir '{dir_entry}': {e}"))?;
-                total_files += add_dir_to_zip(&mut zip, src, &name, options)?;
+                total_files += add_dir_to_zip(&mut zip, src, &name, options, false)?;
             } else if src.is_file() {
                 zip.start_file(&name, options)
                     .map_err(|e| format!("Failed starting zip file '{name}': {e}"))?;
@@ -431,7 +479,18 @@ pub fn zip_paths_native(sources: &[PathBuf], dst_zip: &Path) -> Result<usize, St
 }
 
 /// Zips the direct contents of `src_dir` (without wrapping in the parent folder name).
+#[allow(dead_code)]
 pub fn zip_directory_contents_native(src_dir: &Path, dst_zip: &Path) -> Result<usize, String> {
+    zip_directory_contents_filtered_native(src_dir, dst_zip, false)
+}
+
+/// Zips the direct contents of `src_dir`, optionally excluding reproducible dependency folders
+/// (`node_modules`, `vendor`, `.git`) and caches/logs.
+pub fn zip_directory_contents_filtered_native(
+    src_dir: &Path,
+    dst_zip: &Path,
+    exclude_backup_bloat: bool,
+) -> Result<usize, String> {
     if let Some(parent) = dst_zip.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed creating destination folder: {e}"))?;
     }
@@ -443,7 +502,7 @@ pub fn zip_directory_contents_native(src_dir: &Path, dst_zip: &Path) -> Result<u
         .compression_method(zip::CompressionMethod::Deflated)
         .compression_level(Some(6));
 
-    let count_res = add_dir_to_zip(&mut zip, src_dir, "", options);
+    let count_res = add_dir_to_zip(&mut zip, src_dir, "", options, exclude_backup_bloat);
     let total_files = match count_res {
         Ok(n) if n > 0 => n,
         Ok(_) => {

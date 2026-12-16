@@ -3,11 +3,19 @@ use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Cursor, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
 use crate::state::AppState;
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreflightCheckRequest {
@@ -1189,11 +1197,11 @@ pub async fn execute_pull(
         let local_db = find_local_mariadb_db_for_site(&site_dir, mdb_port);
         if let (Some(port), Some(db_name)) = (mdb_port, local_db) {
             let tmp_sql = std::env::temp_dir().join(format!("dp_pull_{}.sql", uuid::Uuid::new_v4()));
+            let _sql_guard = TempFileGuard(tmp_sql.clone());
             fs::write(&tmp_sql, &rewritten_sql).map_err(|e| (500, e.to_string()))?;
+            let tmp_sql_cl = tmp_sql.clone();
             let import_res = tokio::task::spawn_blocking(move || {
-                let r = crate::mariadb::import_mysql_dump(port, &db_name, &tmp_sql);
-                let _ = fs::remove_file(&tmp_sql);
-                r
+                crate::mariadb::import_mysql_dump(port, &db_name, &tmp_sql_cl)
             })
             .await
             .map_err(|e| (500, e.to_string()))?;
@@ -1221,6 +1229,8 @@ pub async fn execute_pull(
     }
 
     if req.sync_files {
+        crate::cleanup::preflight_disk_space(&site_dir, 250 * 1024 * 1024, "Live Sync file pull")
+            .map_err(|e| (507, e))?;
         let temp_archive = ".dockpanel_sync_pull.zip";
         let comp_res = client
             .post(format!("{base_url}/api/sites/{remote_site_id}/files/compress"))
@@ -1262,27 +1272,19 @@ pub async fn execute_pull(
             ));
         }
 
-        // Stream downloaded archive chunk-by-chunk directly to disk (bounded memory).
+        // Stream downloaded archive chunk-by-chunk directly to disk (bounded memory + guaranteed cleanup).
         let tmp_zip = std::env::temp_dir().join(format!("dp_pull_{}.zip", uuid::Uuid::new_v4()));
+        let _zip_guard = TempFileGuard(tmp_zip.clone());
         {
             let mut out_file = fs::File::create(&tmp_zip).map_err(|e| (500, e.to_string()))?;
             while let Some(chunk) = dl_res
                 .chunk()
                 .await
-                .map_err(|e| {
-                    let _ = fs::remove_file(&tmp_zip);
-                    (502, format!("Failed reading remote archive stream: {e}"))
-                })?
+                .map_err(|e| (502, format!("Failed reading remote archive stream: {e}")))?
             {
-                out_file.write_all(&chunk).map_err(|e| {
-                    let _ = fs::remove_file(&tmp_zip);
-                    (500, e.to_string())
-                })?;
+                out_file.write_all(&chunk).map_err(|e| (500, e.to_string()))?;
             }
-            out_file.flush().map_err(|e| {
-                let _ = fs::remove_file(&tmp_zip);
-                (500, e.to_string())
-            })?;
+            out_file.flush().map_err(|e| (500, e.to_string()))?;
         }
 
         let _ = client
@@ -1468,6 +1470,7 @@ pub async fn execute_push(
         let local_db_name = find_local_mariadb_db_for_site(&site_dir, mdb_port);
         let local_sql = if let (Some(port), Some(db_name)) = (mdb_port, local_db_name) {
             let tmp_sql = std::env::temp_dir().join(format!("dp_push_{}.sql", uuid::Uuid::new_v4()));
+            let _sql_guard = TempFileGuard(tmp_sql.clone());
             let out_path = tmp_sql.clone();
             let export_res = tokio::task::spawn_blocking(move || {
                 crate::mariadb::export_mysql_dump(port, &db_name, &out_path)
@@ -1475,9 +1478,7 @@ pub async fn execute_push(
             .await
             .map_err(|e| (500, e.to_string()))?;
             export_res.map_err(|e| (500, format!("Local MariaDB export failed: {e}")))?;
-            let content = fs::read_to_string(&tmp_sql).map_err(|e| (500, e.to_string()))?;
-            let _ = fs::remove_file(&tmp_sql);
-            content
+            fs::read_to_string(&tmp_sql).map_err(|e| (500, e.to_string()))?
         } else if let Some(sqlite_path) = find_local_sqlite_db_for_site(&site_dir) {
             let sql_res = tokio::task::spawn_blocking(move || export_sqlite_as_mysql_sql(&sqlite_path))
                 .await
@@ -1534,23 +1535,15 @@ pub async fn execute_push(
     if req.sync_files {
         let src_dir = site_dir.clone();
         let tmp_zip = std::env::temp_dir().join(format!("dp_push_{}.zip", uuid::Uuid::new_v4()));
+        let _zip_guard = TempFileGuard(tmp_zip.clone());
         let zip_out = tmp_zip.clone();
         let zip_size = tokio::task::spawn_blocking(move || collect_zip_to_file(&src_dir, &zip_out, true))
             .await
-            .map_err(|e| {
-                let _ = fs::remove_file(&tmp_zip);
-                (500, e.to_string())
-            })?
-            .map_err(|e| {
-                let _ = fs::remove_file(&tmp_zip);
-                (500, e)
-            })?;
+            .map_err(|e| (500, e.to_string()))?
+            .map_err(|e| (500, e))?;
 
-        let zip_bytes = fs::read(&tmp_zip).map_err(|e| {
-            let _ = fs::remove_file(&tmp_zip);
-            (500, e.to_string())
-        })?;
-        let _ = fs::remove_file(&tmp_zip);
+        let zip_bytes = fs::read(&tmp_zip).map_err(|e| (500, e.to_string()))?;
+        drop(_zip_guard);
 
         let temp_archive = ".dockpanel_sync_push.zip";
         let upload_res = client
