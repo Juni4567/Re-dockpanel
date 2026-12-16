@@ -7,8 +7,8 @@
 ---
 
 ## Milestone 1 — Architectural Foundation & Binary Slimming
-- [ ] **1A. Ring-Only Desktop TLS:** Standardize `rustls`, `tokio-rustls`, and `reqwest` on `ring` across `desktop/`, eliminating duplicate `aws-lc-rs`/`aws-lc-sys`/`cmake`/`bindgen` (~3–4 MB smaller `dockpanel.exe`, faster builds, zero `ServerConfig::builder` deprecation warning).
-- [ ] **1B. Modularize `desktop/dockpanel-app/src/main.rs`:** Split the 14,000-line / 223-route monolith into clean domain route modules (`routes/{mod,sites,wordpress,databases,backups,sync,mail,desktop,system}.rs`) with zero API behavior changes.
+- [x] **1A. Ring-Only Desktop TLS:** Standardize `rustls`, `tokio-rustls`, and `reqwest` on `ring` across `desktop/`, eliminating duplicate `aws-lc-rs`/`aws-lc-sys`/`cmake`/`bindgen` (~3–4 MB smaller `dockpanel.exe`, faster builds, zero `ServerConfig::builder` deprecation warning).
+- [x] **1B. Modularize `desktop/dockpanel-app/src/main.rs`:** Split the 14,000-line / 223-route monolith into clean domain route modules (`routes/{mod,sites,wordpress,databases,backups,sync,mail,desktop,system}.rs`) with zero API behavior changes.
 
 ## Milestone 2 — Instant Client Sharing, Blueprints & Zero-Config Xdebug
 - [ ] **2A. One-Click Public Preview Tunnels (`cloudflared`):** On-demand verified `cloudflared.exe` Quick Tunnels (`*.trycloudflare.com`), router/PHP dynamic URL rewriting, job-object cleanup, and Site Detail Share Bar + QR code.
