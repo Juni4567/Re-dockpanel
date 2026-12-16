@@ -4398,6 +4398,10 @@ return false;
         let shims_dir = dockpanel_runtime::shims_dir_path(&root);
         let manifest = self.build_runtime_manifest();
         dockpanel_runtime::write_manifest(&manifest_path, &manifest)?;
+        let _ = dockpanel_runtime::sync_agent_skill_file(
+            &root,
+            include_str!("../../../skills/dockpanel-cli/SKILL.md"),
+        );
         let cli_exe = self.find_dockpanel_cli_exe();
         let created = dockpanel_runtime::sync_agent_shims(&shims_dir, cli_exe.as_deref(), &manifest)?;
         #[cfg(not(test))]

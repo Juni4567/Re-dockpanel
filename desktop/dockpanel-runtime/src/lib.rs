@@ -78,6 +78,26 @@ pub fn shims_dir_path(root_dir: &Path) -> PathBuf {
     root_dir.join("bin").join("shims")
 }
 
+/// Path to the synced AI-agent skill guide (`~/DockPanel/SKILL.md`).
+pub fn agent_skill_path(root_dir: &Path) -> PathBuf {
+    root_dir.join("SKILL.md")
+}
+
+/// Writes `SKILL.md` into `root_dir`, skipping disk writes when the content is already identical.
+pub fn sync_agent_skill_file(root_dir: &Path, skill_markdown: &str) -> Result<PathBuf, String> {
+    fs::create_dir_all(root_dir)
+        .map_err(|e| format!("Failed creating runtime directory: {}", e))?;
+    let path = agent_skill_path(root_dir);
+    let unchanged = fs::read_to_string(&path)
+        .map(|existing| existing == skill_markdown)
+        .unwrap_or(false);
+    if !unchanged {
+        fs::write(&path, skill_markdown.as_bytes())
+            .map_err(|e| format!("Failed writing agent SKILL.md: {}", e))?;
+    }
+    Ok(path)
+}
+
 /// Path to the per-session Desktop API bearer token file (`~/DockPanel/.api-token`).
 /// Stored separately from `runtime.json` so `dockpanel env` and MCP `get_runtime_env`
 /// never expose the live API session token.
@@ -893,5 +913,17 @@ mod tests {
         assert_eq!(detect_shim_role("mysql.cmd").as_deref(), Some("mysql"));
         assert_eq!(detect_shim_role("mysqldump").as_deref(), Some("mysqldump"));
         assert_eq!(detect_shim_role("dockpanel-cli.exe"), None);
+    }
+
+    #[test]
+    fn test_sync_agent_skill_file_writes_and_skips_unchanged() {
+        let tmp = std::env::temp_dir().join(format!("dp_rt_skill_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let md = "---\nname: dockpanel-cli\n---\n# Test\n";
+        let path = sync_agent_skill_file(&tmp, md).unwrap();
+        assert_eq!(path, agent_skill_path(&tmp));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), md);
+        // Second call with identical content succeeds idempotently
+        sync_agent_skill_file(&tmp, md).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
