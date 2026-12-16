@@ -242,6 +242,15 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/crons/local", get(site_local_cron_list_handler))
         .route("/sites/{id}/crons/local/run", post(site_local_cron_run_handler))
         .route("/sites/{id}/crons/local/toggle", put(site_local_cron_toggle_handler))
+        .route("/sites/{id}/staging-safe-mode", put(site_staging_safe_mode_handler))
+        .route(
+            "/sites/{id}/multisite",
+            get(site_multisite_get_handler).put(site_multisite_put_handler),
+        )
+        .route(
+            "/sites/{id}/multisite/sync-hosts",
+            post(site_multisite_sync_hosts_handler),
+        )
         .route(
             "/sites/{id}/processes",
             get(site_processes_list_handler).post(site_processes_add_handler),

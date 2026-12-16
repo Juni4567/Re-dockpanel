@@ -14,8 +14,31 @@ interface SiteDevToolsStripProps {
   siteId: string;
   domain: string;
   runtime: string;
+  phpPreset?: string | null;
   initialXdebug?: XdebugStatusResponse;
+  initialStagingSafeMode?: boolean;
+  initialMultisiteMode?: string | null;
   onMessage?: (msg: { text: string; type: "success" | "error" }) => void;
+}
+
+export async function setSiteStagingSafeMode(
+  siteId: string,
+  enabled: boolean
+): Promise<{ ok?: boolean; staging_safe_mode?: boolean }> {
+  return api.put(`/sites/${siteId}/staging-safe-mode`, { enabled });
+}
+
+export async function setSiteMultisiteMode(
+  siteId: string,
+  mode: string | null
+): Promise<{ ok?: boolean; mode?: string | null }> {
+  return api.put(`/sites/${siteId}/multisite`, { mode });
+}
+
+export async function syncSiteMultisiteHosts(
+  siteId: string
+): Promise<{ ok?: boolean; synced_domains?: string[] }> {
+  return api.post(`/sites/${siteId}/multisite/sync-hosts`, {});
 }
 
 export async function updateSiteXdebugMode(
@@ -52,12 +75,19 @@ export default function SiteDevToolsStrip({
   siteId,
   domain,
   runtime,
+  phpPreset,
   initialXdebug,
+  initialStagingSafeMode,
+  initialMultisiteMode,
   onMessage,
 }: SiteDevToolsStripProps) {
   const [xdebug, setXdebug] = useState<XdebugStatusResponse | null>(initialXdebug ?? null);
   const [xdebugBusy, setXdebugBusy] = useState(false);
   const [vscodeBusy, setVscodeBusy] = useState(false);
+  const [stagingSafe, setStagingSafe] = useState(Boolean(initialStagingSafeMode));
+  const [stagingBusy, setStagingBusy] = useState(false);
+  const [multisiteMode, setMultisiteMode] = useState<string>(initialMultisiteMode || "off");
+  const [multisiteBusy, setMultisiteBusy] = useState(false);
   const [showBlueprintForm, setShowBlueprintForm] = useState(false);
   const [bpName, setBpName] = useState(`${domain.replace(/\.[a-z]+$/i, "")} Starter`);
   const [bpDesc, setBpDesc] = useState("");
@@ -65,6 +95,7 @@ export default function SiteDevToolsStrip({
   const [statusNote, setStatusNote] = useState("");
 
   const isPhp = !runtime || runtime === "php";
+  const isWordPress = phpPreset === "wordpress";
 
   const loadXdebug = useCallback(async () => {
     if (!isPhp) return;
@@ -74,7 +105,18 @@ export default function SiteDevToolsStrip({
     } catch {
       // Non-fatal
     }
-  }, [siteId, isPhp]);
+    if (isWordPress) {
+      try {
+        const ms = await api.get<{ mode?: string | null; staging_safe_mode?: boolean }>(
+          `/sites/${siteId}/multisite`
+        );
+        if (typeof ms.staging_safe_mode === "boolean") setStagingSafe(ms.staging_safe_mode);
+        setMultisiteMode(ms.mode || "off");
+      } catch {
+        // Non-fatal
+      }
+    }
+  }, [siteId, isPhp, isWordPress]);
 
   useEffect(() => {
     if (!initialXdebug && isPhp) {
@@ -143,6 +185,66 @@ export default function SiteDevToolsStrip({
     }
   };
 
+  const handleToggleStagingSafe = async () => {
+    setStagingBusy(true);
+    setStatusNote("");
+    try {
+      const next = !stagingSafe;
+      await setSiteStagingSafeMode(siteId, next);
+      setStagingSafe(next);
+      const msg = next
+        ? "Staging Safe Mode ON — external webhooks/payments blocked & indexing disabled"
+        : "Staging Safe Mode OFF";
+      setStatusNote(msg);
+      onMessage?.({ text: msg, type: "success" });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed toggling Staging Safe Mode";
+      setStatusNote(msg);
+      onMessage?.({ text: msg, type: "error" });
+    } finally {
+      setStagingBusy(false);
+    }
+  };
+
+  const handleMultisiteChange = async (next: string) => {
+    setMultisiteBusy(true);
+    setStatusNote("");
+    try {
+      await setSiteMultisiteMode(siteId, next === "off" ? null : next);
+      setMultisiteMode(next);
+      const msg =
+        next === "off"
+          ? "WordPress Multisite routing disabled"
+          : `WordPress Multisite (${next}) routing enabled`;
+      setStatusNote(msg);
+      onMessage?.({ text: msg, type: "success" });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed updating multisite mode";
+      setStatusNote(msg);
+      onMessage?.({ text: msg, type: "error" });
+    } finally {
+      setMultisiteBusy(false);
+    }
+  };
+
+  const handleSyncMultisiteHosts = async () => {
+    setMultisiteBusy(true);
+    setStatusNote("");
+    try {
+      const res = await syncSiteMultisiteHosts(siteId);
+      const count = res.synced_domains?.length ?? 0;
+      const msg = `Synced ${count} multisite domain(s) to hosts & local SSL`;
+      setStatusNote(msg);
+      onMessage?.({ text: msg, type: "success" });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed syncing multisite hosts";
+      setStatusNote(msg);
+      onMessage?.({ text: msg, type: "error" });
+    } finally {
+      setMultisiteBusy(false);
+    }
+  };
+
   return (
     <div className="mb-4 bg-dark-800 rounded-lg border border-dark-500 px-4 py-3 space-y-2.5">
       <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -175,6 +277,53 @@ export default function SiteDevToolsStrip({
               >
                 {vscodeBusy ? "Writing..." : "Generate VS Code Debug"}
               </button>
+            </>
+          )}
+          {isWordPress && (
+            <>
+              <button
+                type="button"
+                disabled={stagingBusy}
+                onClick={handleToggleStagingSafe}
+                className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
+                  stagingSafe
+                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                    : "bg-dark-700 hover:bg-dark-600 text-dark-200 border-dark-600"
+                }`}
+                title="Blocks outbound external HTTP webhooks & payment gateways and disables search indexing via mu-plugin"
+              >
+                {stagingBusy
+                  ? "Updating..."
+                  : stagingSafe
+                  ? "🛡 Staging Safe Mode: ON"
+                  : "Staging Safe Mode: Off"}
+              </button>
+              <label className="flex items-center gap-1.5 text-xs text-dark-200">
+                <span className="font-mono uppercase tracking-wider text-dark-400 text-[11px]">
+                  Multisite
+                </span>
+                <select
+                  aria-label="WordPress Multisite mode"
+                  disabled={multisiteBusy}
+                  value={multisiteMode}
+                  onChange={(e) => handleMultisiteChange(e.target.value)}
+                  className="bg-dark-900 border border-dark-500 rounded px-2 py-1 text-xs text-dark-100 focus:outline-none focus:border-rust-500 disabled:opacity-50"
+                >
+                  <option value="off">Off</option>
+                  <option value="subdomain">Subdomain (*.{domain})</option>
+                  <option value="subdirectory">Subdirectory</option>
+                </select>
+              </label>
+              {multisiteMode === "subdomain" && (
+                <button
+                  type="button"
+                  disabled={multisiteBusy}
+                  onClick={handleSyncMultisiteHosts}
+                  className="px-2 py-1 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs"
+                >
+                  Sync Subsites Hosts
+                </button>
+              )}
             </>
           )}
         </div>

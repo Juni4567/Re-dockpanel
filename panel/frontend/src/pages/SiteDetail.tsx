@@ -1290,7 +1290,7 @@ export default function SiteDetail() {
       {desktop && site && (
         <>
           <SiteTunnelCard siteId={site.id} domain={site.domain} />
-          <SiteDevToolsStrip siteId={site.id} domain={site.domain} runtime={site.runtime} />
+          <SiteDevToolsStrip siteId={site.id} domain={site.domain} runtime={site.runtime} phpPreset={site.php_preset} />
         </>
       )}
 

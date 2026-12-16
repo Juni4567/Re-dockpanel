@@ -3085,3 +3085,150 @@ pub(crate) async fn site_local_cron_toggle_handler(
     }
 }
 
+pub(crate) async fn site_staging_safe_mode_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let enabled = payload.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    match state.set_site_staging_safe_mode(&id, enabled) {
+        Ok((site, guard)) => {
+            state.record_event(
+                "staging_safe_mode",
+                "site",
+                &site.domain,
+                if enabled { "Staging Safe Mode Enabled" } else { "Staging Safe Mode Disabled" },
+                if enabled {
+                    "Installed mu-plugin blocking external webhooks, payment calls, and indexing"
+                } else {
+                    "Removed Staging Safe Mode mu-plugin"
+                },
+                "info",
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "staging_safe_mode": site.staging_safe_mode,
+                "guard": guard,
+            }))
+            .into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn site_multisite_get_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let site_dir = state.site_dir(&site);
+    let php_ver = site.php_version.clone();
+    let mode = site.multisite_mode.clone();
+    let info = tokio::task::spawn_blocking(move || {
+        let php = crate::state::find_php_binary_exact(&php_ver)
+            .or_else(|| crate::state::find_php_binary(Some(&php_ver)));
+        crate::wordpress::inspect_wp_multisite(&site_dir, php.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "detected": false, "subsites": [] }));
+
+    Json(serde_json::json!({
+        "mode": mode,
+        "staging_safe_mode": site.staging_safe_mode,
+        "detected": info["detected"],
+        "detected_mode": info["detected_mode"],
+        "subsites": info["subsites"],
+    }))
+    .into_response()
+}
+
+pub(crate) async fn site_multisite_put_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let mode = payload.get("mode").and_then(|v| v.as_str()).map(String::from);
+    match state.set_site_multisite_mode(&id, mode) {
+        Ok(site) => Json(serde_json::json!({
+            "ok": true,
+            "mode": site.multisite_mode,
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn site_multisite_sync_hosts_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    payload: Option<Json<serde_json::Value>>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let extra_subdomains: Vec<String> = payload
+        .and_then(|Json(v)| v.get("subdomains").and_then(|a| a.as_array()).cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    let site_dir = state.site_dir(&site);
+    let php_ver = site.php_version.clone();
+    let primary_domain = site.domain.clone();
+    let st = state.clone();
+
+    let synced = tokio::task::spawn_blocking(move || {
+        let php = crate::state::find_php_binary_exact(&php_ver)
+            .or_else(|| crate::state::find_php_binary(Some(&php_ver)));
+        let info = crate::wordpress::inspect_wp_multisite(&site_dir, php.as_deref());
+        let mut domains = std::collections::BTreeSet::new();
+        domains.insert(primary_domain.to_lowercase());
+        if let Some(arr) = info.get("subsites").and_then(|v| v.as_array()) {
+            for s in arr {
+                if let Some(d) = s.get("domain").and_then(|v| v.as_str()) {
+                    let clean = d.trim().to_lowercase();
+                    if !clean.is_empty() {
+                        domains.insert(clean);
+                    }
+                }
+            }
+        }
+        for sub in extra_subdomains {
+            let clean = sub.trim().to_lowercase();
+            if !clean.is_empty() {
+                if clean.contains('.') {
+                    domains.insert(clean);
+                } else {
+                    domains.insert(format!("{clean}.{}", primary_domain.to_lowercase()));
+                }
+            }
+        }
+        let mut ok_hosts = Vec::new();
+        let mut errors = Vec::new();
+        for d in domains {
+            if let Ok(valid) = crate::hosts_manager::validate_domain(&d) {
+                let valid_owned = valid.to_string();
+                match crate::hosts_manager::sync_domain_to_hosts(&valid_owned) {
+                    Ok(_) => {
+                        let _ = st.ensure_site_ssl(&valid_owned);
+                        ok_hosts.push(valid_owned);
+                    }
+                    Err(e) => errors.push(format!("{valid_owned}: {e}")),
+                }
+            }
+        }
+        (ok_hosts, errors)
+    })
+    .await
+    .unwrap_or_default();
+
+    Json(serde_json::json!({
+        "ok": synced.1.is_empty(),
+        "synced_domains": synced.0,
+        "errors": synced.1,
+    }))
+    .into_response()
+}
+

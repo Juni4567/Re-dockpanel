@@ -76,6 +76,10 @@ pub struct LocalSite {
     pub background_processes: Vec<crate::processes::SiteProcessSpec>,
     #[serde(default)]
     pub local_cron_enabled: bool,
+    #[serde(default)]
+    pub staging_safe_mode: bool,
+    #[serde(default)]
+    pub multisite_mode: Option<String>,
 }
 
 fn default_xdebug_mode() -> String {
@@ -1125,14 +1129,25 @@ impl AppState {
 
     pub fn resolve_site_by_host(&self, host: &str) -> Option<LocalSite> {
         let clean = host.trim().to_lowercase();
-        self.data
-            .lock()
-            .unwrap()
-            .sites
+        let data = self.data.lock().unwrap();
+        if let Some(exact) = data.sites.iter().find(|s| {
+            s.domain.to_lowercase() == clean
+                || s.aliases.iter().any(|a| a.to_lowercase() == clean)
+        }) {
+            return Some(exact.clone());
+        }
+        // WordPress Multisite wildcard subdomain routing (*.domain)
+        data.sites
             .iter()
             .find(|s| {
-                s.domain.to_lowercase() == clean
-                    || s.aliases.iter().any(|a| a.to_lowercase() == clean)
+                s.multisite_mode
+                    .as_deref()
+                    .map(|m| m.eq_ignore_ascii_case("subdomain"))
+                    .unwrap_or(false)
+                    && {
+                        let suffix = format!(".{}", s.domain.to_lowercase());
+                        clean.len() > suffix.len() && clean.ends_with(&suffix)
+                    }
             })
             .cloned()
     }
@@ -2963,6 +2978,8 @@ server.listen(port, '127.0.0.1', () => {{
             xdebug_port: default_xdebug_port(),
             background_processes: Vec::new(),
             local_cron_enabled: false,
+            staging_safe_mode: false,
+            multisite_mode: None,
         };
 
         {
@@ -4353,6 +4370,66 @@ return false;
             site.local_cron_enabled = enabled;
             site.updated_at = chrono::Utc::now().to_rfc3339();
             site.clone()
+        };
+        self.save_data();
+        Ok(updated)
+    }
+
+    pub fn set_site_staging_safe_mode(
+        &self,
+        id_or_domain: &str,
+        enabled: bool,
+    ) -> Result<(LocalSite, serde_json::Value), String> {
+        let site = self
+            .get_site(id_or_domain)
+            .ok_or_else(|| "Site not found".to_string())?;
+        let site_dir = self.site_dir(&site);
+        let guard_info = crate::wordpress::apply_staging_safe_mode(&site_dir, enabled)?;
+        let updated = {
+            let mut data = self.data.lock().unwrap();
+            let Some(s) = data
+                .sites
+                .iter_mut()
+                .find(|s| s.id == site.id)
+            else {
+                return Err("Site not found".to_string());
+            };
+            s.staging_safe_mode = enabled;
+            s.updated_at = chrono::Utc::now().to_rfc3339();
+            s.clone()
+        };
+        self.save_data();
+        Ok((updated, guard_info))
+    }
+
+    pub fn set_site_multisite_mode(
+        &self,
+        id_or_domain: &str,
+        mode: Option<String>,
+    ) -> Result<LocalSite, String> {
+        let normalized = match mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("off") | Some("none") => None,
+            Some("subdomain") => Some("subdomain".to_string()),
+            Some("subdirectory") => Some("subdirectory".to_string()),
+            Some(other) => {
+                return Err(format!(
+                    "Unsupported multisite mode '{}'. Use off, subdomain, or subdirectory",
+                    other
+                ))
+            }
+        };
+        let updated = {
+            let mut data = self.data.lock().unwrap();
+            let Some(s) = data
+                .sites
+                .iter_mut()
+                .find(|s| s.id == id_or_domain || s.domain.eq_ignore_ascii_case(id_or_domain))
+            else {
+                return Err("Site not found".to_string());
+            };
+            s.multisite_mode = normalized;
+            s.updated_at = chrono::Utc::now().to_rfc3339();
+            s.clone()
         };
         self.save_data();
         Ok(updated)

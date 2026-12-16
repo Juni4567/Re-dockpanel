@@ -5955,4 +5955,147 @@ echo json_encode(['valid' => is_array($data), 'url' => $data['url'] ?? null, 'ho
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_staging_safe_mode_and_multisite_inspection() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_m4b_{}", uuid::Uuid::new_v4()));
+        let site_dir = tmp.join("shop.test");
+        fs::create_dir_all(site_dir.join("wp-content")).unwrap();
+        fs::write(
+            site_dir.join("wp-config.php"),
+            "<?php\ndefine('MULTISITE', true);\ndefine('SUBDOMAIN_INSTALL', true);\n",
+        )
+        .unwrap();
+
+        let on = apply_staging_safe_mode(&site_dir, true).unwrap();
+        assert_eq!(on["enabled"], true);
+        let mu = site_dir.join("wp-content/mu-plugins/dockpanel-staging-guard.php");
+        assert!(mu.is_file());
+        let body = fs::read_to_string(&mu).unwrap();
+        assert!(body.contains("pre_http_request"));
+        assert!(body.contains("LOCAL STAGING SAFE MODE"));
+
+        let off = apply_staging_safe_mode(&site_dir, false).unwrap();
+        assert_eq!(off["enabled"], false);
+        assert!(!mu.exists());
+
+        let ms = inspect_wp_multisite(&site_dir, None);
+        assert_eq!(ms["detected"], true);
+        assert_eq!(ms["detected_mode"], "subdomain");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Installs or removes `wp-content/mu-plugins/dockpanel-staging-guard.php` for
+/// WooCommerce / WordPress Staging Safe Mode (blocks external outbound webhooks/payments,
+/// disables search indexing, sets `WP_ENVIRONMENT_TYPE='local'`, adds WP Admin Bar badge).
+pub fn apply_staging_safe_mode(site_dir: &Path, enabled: bool) -> Result<serde_json::Value, String> {
+    let mu_dir = site_dir.join("wp-content").join("mu-plugins");
+    let guard_path = mu_dir.join("dockpanel-staging-guard.php");
+    const GUARD_PHP: &str = r#"<?php
+/**
+ * Plugin Name: DockPanel Staging Safe Mode Guard
+ * Description: Blocks external outbound HTTP/webhooks/payment callbacks and search indexing on local staging sites.
+ */
+if (!defined('ABSPATH')) { return; }
+if (!defined('WP_ENVIRONMENT_TYPE')) {
+    define('WP_ENVIRONMENT_TYPE', 'local');
+}
+add_filter('pre_option_blog_public', static function () { return '0'; }, 99);
+add_filter('pre_http_request', static function ($preempt, $args, $url) {
+    $host = strtolower((string) parse_url((string) $url, PHP_URL_HOST));
+    if ($host === '' || $host === 'localhost' || $host === '127.0.0.1' || $host === '::1') {
+        return $preempt;
+    }
+    if (preg_match('/\.(test|local|localhost|wordpress\.org|w\.org)$/i', $host)) {
+        return $preempt;
+    }
+    return new WP_Error(
+        'dockpanel_staging_safe_mode',
+        'Blocked outbound HTTP request in DockPanel Staging Safe Mode: ' . $host
+    );
+}, 10, 3);
+add_action('admin_bar_menu', static function ($wp_admin_bar) {
+    if (!is_object($wp_admin_bar)) { return; }
+    $wp_admin_bar->add_node([
+        'id'    => 'dockpanel-staging-safe-mode',
+        'title' => '<span style="background:#059669;color:#fff;padding:2px 8px;border-radius:4px;font-weight:700;font-size:11px;">LOCAL STAGING SAFE MODE</span>',
+        'meta'  => ['title' => 'Outbound external HTTP/webhooks blocked; mail routed to DockPanel Mail Catcher'],
+    ]);
+}, 100);
+"#;
+
+    if enabled {
+        fs::create_dir_all(&mu_dir)
+            .map_err(|e| format!("Failed creating mu-plugins directory: {e}"))?;
+        fs::write(&guard_path, GUARD_PHP)
+            .map_err(|e| format!("Failed writing staging guard mu-plugin: {e}"))?;
+    } else if guard_path.is_file() {
+        fs::remove_file(&guard_path)
+            .map_err(|e| format!("Failed removing staging guard mu-plugin: {e}"))?;
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "enabled": enabled,
+        "mu_plugin_path": guard_path.to_string_lossy().to_string(),
+    }))
+}
+
+/// Inspects `wp-config.php` for WordPress Multisite configuration and lists subsites from `wp_blogs` when available.
+pub fn inspect_wp_multisite(site_dir: &Path, php_exe: Option<&Path>) -> serde_json::Value {
+    let wp_config = fs::read_to_string(site_dir.join("wp-config.php")).unwrap_or_default();
+    let compact = wp_config.replace([' ', '\t', '\r', '\n'], "").to_ascii_lowercase();
+    let detected = compact.contains("define('multisite',true)")
+        || compact.contains("define(\"multisite\",true)");
+    let is_subdomain = compact.contains("define('subdomain_install',true)")
+        || compact.contains("define(\"subdomain_install\",true)");
+    let detected_mode = if !detected {
+        serde_json::Value::Null
+    } else if is_subdomain {
+        serde_json::json!("subdomain")
+    } else {
+        serde_json::json!("subdirectory")
+    };
+
+    let mut subsites: Vec<serde_json::Value> = Vec::new();
+    if detected {
+        if let Some(php) = php_exe {
+            if site_dir.join("wp-load.php").is_file() {
+                const LIST_BLOGS: &str = r#"
+define('WP_USE_THEMES', false);
+@require_once getcwd() . '/wp-load.php';
+global $wpdb;
+$out = [];
+if (isset($wpdb) && !empty($wpdb->blogs)) {
+    $rows = @$wpdb->get_results("SELECT blog_id, domain, path FROM {$wpdb->blogs}", ARRAY_A);
+    if (is_array($rows)) { $out = $rows; }
+}
+echo json_encode($out);
+"#;
+                let mut cmd = std::process::Command::new(php);
+                cmd.args(["-d", "display_errors=0", "-r", LIST_BLOGS])
+                    .current_dir(site_dir);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000);
+                }
+                if let Ok(out) = cmd.output() {
+                    if out.status.success() {
+                        if let Ok(arr) = serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout) {
+                            subsites = arr;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    serde_json::json!({
+        "detected": detected,
+        "detected_mode": detected_mode,
+        "subsites": subsites,
+    })
 }

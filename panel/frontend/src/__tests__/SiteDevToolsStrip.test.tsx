@@ -5,6 +5,9 @@ import SiteDevToolsStrip, {
   updateSiteXdebugMode,
   generateVscodeXdebugConfig,
   saveSiteAsBlueprint,
+  setSiteStagingSafeMode,
+  setSiteMultisiteMode,
+  syncSiteMultisiteHosts,
 } from "../components/SiteDevToolsStrip";
 
 const { postMock, putMock } = vi.hoisted(() => ({
@@ -59,5 +62,30 @@ describe("SiteDevToolsStrip (Xdebug & Blueprints)", () => {
       name: "Agency WP",
       description: "Standard",
     });
+
+    await setSiteStagingSafeMode("s1", true);
+    expect(putMock).toHaveBeenCalledWith("/sites/s1/staging-safe-mode", { enabled: true });
+
+    await setSiteMultisiteMode("s1", "subdomain");
+    expect(putMock).toHaveBeenCalledWith("/sites/s1/multisite", { mode: "subdomain" });
+
+    await syncSiteMultisiteHosts("s1");
+    expect(postMock).toHaveBeenCalledWith("/sites/s1/multisite/sync-hosts", {});
+  });
+
+  it("renders Staging Safe Mode & Multisite controls for WordPress sites", () => {
+    const html = renderToString(
+      React.createElement(SiteDevToolsStrip, {
+        siteId: "wp1",
+        domain: "network.test",
+        runtime: "php",
+        phpPreset: "wordpress",
+        initialStagingSafeMode: true,
+        initialMultisiteMode: "subdomain",
+      })
+    );
+    expect(html).toContain("Staging Safe Mode: ON");
+    expect(html).toContain("Multisite");
+    expect(html).toContain("Sync Subsites Hosts");
   });
 });
