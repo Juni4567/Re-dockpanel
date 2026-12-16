@@ -18,6 +18,7 @@ import { WpFleetExtensionManager } from "../components/WpExtensionTable";
 import { useDesktopPorts } from "../hooks/useDesktopPorts";
 import { wordpressApi } from "../services/wordpressApi";
 import type { WpSiteSummary as WPSite } from "../types/site";
+import { MetricInfoTip } from "../components/FieldHelp";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -630,9 +631,10 @@ export default function WordPressToolkit() {
   const [scanning, setScanning] = useState<string | null>(null);
   const [scanningAll, setScanningAll] = useState(false);
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "updates" | "vulns" | "clean">("all");
   const [sortBy, setSortBy] = useState<"domain" | "version" | "vulns" | "updates">("domain");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
-  const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
+  const [viewMode, setViewMode] = useState<"grid" | "table">("table");
   const [scanResults, setScanResults] = useState<Record<string, VulnScanResult>>({});
   const [securityChecks, setSecurityChecks] = useState<Record<string, SecurityItem[]>>({});
   const [hardeningHistory, setHardeningHistory] = useState<Record<string, HardeningHistoryRow[]>>({});
@@ -870,37 +872,75 @@ export default function WordPressToolkit() {
   const totalVulns = sites.reduce((acc, s) => acc + s.vulns, 0);
   const criticalVulns = sites.reduce((acc, s) => acc + s.critical_vulns, 0);
   const updatesAvailable = sites.filter((s) => s.update_available).length;
+  const vulnerableSites = sites.filter((s) => s.vulns > 0).length;
+  const cleanSites = sites.filter((s) => !s.update_available && s.vulns === 0).length;
 
   const tabs: { key: typeof tab; label: string }[] = [
-    { key: "overview", label: "Overview" },
+    { key: "overview", label: `Fleet Sites (${sites.length})` },
     { key: "plugins", label: "Plugins" },
     { key: "themes", label: "Themes" },
-    { key: "tools", label: "Tools" },
-    { key: "security", label: "Security" },
+    { key: "security", label: totalVulns > 0 ? `Security (${totalVulns})` : "Security" },
+    { key: "tools", label: "Maintenance Tools" },
   ];
 
+  const selectOutdatedSites = () => {
+    const outdatedIds = sites.filter((s) => s.update_available).map((s) => s.site_id);
+    setSelected(new Set(outdatedIds));
+    setStatusFilter("updates");
+    setTab("overview");
+  };
+
   return (
-    <div className="p-6 lg:p-8">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600 flex-wrap">
+    <div className="px-5 py-5 lg:px-7 lg:py-6 space-y-5">
+      {/* Clean Fleet Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-dark-700/80">
         <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">
-            WordPress Toolkit
-          </h1>
-          <p className="text-sm text-dark-200 font-mono mt-0.5">
-            Manage all WordPress sites from one place
+          <div className="flex items-center gap-2">
+            <h1 className="text-base font-semibold text-dark-50 tracking-tight">
+              WordPress Toolkit
+            </h1>
+            <MetricInfoTip
+              label="WordPress Fleet Command Center"
+              description="Central workspace to monitor core/plugin updates, run vulnerability scans, enforce hardening, and launch 1-click WP-Admin SSO across all WordPress sites."
+              items={[
+                "Click any KPI card below to filter the fleet instantly.",
+                "Use bulk selection to update plugins, themes, or WordPress core across multiple sites in one shot.",
+                "Click Manage on any site to open its full embedded WordPress workspace inside the site view.",
+              ]}
+            />
+          </div>
+          <p className="text-xs text-dark-400 mt-0.5">
+            Monitor, update, harden, and access all WordPress installations from one fleet view.
           </p>
         </div>
-        <div className="flex items-center gap-3 flex-wrap text-xs">
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {updatesAvailable > 0 && (
+            <button
+              type="button"
+              onClick={selectOutdatedSites}
+              className="px-3 py-1.5 rounded-lg bg-warn-500/15 hover:bg-warn-500/25 border border-warn-500/30 text-warn-300 text-xs font-semibold transition-colors"
+            >
+              Select {updatesAvailable} Outdated
+            </button>
+          )}
           <button
+            type="button"
+            onClick={() => void fetchSites()}
+            className="px-3 py-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 border border-dark-600 text-dark-200 text-xs font-medium transition-colors"
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
             onClick={handleScanAll}
-            disabled={scanningAll}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rust-500 hover:bg-rust-600 disabled:opacity-50 text-white rounded-lg font-medium transition-colors shadow-sm"
+            disabled={scanningAll || sites.length === 0}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-rust-500 hover:bg-rust-600 disabled:opacity-50 text-white rounded-lg text-xs font-semibold transition-colors shadow-sm"
           >
             {scanningAll ? (
               <>
                 <Spinner className="w-3.5 h-3.5" />
-                Scanning All Sites...
+                Scanning Fleet...
               </>
             ) : (
               <>
@@ -911,61 +951,114 @@ export default function WordPressToolkit() {
               </>
             )}
           </button>
-
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search WP sites..."
-            className="px-3 py-1.5 bg-dark-800 border border-dark-600 rounded-lg text-xs text-dark-100 placeholder-dark-400 focus:outline-none focus:border-dark-400 w-36 sm:w-44"
-          />
-
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as any)}
-            className="px-2.5 py-1.5 bg-dark-800 border border-dark-600 rounded-lg text-xs text-dark-100 focus:outline-none font-mono"
-            aria-label="Sort WordPress sites"
-          >
-            <option value="domain">Domain (A-Z)</option>
-            <option value="version">WP Version</option>
-            <option value="vulns">Vulnerabilities</option>
-            <option value="updates">Updates Available</option>
-          </select>
-
-          <button
-            onClick={() => setSortOrder(o => o === "asc" ? "desc" : "asc")}
-            className="p-1.5 bg-dark-800 border border-dark-600 rounded-lg text-dark-200 hover:text-dark-50 text-xs font-mono"
-            title={sortOrder === "asc" ? "Ascending order" : "Descending order"}
-          >
-            {sortOrder === "asc" ? "↑" : "↓"}
-          </button>
-
-          <div className="flex items-center bg-dark-800 border border-dark-600 rounded-lg p-0.5">
-            <button aria-label="Grid / Card view"
-              onClick={() => setViewMode("grid")}
-              className={`p-1.5 rounded ${viewMode === "grid" ? "bg-dark-700 text-dark-50" : "text-dark-400 hover:text-dark-200"}`}
-              title="Grid / Card view"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
-              </svg>
-            </button>
-            <button aria-label="Table / List view"
-              onClick={() => setViewMode("table")}
-              className={`p-1.5 rounded ${viewMode === "table" ? "bg-dark-700 text-dark-50" : "text-dark-400 hover:text-dark-200"}`}
-              title="Table / List view"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-              </svg>
-            </button>
-          </div>
         </div>
       </div>
 
+      {/* Interactive Fleet KPI Strip */}
+      {sites.length > 0 && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => { setTab("overview"); setStatusFilter("all"); }}
+            className={`text-left bg-dark-800/80 rounded-xl border p-4 transition-all ${
+              tab === "overview" && statusFilter === "all"
+                ? "border-rust-500/50 ring-1 ring-rust-500/25"
+                : "border-dark-700 hover:border-dark-500"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-dark-400 uppercase font-mono tracking-wider">Total WP Sites</span>
+              <MetricInfoTip
+                label="Detected WordPress Sites"
+                description="All active sites on this server/machine detected with a WordPress installation (wp-config.php / wp-includes)."
+              />
+            </div>
+            <div className="text-2xl font-bold text-dark-50 font-mono mt-1.5">{sites.length}</div>
+            <p className="text-[11px] text-dark-400 mt-0.5">Click to view entire fleet</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setTab("overview"); setStatusFilter("clean"); }}
+            className={`text-left bg-dark-800/80 rounded-xl border p-4 transition-all ${
+              tab === "overview" && statusFilter === "clean"
+                ? "border-emerald-500/50 ring-1 ring-emerald-500/25"
+                : "border-dark-700 hover:border-dark-500"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-dark-400 uppercase font-mono tracking-wider">Up-to-Date</span>
+              <MetricInfoTip
+                label="Healthy WordPress Sites"
+                description="Sites with no pending core/plugin updates and zero known security vulnerabilities."
+              />
+            </div>
+            <div className="text-2xl font-bold text-emerald-400 font-mono mt-1.5">{cleanSites}</div>
+            <p className="text-[11px] text-dark-400 mt-0.5">
+              {sites.length > 0 ? `${Math.round((cleanSites / sites.length) * 100)}% of fleet clean` : "No sites"}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setTab("overview"); setStatusFilter("updates"); }}
+            className={`text-left bg-dark-800/80 rounded-xl border p-4 transition-all ${
+              tab === "overview" && statusFilter === "updates"
+                ? "border-warn-500/50 ring-1 ring-warn-500/25"
+                : "border-dark-700 hover:border-dark-500"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-dark-400 uppercase font-mono tracking-wider">Updates Pending</span>
+              <MetricInfoTip
+                label="Sites With Available Updates"
+                description="WordPress sites with newer core, plugin, or theme releases available. Keep sites updated to prevent exploits."
+                ctaLabel={updatesAvailable > 0 ? "Select Outdated" : undefined}
+                onCtaClick={updatesAvailable > 0 ? selectOutdatedSites : undefined}
+              />
+            </div>
+            <div className={`text-2xl font-bold font-mono mt-1.5 ${updatesAvailable > 0 ? "text-warn-400" : "text-dark-100"}`}>
+              {updatesAvailable}
+            </div>
+            <p className="text-[11px] text-dark-400 mt-0.5">
+              {updatesAvailable > 0 ? "Click to filter outdated sites" : "All sites up to date"}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setTab("overview"); setStatusFilter("vulns"); }}
+            className={`text-left bg-dark-800/80 rounded-xl border p-4 transition-all ${
+              tab === "overview" && statusFilter === "vulns"
+                ? "border-danger-500/50 ring-1 ring-danger-500/25"
+                : "border-dark-700 hover:border-dark-500"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-dark-400 uppercase font-mono tracking-wider">Vulnerabilities</span>
+              <MetricInfoTip
+                label="Known Plugin & Core Vulnerabilities"
+                description="Findings from the latest vulnerability scan across installed plugins and WordPress core versions."
+                ctaLabel="Open Security Tab"
+                onCtaClick={() => setTab("security")}
+              />
+            </div>
+            <div className={`text-2xl font-bold font-mono mt-1.5 ${criticalVulns > 0 ? "text-danger-400" : totalVulns > 0 ? "text-warn-400" : "text-dark-100"}`}>
+              {totalVulns}
+              {criticalVulns > 0 && (
+                <span className="text-xs text-danger-400 ml-1.5 font-normal">({criticalVulns} crit)</span>
+              )}
+            </div>
+            <p className="text-[11px] text-dark-400 mt-0.5">
+              {vulnerableSites > 0 ? `${vulnerableSites} site${vulnerableSites === 1 ? "" : "s"} affected` : "No active advisories"}
+            </p>
+          </button>
+        </div>
+      )}
+
       {/* Success */}
       {success && (
-        <div className="mb-4 px-4 py-3 rounded-lg text-sm border bg-rust-500/10 text-rust-400 border-rust-500/20 flex items-center justify-between">
+        <div className="px-4 py-3 rounded-lg text-sm border bg-rust-500/10 text-rust-400 border-rust-500/20 flex items-center justify-between">
           <span>{success}</span>
           <button type="button" aria-label="Dismiss success message" onClick={() => setSuccess("")} className="text-rust-400 hover:text-rust-300 ml-4">
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -976,7 +1069,7 @@ export default function WordPressToolkit() {
       )}
       {/* Error */}
       {error && (
-        <div className="mb-4 px-4 py-3 rounded-lg text-sm border bg-danger-500/10 text-danger-400 border-danger-500/20 flex items-center justify-between">
+        <div className="px-4 py-3 rounded-lg text-sm border bg-danger-500/10 text-danger-400 border-danger-500/20 flex items-center justify-between">
           <span>{error}</span>
           <button type="button" aria-label="Dismiss error message" onClick={() => setError("")} className="text-danger-400 hover:text-danger-300 ml-4">
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -990,7 +1083,7 @@ export default function WordPressToolkit() {
       <Tabs
         ariaLabel="WordPress Toolkit sections"
         variant="pill"
-        className="mb-6"
+        className=""
         activeKey={tab}
         onChange={setTab}
         items={tabs}
@@ -998,7 +1091,7 @@ export default function WordPressToolkit() {
 
       {/* No sites */}
       {sites.length === 0 && (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-12 text-center">
+        <div className="bg-dark-800 rounded-xl border border-dark-600 p-12 text-center">
           <div className="w-16 h-16 bg-dark-700 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <svg className="w-8 h-8 text-dark-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9.004 9.004 0 0 0 8.716-6.747M12 21a9.004 9.004 0 0 1-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 0 1 7.843 4.582M12 3a8.997 8.997 0 0 0-7.843 4.582m15.686 0A11.953 11.953 0 0 1 12 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0 1 21 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0 1 12 16.5a17.92 17.92 0 0 1-8.716-2.247m0 0A8.966 8.966 0 0 1 3 12c0-1.264.26-2.466.732-3.558" />
@@ -1006,7 +1099,7 @@ export default function WordPressToolkit() {
           </div>
           <h2 className="text-lg font-semibold text-dark-50 mb-2">No WordPress Sites</h2>
           <p className="text-sm text-dark-200 mb-4">
-            No WordPress installations detected on your sites. Install WordPress on a site to see it here.
+            No WordPress installations detected on your sites. Install WordPress on a site to manage it here.
           </p>
           <Link
             to="/sites"
@@ -1019,43 +1112,94 @@ export default function WordPressToolkit() {
 
       {/* Overview Tab */}
       {tab === "overview" && sites.length > 0 && (
-        <>
-          {/* Summary cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-            <div className="bg-dark-800 rounded-lg border border-dark-500 p-4">
-              <div className="text-xs text-dark-300 uppercase font-mono tracking-widest mb-1">
-                WordPress Sites
-              </div>
-              <div className="text-2xl font-bold text-dark-50 font-mono">{sites.length}</div>
+        <div className="space-y-4">
+          {/* Context-aware Fleet Filter, Search, Sort & View Toolbar */}
+          <div className="bg-dark-800/70 border border-dark-700/80 rounded-xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(
+                [
+                  { key: "all", label: `All (${sites.length})` },
+                  { key: "updates", label: `Updates (${updatesAvailable})` },
+                  { key: "vulns", label: `Vulnerable (${vulnerableSites})` },
+                  { key: "clean", label: `Clean (${cleanSites})` },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={() => setStatusFilter(pill.key)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                    statusFilter === pill.key
+                      ? "bg-rust-500/15 text-rust-300 border border-rust-500/35"
+                      : "text-dark-300 hover:text-dark-100 hover:bg-dark-700/60 border border-transparent"
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
             </div>
-            <div className="bg-dark-800 rounded-lg border border-dark-500 p-4">
-              <div className="text-xs text-dark-300 uppercase font-mono tracking-widest mb-1">
-                Updates Available
-              </div>
-              <div className={`text-2xl font-bold font-mono ${updatesAvailable > 0 ? "text-warn-400" : "text-dark-50"}`}>
-                {updatesAvailable}
-              </div>
-            </div>
-            <div className="bg-dark-800 rounded-lg border border-dark-500 p-4">
-              <div className="text-xs text-dark-300 uppercase font-mono tracking-widest mb-1">
-                Vulnerabilities
-              </div>
-              <div className={`text-2xl font-bold font-mono ${criticalVulns > 0 ? "text-danger-400" : totalVulns > 0 ? "text-warn-400" : "text-dark-50"}`}>
-                {totalVulns}
-                {criticalVulns > 0 && (
-                  <span className="text-sm text-danger-400 ml-2">({criticalVulns} critical)</span>
-                )}
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter by domain or WP version..."
+                className="px-3 py-1.5 bg-dark-900 border border-dark-600 rounded-lg text-xs text-dark-100 placeholder-dark-400 focus:outline-none focus:border-rust-500 w-48 sm:w-56"
+              />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as "domain" | "version" | "vulns" | "updates")}
+                className="px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded-lg text-xs text-dark-100 focus:outline-none font-mono"
+                aria-label="Sort WordPress sites"
+              >
+                <option value="domain">Domain (A-Z)</option>
+                <option value="version">WP Version</option>
+                <option value="vulns">Vulnerabilities</option>
+                <option value="updates">Updates Available</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setSortOrder((o) => (o === "asc" ? "desc" : "asc"))}
+                className="px-2 py-1.5 bg-dark-900 border border-dark-600 rounded-lg text-dark-200 hover:text-dark-50 text-xs font-mono"
+                title={sortOrder === "asc" ? "Ascending order" : "Descending order"}
+              >
+                {sortOrder === "asc" ? "↑" : "↓"}
+              </button>
+              <div className="flex items-center bg-dark-900 border border-dark-600 rounded-lg p-0.5">
+                <button
+                  type="button"
+                  aria-label="Table / List view"
+                  onClick={() => setViewMode("table")}
+                  className={`p-1.5 rounded ${viewMode === "table" ? "bg-dark-700 text-dark-50" : "text-dark-400 hover:text-dark-200"}`}
+                  title="Table / List view"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Grid / Card view"
+                  onClick={() => setViewMode("grid")}
+                  className={`p-1.5 rounded ${viewMode === "grid" ? "bg-dark-700 text-dark-50" : "text-dark-400 hover:text-dark-200"}`}
+                  title="Grid / Card view"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
+                  </svg>
+                </button>
               </div>
             </div>
           </div>
 
           {/* Bulk actions */}
           {selected.size > 0 && (
-            <div className="bg-dark-800 rounded-lg border border-rust-500/30 p-3 mb-4 flex items-center gap-3 flex-wrap">
-              <span className="text-sm text-dark-200 font-mono">
-                {selected.size} selected
+            <div className="bg-dark-800 rounded-xl border border-rust-500/35 px-4 py-3 flex items-center gap-3 flex-wrap">
+              <span className="text-xs font-semibold text-rust-300 font-mono">
+                {selected.size} site{selected.size === 1 ? "" : "s"} selected
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   onClick={() => handleBulkUpdate("plugins")}
                   disabled={updating}
@@ -1097,7 +1241,15 @@ export default function WordPressToolkit() {
           {/* Site list: Table or Grid View */}
           {(() => {
             const filteredSites = sites
-              .filter((s) => s.domain.toLowerCase().includes(search.toLowerCase()) || s.wp_version.toLowerCase().includes(search.toLowerCase()))
+              .filter((s) => {
+                if (statusFilter === "updates" && !s.update_available) return false;
+                if (statusFilter === "vulns" && s.vulns === 0) return false;
+                if (statusFilter === "clean" && (s.update_available || s.vulns > 0)) return false;
+                return (
+                  s.domain.toLowerCase().includes(search.toLowerCase()) ||
+                  s.wp_version.toLowerCase().includes(search.toLowerCase())
+                );
+              })
               .sort((a, b) => {
                 let cmp = 0;
                 if (sortBy === "domain") cmp = a.domain.localeCompare(b.domain);
@@ -1106,6 +1258,21 @@ export default function WordPressToolkit() {
                 else if (sortBy === "updates") cmp = (a.update_available ? 1 : 0) - (b.update_available ? 1 : 0);
                 return sortOrder === "asc" ? cmp : -cmp;
               });
+
+            if (filteredSites.length === 0) {
+              return (
+                <div className="bg-dark-800/70 rounded-xl border border-dark-700 p-8 text-center">
+                  <p className="text-sm text-dark-300">No WordPress sites match the current filter.</p>
+                  <button
+                    type="button"
+                    onClick={() => { setStatusFilter("all"); setSearch(""); }}
+                    className="mt-3 px-3 py-1.5 rounded-lg bg-dark-700 hover:bg-dark-600 text-xs text-dark-100"
+                  >
+                    Reset Filters
+                  </button>
+                </div>
+              );
+            }
 
             if (viewMode === "table") {
               return (
@@ -1346,7 +1513,7 @@ export default function WordPressToolkit() {
               </div>
             );
           })()}
-        </>
+        </div>
       )}
 
       {/* Plugins Tab */}
