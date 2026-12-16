@@ -77,8 +77,11 @@ pub fn discover_databases_with_mariadb(
                 created_at: site.created_at.clone(),
                 file_path: wp_sqlite,
             });
-        } else if let Some(db_name) = crate::wordpress::read_wp_mysql_db_name(&doc_root) {
-            wp_mariadb_map.insert(db_name, (site.id.clone(), site.created_at.clone()));
+        }
+        for db_name in crate::state::AppState::site_mariadb_db_names(&doc_root) {
+            wp_mariadb_map
+                .entry(db_name)
+                .or_insert_with(|| (site.id.clone(), site.created_at.clone()));
         }
     }
 

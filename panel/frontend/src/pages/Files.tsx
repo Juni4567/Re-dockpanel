@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, Link } from "react-router-dom";
 import { api, withDesktopToken } from "../api";
+import { isDesktopApp } from "../utils/desktop";
 import { UPLOAD_MAX_FILE_BYTES, uploadTooLargeMessage } from "../constants";
 import { showGlobalNotification } from "../context/NotificationContext";
 import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
@@ -34,6 +35,8 @@ interface TreeNode {
 interface Site {
   id: string;
   domain: string;
+  php_preset?: string | null;
+  document_root?: string | null;
 }
 
 function formatSize(bytes: number): string {
@@ -77,6 +80,7 @@ function isEditable(name: string): boolean {
 
 export default function Files() {
   const { id } = useParams<{ id: string }>();
+  const desktop = isDesktopApp();
   const [site, setSite] = useState<Site | null>(null);
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [currentPath, setCurrentPath] = useState(".");
@@ -696,14 +700,20 @@ export default function Files() {
           ]}
           className="mb-3"
         />
-        {id && <SiteSubNav siteId={id} />}
+        {id && (
+          <SiteSubNav
+            siteId={id}
+            isWordPress={site?.php_preset === "wordpress"}
+            activeSection="files"
+          />
+        )}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">
               File Manager
             </h1>
             <p className="text-xs text-dark-400 font-mono mt-0.5">
-              Root: /var/www/{site?.domain}
+              Root: {site?.document_root || (site?.domain ? `/var/www/${site.domain}` : "—")}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1044,7 +1054,7 @@ export default function Files() {
               Move to...
             </button>
 
-            {selected.size === 1 && (
+            {!desktop && selected.size === 1 && (
               <button
                 onClick={() => {
                   const target = Array.from(selected)[0];
@@ -1143,8 +1153,8 @@ export default function Files() {
                     </th>
                     <th scope="col" className="px-3 py-3 font-medium">Name</th>
                     <th scope="col" className="px-3 py-3 font-medium w-24">Size</th>
-                    <th scope="col" className="px-3 py-3 font-medium w-24">Permissions</th>
-                    <th scope="col" className="px-3 py-3 font-medium w-28">Owner</th>
+                    {!desktop && <th scope="col" className="px-3 py-3 font-medium w-24">Permissions</th>}
+                    {!desktop && <th scope="col" className="px-3 py-3 font-medium w-28">Owner</th>}
                     <th scope="col" className="px-3 py-3 font-medium w-32">Modified</th>
                     <th scope="col" className="px-3 py-3 font-medium text-right w-36">Actions</th>
                   </tr>
@@ -1156,7 +1166,7 @@ export default function Files() {
                       onClick={goUp}
                     >
                       <td className="p-3" />
-                      <td colSpan={6} className="px-3 py-2.5 text-dark-200 flex items-center gap-2 font-medium">
+                      <td colSpan={desktop ? 4 : 6} className="px-3 py-2.5 text-dark-200 flex items-center gap-2 font-medium">
                         <svg className="w-4 h-4 text-dark-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
                         </svg>
@@ -1167,7 +1177,7 @@ export default function Files() {
 
                   {entries.length === 0 && currentPath === "." && (
                     <tr>
-                      <td colSpan={7} className="px-4 py-16 text-center text-dark-400 text-xs">
+                      <td colSpan={desktop ? 5 : 7} className="px-4 py-16 text-center text-dark-400 text-xs">
                         This directory is empty.
                       </td>
                     </tr>
@@ -1236,34 +1246,38 @@ export default function Files() {
                         </td>
 
                         {/* Permissions */}
-                        <td className="px-3 py-2.5">
-                          <button
-                            onClick={() => {
-                              setChmodTarget(entry.name);
-                              setChmodMode(entry.permissions || "0755");
-                              setChmodRecursive(entry.is_dir);
-                            }}
-                            className="px-1.5 py-0.5 rounded bg-dark-700 hover:bg-dark-600 text-dark-200 text-[11px] font-mono border border-dark-600"
-                            title="Click to change permissions"
-                          >
-                            {entry.permissions || "0755"}
-                          </button>
-                        </td>
+                        {!desktop && (
+                          <td className="px-3 py-2.5">
+                            <button
+                              onClick={() => {
+                                setChmodTarget(entry.name);
+                                setChmodMode(entry.permissions || "0755");
+                                setChmodRecursive(entry.is_dir);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-dark-700 hover:bg-dark-600 text-dark-200 text-[11px] font-mono border border-dark-600"
+                              title="Click to change permissions"
+                            >
+                              {entry.permissions || "0755"}
+                            </button>
+                          </td>
+                        )}
 
                         {/* Owner */}
-                        <td className="px-3 py-2.5">
-                          <button
-                            onClick={() => {
-                              setChownTarget(entry.name);
-                              setChownOwner(entry.owner || "www-data:www-data");
-                              setChownRecursive(entry.is_dir);
-                            }}
-                            className="px-1.5 py-0.5 rounded bg-dark-700/60 hover:bg-dark-600 text-dark-300 text-[11px] font-mono truncate max-w-[100px]"
-                            title="Click to change ownership"
-                          >
-                            {entry.owner || "www-data"}
-                          </button>
-                        </td>
+                        {!desktop && (
+                          <td className="px-3 py-2.5">
+                            <button
+                              onClick={() => {
+                                setChownTarget(entry.name);
+                                setChownOwner(entry.owner || "www-data:www-data");
+                                setChownRecursive(entry.is_dir);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-dark-700/60 hover:bg-dark-600 text-dark-300 text-[11px] font-mono truncate max-w-[100px]"
+                              title="Click to change ownership"
+                            >
+                              {entry.owner || "www-data"}
+                            </button>
+                          </td>
+                        )}
 
                         {/* Modified */}
                         <td className="px-3 py-2.5 text-dark-400 text-[11px]">

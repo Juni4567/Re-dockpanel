@@ -73,6 +73,10 @@ pub struct LocalSite {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppData {
     pub sites: Vec<LocalSite>,
+    #[serde(default)]
+    pub db_site_links: HashMap<String, String>,
+    #[serde(default)]
+    pub db_users: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -239,6 +243,7 @@ pub struct AppState {
     pub metrics_history: Arc<Mutex<Vec<serde_json::Value>>>,
     pub update_cache: Arc<Mutex<Option<(std::time::Instant, serde_json::Value)>>>,
     pub approved_db_scan_dirs: Arc<Mutex<Vec<PathBuf>>>,
+    pub db_session_passwords: Arc<Mutex<HashMap<String, String>>>,
     pub startup_readiness: Arc<Mutex<StartupReadiness>>,
     pub notif_tx: tokio::sync::broadcast::Sender<serde_json::Value>,
     #[cfg(windows)]
@@ -819,6 +824,11 @@ impl AppState {
         let (notif_tx, _) = tokio::sync::broadcast::channel(64);
         let cert_resolver = Arc::new(crate::ssl::DynamicCertResolver::new());
         cert_resolver.load_existing_certs(&config_dir.join("certs"));
+        for site in &data.sites {
+            if !site.aliases.is_empty() {
+                cert_resolver.register_aliases(&site.domain, &site.aliases);
+            }
+        }
         let mail_catcher = crate::mail_catcher::MailCatcherStore::new(&config_dir);
         let initial_mariadb = if cfg!(not(test)) && crate::mariadb::find_mariadbd_binary().is_some() {
             "starting"
@@ -856,6 +866,7 @@ impl AppState {
             metrics_history: Arc::new(Mutex::new(Vec::new())),
             update_cache: Arc::new(Mutex::new(None)),
             approved_db_scan_dirs: Arc::new(Mutex::new(Vec::new())),
+            db_session_passwords: Arc::new(Mutex::new(HashMap::new())),
             startup_readiness: Arc::new(Mutex::new(StartupReadiness {
                 mariadb: initial_mariadb.to_string(),
                 mariadb_error: None,
@@ -1377,6 +1388,15 @@ impl AppState {
         Ok(())
     }
 
+    pub fn renew_site_ssl(&self, domain: &str) -> Result<(), String> {
+        let clean = domain.trim().to_lowercase();
+        let aliases = self
+            .get_site(&clean)
+            .map(|s| s.aliases)
+            .unwrap_or_default();
+        self.refresh_site_ssl_with_aliases(&clean, &aliases)
+    }
+
     pub fn refresh_site_ssl_with_aliases(&self, domain: &str, aliases: &[String]) -> Result<(), String> {
         let clean = domain.trim().to_lowercase();
         let (cert, key) =
@@ -1567,6 +1587,76 @@ impl AppState {
             }
         }
         false
+    }
+
+    pub fn set_db_site_link(&self, db_id: &str, site_id: Option<&str>) {
+        if let Ok(mut d) = self.data.lock() {
+            match site_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(sid) => {
+                    d.db_site_links.insert(db_id.to_string(), sid.to_string());
+                }
+                None => {
+                    d.db_site_links.remove(db_id);
+                }
+            }
+        }
+        self.save_data();
+    }
+
+    pub fn get_db_site_links(&self) -> HashMap<String, String> {
+        self.data
+            .lock()
+            .map(|d| d.db_site_links.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_db_user_and_session_password(&self, db_id: &str, username: &str, password: &str) {
+        if let Ok(mut d) = self.data.lock() {
+            d.db_users.insert(db_id.to_string(), username.to_string());
+        }
+        if let Ok(mut pw) = self.db_session_passwords.lock() {
+            pw.insert(db_id.to_string(), password.to_string());
+        }
+        self.save_data();
+    }
+
+    pub fn get_db_user(&self, db_id: &str) -> Option<String> {
+        self.data
+            .lock()
+            .ok()
+            .and_then(|d| d.db_users.get(db_id).cloned())
+    }
+
+    pub fn get_db_users(&self) -> HashMap<String, String> {
+        self.data
+            .lock()
+            .map(|d| d.db_users.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn get_db_session_password(&self, db_id: &str) -> Option<String> {
+        self.db_session_passwords
+            .lock()
+            .ok()
+            .and_then(|m| m.get(db_id).cloned())
+    }
+
+    pub fn clear_db_metadata(&self, db_id: &str) {
+        let mut changed = false;
+        if let Ok(mut d) = self.data.lock() {
+            if d.db_site_links.remove(db_id).is_some() {
+                changed = true;
+            }
+            if d.db_users.remove(db_id).is_some() {
+                changed = true;
+            }
+        }
+        if let Ok(mut pw) = self.db_session_passwords.lock() {
+            pw.remove(db_id);
+        }
+        if changed {
+            self.save_data();
+        }
     }
 
     fn detect_wp_prefix_in_mariadb(port: u16, db_name: &str) -> Option<String> {
@@ -2032,7 +2122,19 @@ impl AppState {
             }
         }
 
-        let cloned = self.create_site(&opts.domain, Some(&src.php_version))?;
+        let cloned_proxy_port = if src.runtime == "proxy" {
+            src.proxy_port
+        } else {
+            None
+        };
+        let cloned = self.create_site_with_options(
+            &opts.domain,
+            Some(&src.runtime),
+            Some(&src.php_version),
+            None,
+            src.app_command.as_deref(),
+            cloned_proxy_port,
+        )?;
         let dst_dir = self.site_dir(&cloned);
         if let Some(preset) = src.php_preset.as_deref() {
             self.update_site_preset(&cloned.id, preset);
@@ -2454,6 +2556,16 @@ impl AppState {
     ) -> Result<LocalSite, String> {
         let validated = crate::hosts_manager::validate_domain(domain)?;
         let clean_domain = validated.to_lowercase();
+        {
+            let data = self.data.lock().unwrap();
+            if data
+                .sites
+                .iter()
+                .any(|s| s.domain.eq_ignore_ascii_case(&clean_domain))
+            {
+                return Err(format!("Domain '{}' already exists", clean_domain));
+            }
+        }
         let id = uuid::Uuid::new_v4().to_string();
 
         let runtime_str = match runtime.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2596,7 +2708,13 @@ server.listen(port, '127.0.0.1', () => {{
 
         {
             let mut data = self.data.lock().unwrap();
-            data.sites.retain(|s| s.domain != clean_domain);
+            if data
+                .sites
+                .iter()
+                .any(|s| s.domain.eq_ignore_ascii_case(&clean_domain))
+            {
+                return Err(format!("Domain '{}' already exists", clean_domain));
+            }
             data.sites.push(site.clone());
         }
         self.save_data();
@@ -3052,17 +3170,34 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
         Some(shim_path)
     }
 
-    /// Resolves the effective PHP document root (using `public/` for Laravel/CodeIgniter/Symfony).
+    /// Resolves the effective PHP document root (`public/` for Laravel/CodeIgniter/Symfony,
+    /// `web/` for Drupal, `pub/` for Magento).
     pub fn effective_php_doc_root(&self, site: &LocalSite) -> PathBuf {
         let base_root = self.site_dir(site);
-        if matches!(
-            site.php_preset.as_deref(),
-            Some("laravel" | "codeigniter" | "symfony")
-        ) {
-            let public_sub = base_root.join("public");
-            if public_sub.is_dir() {
-                return public_sub;
+        match site.php_preset.as_deref() {
+            Some("laravel" | "codeigniter" | "symfony") => {
+                let public_sub = base_root.join("public");
+                if public_sub.is_dir() {
+                    return public_sub;
+                }
             }
+            Some("drupal") => {
+                let web_sub = base_root.join("web");
+                if web_sub.is_dir() {
+                    return web_sub;
+                }
+                let public_sub = base_root.join("public");
+                if public_sub.is_dir() {
+                    return public_sub;
+                }
+            }
+            Some("magento") => {
+                let pub_sub = base_root.join("pub");
+                if pub_sub.is_dir() {
+                    return pub_sub;
+                }
+            }
+            _ => {}
         }
         base_root
     }
@@ -4528,6 +4663,77 @@ mod tests {
         assert!(!sites_root.join("wp-abort.local").exists());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_milestone3_duplicate_domain_docroot_clone_runtime_and_db_metadata() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_m3_{}", uuid::Uuid::new_v4()));
+        let state = AppState::new_with_dirs(temp_dir.join("config"), temp_dir.join("sites"));
+
+        // 1. Duplicate domain is rejected instead of overwriting existing site
+        let first = state.create_site("dup-check.test", Some("8.3")).unwrap();
+        let dup_err = state.create_site("dup-check.test", Some("8.4")).unwrap_err();
+        assert!(dup_err.contains("already exists"), "unexpected error: {dup_err}");
+        assert_eq!(state.get_site(&first.id).unwrap().php_version, "8.3");
+
+        // 2. effective_php_doc_root resolves Drupal web/ and Magento pub/
+        let mut drupal_site = state.create_site("drupal-doc.test", Some("8.3")).unwrap();
+        drupal_site.php_preset = Some("drupal".to_string());
+        let drupal_dir = state.site_dir(&drupal_site);
+        fs::create_dir_all(drupal_dir.join("web")).unwrap();
+        fs::write(drupal_dir.join("web/index.php"), "<?php").unwrap();
+        assert_eq!(state.effective_php_doc_root(&drupal_site), drupal_dir.join("web"));
+
+        let mut magento_site = state.create_site("magento-doc.test", Some("8.3")).unwrap();
+        magento_site.php_preset = Some("magento".to_string());
+        let magento_dir = state.site_dir(&magento_site);
+        fs::create_dir_all(magento_dir.join("pub")).unwrap();
+        fs::write(magento_dir.join("pub/index.php"), "<?php").unwrap();
+        assert_eq!(state.effective_php_doc_root(&magento_site), magento_dir.join("pub"));
+
+        // 3. clone_site_with_options preserves runtime & app_command
+        let node_site = state
+            .create_site_with_options(
+                "node-src.test",
+                Some("node"),
+                Some("8.3"),
+                None,
+                Some("npm run start"),
+                None,
+            )
+            .unwrap();
+        let node_clone = state
+            .clone_site_with_options(
+                &node_site.id,
+                CloneSiteOptions {
+                    domain: "node-copy.test".to_string(),
+                    db_mode: "none".to_string(),
+                    rewrite_urls: false,
+                    skip_caches: true,
+                    custom_db_name: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(node_clone.site.runtime, "node");
+        assert_eq!(node_clone.site.app_command.as_deref(), Some("npm run start"));
+
+        // 4. DB site link & user persist to sites.json, while session passwords stay memory-only
+        state.set_db_site_link("mariadb:appdb", Some(&first.id));
+        state.set_db_user_and_session_password("mariadb:appdb", "dp_appdb", "supersecret123456");
+        assert_eq!(
+            state.get_db_site_links().get("mariadb:appdb").map(String::as_str),
+            Some(first.id.as_str())
+        );
+        assert_eq!(state.get_db_user("mariadb:appdb").as_deref(), Some("dp_appdb"));
+        assert_eq!(
+            state.get_db_session_password("mariadb:appdb").as_deref(),
+            Some("supersecret123456")
+        );
+        let persisted = fs::read_to_string(temp_dir.join("config").join("sites.json")).unwrap();
+        assert!(persisted.contains("dp_appdb"));
+        assert!(!persisted.contains("supersecret123456"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }
 

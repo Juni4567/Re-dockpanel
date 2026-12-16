@@ -551,8 +551,14 @@ async fn create_site_handler(
                         }
                     }
 
+                    let ssl_ready = bg_state.ensure_site_ssl(&bg_domain).is_ok()
+                        && bg_state.get_ssl_port().is_some();
+
                     if wants_framework {
                         if let (Some(cms_name), Some(php_exe)) = (bg_cms.as_deref(), php_exe_opt.as_deref()) {
+                            if bg_db_engine == "mariadb" && bg_state.get_mariadb_port().is_none() {
+                                let _ = bg_state.start_mariadb();
+                            }
                             let db_port = bg_state.get_mariadb_port();
                             if let Err(e) = frameworks::install_framework_with_progress(
                                 cms_name,
@@ -563,6 +569,7 @@ async fn create_site_handler(
                                 bg_title.as_deref(),
                                 &bg_db_engine,
                                 db_port,
+                                ssl_ready,
                                 |step, lbl, st, pct| {
                                     bg_state.push_install_progress(&prov_key_bg, step, lbl, st, pct, None, false);
                                 },
@@ -591,7 +598,9 @@ async fn create_site_handler(
                         }
                     }
 
-                    let _ = bg_state.ensure_site_ssl(&bg_domain);
+                    if !ssl_ready {
+                        let _ = bg_state.ensure_site_ssl(&bg_domain);
+                    }
                     bg_state.stop_domain_workers(&bg_domain);
                     let _ = bg_state.start_site(&bg_site_id);
                     let port = bg_state.get_router_config().active_port;
@@ -775,11 +784,14 @@ async fn create_site_handler(
             let site = state.start_site(&site.id).unwrap_or_else(|_| state.get_site(&site.id).unwrap_or(site));
             Json(site).into_response()
         }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err })),
-        )
-            .into_response(),
+        Err(err) => {
+            let status = if err.to_lowercase().contains("already exists") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(serde_json::json!({ "error": err }))).into_response()
+        }
     }
 }
 
@@ -3103,6 +3115,74 @@ async fn files_write_handler(
     match files::write_file_content(&site_dir, path, content) {
         Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+    }
+}
+
+async fn files_upload_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    use base64::Engine as _;
+    let Some(site) = state.get_site(&id) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+    };
+    let dir_rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+    let filename = payload
+        .get("filename")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if filename.is_empty()
+        || filename == "."
+        || filename == ".."
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains('\0')
+    {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Invalid filename"}))).into_response();
+    }
+    let content_b64 = payload.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    let decoded = match base64::engine::general_purpose::STANDARD.decode(content_b64) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": format!("Invalid base64 upload content: {e}")})),
+            )
+                .into_response();
+        }
+    };
+    const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
+    if decoded.len() > MAX_UPLOAD_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({"error": "Uploaded file exceeds 100 MB limit"})),
+        )
+            .into_response();
+    }
+    let clean_dir = dir_rel.trim().trim_matches(['/', '\\']);
+    let rel_target = if clean_dir.is_empty() || clean_dir == "." {
+        filename.to_string()
+    } else {
+        format!("{}/{}", clean_dir, filename)
+    };
+    let site_dir = state.site_dir(&site);
+    let rel_clone = rel_target.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        let target = files::resolve_safe_path(&site_dir, &rel_clone)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create folder: {e}"))?;
+        }
+        let len = decoded.len();
+        std::fs::write(&target, &decoded).map_err(|e| format!("Failed writing uploaded file: {e}"))?;
+        Ok(len)
+    })
+    .await;
+    match res {
+        Ok(Ok(size)) => Json(serde_json::json!({"ok": true, "path": rel_target, "size": size})).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
     }
 }
 
@@ -6594,12 +6674,13 @@ async fn create_backup_handler(
             &bid_bg,
             serde_json::json!({
                 "step": "archive",
-                "label": format!("Compressing files & SQLite databases in {}...", site_dir.display()),
+                "label": format!("Exporting attached databases & compressing {}...", site_dir.display()),
                 "status": "in_progress"
             }),
             false,
         );
-        match backups::create_archive_sync(&site_dir, &domain) {
+        let mariadb_port = state_bg.get_mariadb_port();
+        match backups::create_archive_with_db(&site_dir, &domain, mariadb_port) {
             Ok(entry) => {
                 state_bg.record_event(
                     "create_backup",
@@ -6675,7 +6756,10 @@ async fn restore_backup_handler(
     let state_bg = state.clone();
     let rid_bg = restore_id.clone();
     tokio::task::spawn_blocking(move || {
-        match backups::restore_archive_sync(&site_dir, &archive_path) {
+        let mariadb_port = state_bg
+            .get_mariadb_port()
+            .or_else(|| state_bg.start_mariadb().ok());
+        match backups::restore_archive_with_db(&site_dir, &archive_path, mariadb_port) {
             Ok(()) => {
                 state_bg.record_event(
                     "restore_backup",
@@ -6775,6 +6859,7 @@ async fn delete_backup_handler(
     };
     match std::fs::remove_file(&archive_path) {
         Ok(()) => {
+            backups::remove_backup_sidecar(&archive_path);
             state.record_event(
                 "delete_backup",
                 "backup",
@@ -6793,12 +6878,33 @@ async fn delete_backup_handler(
     }
 }
 
+fn enrich_desktop_databases(state: &AppState, mut dbs: Vec<databases::LocalDatabase>) -> Vec<databases::LocalDatabase> {
+    let links = state.get_db_site_links();
+    let users = state.get_db_users();
+    for db in &mut dbs {
+        if db.site_id.is_none() {
+            if let Some(sid) = links.get(&db.id) {
+                db.site_id = Some(sid.clone());
+            }
+        }
+        if db.engine == "mariadb" {
+            if let Some(u) = users.get(&db.id) {
+                db.db_user = u.clone();
+            }
+        }
+    }
+    dbs
+}
+
 fn find_database_by_id(state: &AppState, id: &str) -> Option<databases::LocalDatabase> {
     let sites = state.list_sites();
-    databases::discover_databases_with_mariadb(
-        &sites,
-        &state.get_default_sites_dir(),
-        state.get_mariadb_port(),
+    enrich_desktop_databases(
+        state,
+        databases::discover_databases_with_mariadb(
+            &sites,
+            &state.get_default_sites_dir(),
+            state.get_mariadb_port(),
+        ),
     )
     .into_iter()
     .find(|d| d.id == id)
@@ -6806,10 +6912,13 @@ fn find_database_by_id(state: &AppState, id: &str) -> Option<databases::LocalDat
 
 async fn list_databases_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let sites = state.list_sites();
-    let dbs = databases::discover_databases_with_mariadb(
-        &sites,
-        &state.get_default_sites_dir(),
-        state.get_mariadb_port(),
+    let dbs = enrich_desktop_databases(
+        &state,
+        databases::discover_databases_with_mariadb(
+            &sites,
+            &state.get_default_sites_dir(),
+            state.get_mariadb_port(),
+        ),
     );
     Json(serde_json::json!(dbs))
 }
@@ -6823,6 +6932,12 @@ async fn create_database_handler(
         .get("engine")
         .and_then(|v| v.as_str())
         .unwrap_or("sqlite");
+    let linked_site_id = payload
+        .get("site_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|sid| state.get_site(sid).map(|s| s.id));
 
     if engine.eq_ignore_ascii_case("mariadb") || engine.eq_ignore_ascii_case("mysql") {
         let port = match state.get_mariadb_port().ok_or(()).or_else(|_| state.start_mariadb().map_err(|_| ())) {
@@ -6841,6 +6956,10 @@ async fn create_database_handler(
         let res = tokio::task::spawn_blocking(move || mariadb::create_database(port, &nm)).await;
         return match res {
             Ok(Ok(clean)) => {
+                let db_id = format!("mariadb:{}", clean);
+                if linked_site_id.is_some() {
+                    state.set_db_site_link(&db_id, linked_site_id.as_deref());
+                }
                 state.record_event(
                     "create_database",
                     "database",
@@ -6850,8 +6969,8 @@ async fn create_database_handler(
                     "success",
                 );
                 let db = databases::LocalDatabase {
-                    id: format!("mariadb:{}", clean),
-                    site_id: None,
+                    id: db_id,
+                    site_id: linked_site_id,
                     stack_id: None,
                     name: clean,
                     engine: "mariadb".to_string(),
@@ -6869,7 +6988,11 @@ async fn create_database_handler(
     }
 
     match databases::create_local_sqlite_db_in(&state.get_databases_dir(), name) {
-        Ok(db) => {
+        Ok(mut db) => {
+            if linked_site_id.is_some() {
+                state.set_db_site_link(&db.id, linked_site_id.as_deref());
+                db.site_id = linked_site_id;
+            }
             state.record_event(
                 "create_database",
                 "database",
@@ -6909,6 +7032,7 @@ async fn delete_database_handler(
         let res = tokio::task::spawn_blocking(move || mariadb::drop_database(port, &nm_cl)).await;
         return match res {
             Ok(Ok(())) => {
+                state.clear_db_metadata(&id);
                 state.record_event(
                     "delete_database",
                     "database",
@@ -6925,6 +7049,7 @@ async fn delete_database_handler(
     }
     match std::fs::remove_file(&db.file_path) {
         Ok(()) => {
+            state.clear_db_metadata(&id);
             state.record_event(
                 "delete_database",
                 "database",
@@ -6983,14 +7108,32 @@ async fn database_credentials_handler(
     };
     if db.engine == "mariadb" {
         let port = db.port.unwrap_or(3306);
+        let username = state
+            .get_db_user(&db.id)
+            .unwrap_or_else(|| "root".to_string());
+        let session_pw = state.get_db_session_password(&db.id);
+        let (password, conn_str) = if username == "root" {
+            (
+                String::new(),
+                format!("mysql://root@127.0.0.1:{}/{}", port, db.name),
+            )
+        } else if let Some(pw) = session_pw {
+            let cs = format!("mysql://{}:{}@127.0.0.1:{}/{}", username, pw, port, db.name);
+            (pw, cs)
+        } else {
+            (
+                "(reset password to reveal)".to_string(),
+                format!("mysql://{}:<password>@127.0.0.1:{}/{}", username, port, db.name),
+            )
+        };
         return Json(serde_json::json!({
             "host": "127.0.0.1",
             "port": port,
             "database": db.name,
-            "username": "root",
-            "password": "",
+            "username": username,
+            "password": password,
             "engine": "mariadb",
-            "connection_string": format!("mysql://root@127.0.0.1:{}/{}", port, db.name),
+            "connection_string": conn_str,
             "internal_host": "127.0.0.1",
         }))
         .into_response();
@@ -7663,11 +7806,54 @@ async fn database_reset_password_handler(
     let Some(db) = find_database_by_id(&state, &id) else {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
     };
-    Json(serde_json::json!({
-        "ok": true,
-        "password": if db.engine == "mariadb" { "(empty local root password)" } else { "(local file-based SQLite — no password required)" }
-    }))
-    .into_response()
+    if db.engine != "mariadb" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "SQLite databases are file-based and do not use passwords."
+            })),
+        )
+            .into_response();
+    }
+    let Some(port) = state.get_mariadb_port() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "MariaDB daemon is not running"})),
+        )
+            .into_response();
+    };
+    let new_password = uuid::Uuid::new_v4().simple().to_string();
+    let db_name = db.name.clone();
+    let pw_clone = new_password.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        mariadb::reset_database_user_password(port, &db_name, &pw_clone)
+    })
+    .await;
+    match res {
+        Ok(Ok(username)) => {
+            state.set_db_user_and_session_password(&db.id, &username, &new_password);
+            state.record_event(
+                "reset_db_password",
+                "database",
+                &db.name,
+                "Database Password Reset",
+                &format!("Rotated MariaDB user '{}' password for '{}'", username, db.name),
+                "info",
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "username": username,
+                "password": new_password
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
 }
 
 async fn database_download_dump_handler(
@@ -8924,6 +9110,46 @@ async fn site_ssl_provision_handler(
     }
 }
 
+async fn site_ssl_renew_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+    };
+    let st = state.clone();
+    let dom = site.domain.clone();
+    let res = tokio::task::spawn_blocking(move || st.renew_site_ssl(&dom)).await;
+    match res {
+        Ok(Ok(())) => {
+            if state.get_ssl_port().is_none() {
+                for p in [443u16, 8443] {
+                    if router::is_port_bindable(p) && state.restart_ssl_router(p).await {
+                        break;
+                    }
+                }
+            }
+            state.record_event(
+                "renew_ssl",
+                "ssl",
+                &site.domain,
+                "Local SSL Renewed",
+                &format!("Regenerated local mkcert certificate for {}", site.domain),
+                "success",
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "ssl_enabled": true,
+                "ssl_port": state.get_ssl_port(),
+                "message": format!("Regenerated trusted local SSL certificate for {}", site.domain),
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
 async fn mariadb_status_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let bin = mariadb::find_mariadbd_binary();
     let port = state.get_mariadb_port();
@@ -9939,7 +10165,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/logs/stream", get(site_logs_stream_handler))
         .route("/sites/{id}/ssl", get(site_ssl_get_handler))
         .route("/sites/{id}/ssl/provision", post(site_ssl_provision_handler))
-        .route("/sites/{id}/ssl/renew", post(site_ssl_provision_handler))
+        .route("/sites/{id}/ssl/renew", post(site_ssl_renew_handler))
         .route("/sites/{id}/crons", get(|| async { Json(serde_json::json!([])) }))
         .route(
             "/sites/{id}/backups",
@@ -9965,6 +10191,11 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/files/tree", get(files_tree_handler))
         .route("/sites/{id}/files/read", get(files_read_handler))
         .route("/sites/{id}/files/write", put(files_write_handler))
+        .route(
+            "/sites/{id}/files/upload",
+            post(files_upload_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(150 * 1024 * 1024)),
+        )
         .route("/sites/{id}/files/create", post(files_create_handler))
         .route("/sites/{id}/files/rename", post(files_rename_handler))
         .route("/sites/{id}/files/delete-batch", post(files_delete_batch_handler))
@@ -13296,6 +13527,105 @@ mod tests {
             .unwrap();
         let folders = disc["folders"].as_array().unwrap();
         assert!(!folders.iter().any(|f| f["name"].as_str() == Some(".dockpanel-db")));
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_milestone3_duplicate_409_file_upload_and_db_site_link() {
+        use base64::Engine as _;
+
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_m3_api_{}", uuid::Uuid::new_v4()));
+        let state = Arc::new(AppState::new_with_dirs(temp_dir.join("config"), temp_dir.join("sites")));
+        let app = build_api_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://127.0.0.1:{}", port);
+        let c = reqwest::Client::new();
+
+        // 1. Create a site, then verify duplicate domain returns 409 Conflict
+        let r1 = c
+            .post(format!("{}/sites", base))
+            .json(&serde_json::json!({ "domain": "m3site.test", "runtime": "static" }))
+            .send()
+            .await
+            .unwrap();
+        assert!(r1.status().is_success(), "expected 2xx, got {}", r1.status());
+        let created: serde_json::Value = r1.json().await.unwrap();
+        let site_id = created["id"].as_str().unwrap().to_string();
+
+        let r_dup = c
+            .post(format!("{}/sites", base))
+            .json(&serde_json::json!({ "domain": "m3site.test", "runtime": "static" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_dup.status(), StatusCode::CONFLICT);
+
+        // 2. Upload file via POST /sites/{id}/files/upload and reject traversal filename
+        let payload_b64 = base64::engine::general_purpose::STANDARD.encode(b"hello milestone 3");
+        let up_ok = c
+            .post(format!("{}/sites/{}/files/upload", base, site_id))
+            .json(&serde_json::json!({
+                "path": "assets",
+                "filename": "hello.txt",
+                "content": payload_b64,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up_ok.status(), StatusCode::OK);
+        let site_row = state.get_site(&site_id).unwrap();
+        let uploaded_path = state.site_dir(&site_row).join("assets").join("hello.txt");
+        assert_eq!(std::fs::read_to_string(&uploaded_path).unwrap(), "hello milestone 3");
+
+        let up_bad = c
+            .post(format!("{}/sites/{}/files/upload", base, site_id))
+            .json(&serde_json::json!({
+                "path": ".",
+                "filename": "../escape.txt",
+                "content": payload_b64,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up_bad.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Create SQLite DB with site_id -> persisted in GET /databases, reset-password returns 400
+        let db_res = c
+            .post(format!("{}/databases", base))
+            .json(&serde_json::json!({
+                "name": "m3linked",
+                "engine": "sqlite",
+                "site_id": site_id,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(db_res.status(), StatusCode::CREATED);
+        let db_json: serde_json::Value = db_res.json().await.unwrap();
+        let db_id = db_json["id"].as_str().unwrap().to_string();
+        assert_eq!(db_json["site_id"].as_str(), Some(site_id.as_str()));
+
+        let dbs: Vec<serde_json::Value> = c
+            .get(format!("{}/databases", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let found = dbs.iter().find(|d| d["id"].as_str() == Some(db_id.as_str())).unwrap();
+        assert_eq!(found["site_id"].as_str(), Some(site_id.as_str()));
+
+        let pw_res = c
+            .post(format!("{}/databases/{}/reset-password", base, db_id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pw_res.status(), StatusCode::BAD_REQUEST);
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&temp_dir);

@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { formatDate } from "../utils/format";
+import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
 import ProvisionLog from "../components/ProvisionLog";
 import ConfirmDialog from "../components/ConfirmDialog";
 import SiteGitRepoPanel from "../components/SiteGitRepoPanel";
@@ -290,11 +291,21 @@ export default function Deploy() {
     <div className="p-6 lg:p-8 space-y-6">
       {/* Breadcrumb */}
       <div>
-        <Link to="/sites" className="text-sm text-dark-200 hover:text-dark-100">Sites</Link>
-        <span className="text-sm text-dark-300 mx-2">/</span>
-        <Link to={`/sites/${id}`} className="text-sm text-dark-200 hover:text-dark-100 font-mono">{siteDomain || "Site"}</Link>
-        <span className="text-sm text-dark-300 mx-2">/</span>
-        <span className="text-sm text-dark-50 font-medium">Git Deploy</span>
+        <Breadcrumbs
+          items={[
+            { label: "Sites", to: "/sites" },
+            { label: siteDomain || "Site", to: `/sites/${id}`, mono: true },
+            { label: desktop ? "Git Repository" : "Git Deploy" },
+          ]}
+          className="mb-3"
+        />
+        {id && (
+          <SiteSubNav
+            siteId={id}
+            isWordPress={sitePreset === "wordpress"}
+            activeSection="deploy"
+          />
+        )}
       </div>
 
       <div className="flex items-center justify-between">

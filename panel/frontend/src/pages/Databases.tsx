@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, FormEvent, ChangeEvent } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError, withDesktopToken } from "../api";
 import { formatDate } from "../utils/format";
 import { useAuth } from "../context/AuthContext";
@@ -1088,6 +1088,15 @@ function AdvancedDatabaseManager({
               <span className="px-2 py-0.5 bg-dark-700 text-dark-200 rounded text-xs font-medium">
                 {engineLabels[database.engine] || database.engine}
               </span>
+              {database.site_id && currentSiteDomain && (
+                <Link
+                  to={`/sites/${database.site_id}`}
+                  className="px-2 py-0.5 bg-rust-500/10 text-rust-400 hover:bg-rust-500/20 rounded text-xs font-mono transition-colors"
+                  title="Open linked site"
+                >
+                  {currentSiteDomain}
+                </Link>
+              )}
               {database.port && (
                 <span className="text-xs text-dark-400 font-mono">Port {database.port}</span>
               )}
@@ -3299,7 +3308,16 @@ export default function Databases() {
                           </span>
                         </td>
                         <td className="px-5 py-4 text-xs text-dark-200 hidden md:table-cell font-mono">
-                          {getOwnerLabel(db)}
+                          {!db.stack_id && db.site_id && sites.some((s) => s.id === db.site_id) ? (
+                            <Link
+                              to={`/sites/${db.site_id}`}
+                              className="text-rust-400 hover:text-rust-300 hover:underline transition-colors"
+                            >
+                              {getSiteDomain(db.site_id)}
+                            </Link>
+                          ) : (
+                            getOwnerLabel(db)
+                          )}
                         </td>
                         <td className="px-5 py-4 text-xs text-dark-200 font-mono hidden sm:table-cell">
                           {db.port || "\u2014"}
@@ -3370,13 +3388,15 @@ export default function Databases() {
                                   >
                                     Optimize &amp; Clean
                                   </button>
-                                  <button
-                                    onClick={() => { setActiveMenuDbId(null); handleResetPassword(db.id); }}
-                                    disabled={resettingPw === db.id}
-                                    className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left flex items-center gap-2"
-                                  >
-                                    Reset Password
-                                  </button>
+                                  {db.engine !== "sqlite" && (
+                                    <button
+                                      onClick={() => { setActiveMenuDbId(null); handleResetPassword(db.id); }}
+                                      disabled={resettingPw === db.id}
+                                      className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left flex items-center gap-2"
+                                    >
+                                      Reset Password
+                                    </button>
+                                  )}
                                   <div className="border-t border-dark-700/60 my-1" />
                                   <button
                                     onClick={() => { setActiveMenuDbId(null); setDeleteTargetDb(db); }}

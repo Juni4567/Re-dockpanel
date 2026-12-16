@@ -8,12 +8,19 @@ export interface LiveSyncModalProps {
   onClose: () => void;
 }
 
+interface RemoteSiteSummary {
+  id: string;
+  domain: string;
+  runtime?: string;
+}
+
 interface PreflightStatus {
   checked: boolean;
   success: boolean;
   message: string;
   remoteDomain?: string;
   remoteSiteId?: string;
+  remoteSites?: RemoteSiteSummary[];
 }
 
 interface ProgressStep {
@@ -37,6 +44,7 @@ export default function LiveSyncModal({
   });
   const [apiToken, setApiToken] = useState("");
   const [remoteSiteId, setRemoteSiteId] = useState<string | null>(null);
+  const [remoteSites, setRemoteSites] = useState<RemoteSiteSummary[]>([]);
 
   const [syncDb, setSyncDb] = useState(true);
   const [syncFiles, setSyncFiles] = useState(true);
@@ -72,14 +80,20 @@ export default function LiveSyncModal({
         remote_site_found?: boolean;
         remote_domain?: string;
         remote_site_id?: string;
+        remote_sites?: RemoteSiteSummary[];
       }>(`/sites/${site.id}/sync/preflight`, {
         remote_url: remoteUrl.trim(),
         api_token: apiToken.trim(),
         remote_site_id: remoteSiteId || undefined,
       });
 
+      const sitesList = Array.isArray(res.remote_sites) ? res.remote_sites : [];
+      setRemoteSites(sitesList);
+
       if (res.remote_site_id) {
         setRemoteSiteId(res.remote_site_id);
+      } else if (!res.remote_site_found) {
+        setRemoteSiteId(null);
       }
 
       setPreflightStatus({
@@ -88,6 +102,7 @@ export default function LiveSyncModal({
         message: res.message,
         remoteDomain: res.remote_domain,
         remoteSiteId: res.remote_site_id,
+        remoteSites: sitesList,
       });
 
       if (typeof localStorage !== "undefined") {
@@ -108,6 +123,10 @@ export default function LiveSyncModal({
   const handleStartSync = async () => {
     if (!remoteUrl.trim() || !apiToken.trim()) {
       setError("Remote Panel URL and API Token are required.");
+      return;
+    }
+    if (remoteSites.length > 0 && !remoteSiteId) {
+      setError("Please select the exact remote target site before syncing.");
       return;
     }
     if (!syncDb && !syncFiles) {
@@ -259,7 +278,12 @@ export default function LiveSyncModal({
             <input
               type="url"
               value={remoteUrl}
-              onChange={(e) => setRemoteUrl(e.target.value)}
+              onChange={(e) => {
+                setRemoteUrl(e.target.value);
+                setRemoteSiteId(null);
+                setRemoteSites([]);
+                setPreflightStatus(null);
+              }}
               placeholder="https://panel.example.com"
               className="w-full px-3 py-2 bg-dark-800 border border-dark-600 rounded-lg text-sm text-dark-100 placeholder-dark-500 focus:outline-none focus:border-accent-500"
             />
@@ -275,6 +299,44 @@ export default function LiveSyncModal({
               className="w-full px-3 py-2 bg-dark-800 border border-dark-600 rounded-lg text-sm text-dark-100 placeholder-dark-500 focus:outline-none focus:border-accent-500 font-mono"
             />
           </div>
+
+          {remoteSites.length > 0 && (
+            <div>
+              <label
+                htmlFor="live-sync-remote-site"
+                className="block text-xs font-medium text-dark-300 mb-1"
+              >
+                Remote Target Site
+              </label>
+              <select
+                id="live-sync-remote-site"
+                value={remoteSiteId || ""}
+                onChange={(e) => {
+                  const chosenId = e.target.value || null;
+                  setRemoteSiteId(chosenId);
+                  const chosen = remoteSites.find((s) => s.id === chosenId);
+                  setPreflightStatus((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          remoteSiteId: chosen?.id,
+                          remoteDomain: chosen?.domain,
+                        }
+                      : prev
+                  );
+                }}
+                className="w-full px-3 py-2 bg-dark-800 border border-dark-600 rounded-lg text-sm text-dark-100 focus:outline-none focus:border-accent-500 font-mono"
+              >
+                <option value="">-- Select remote site --</option>
+                {remoteSites.map((rs) => (
+                  <option key={rs.id} value={rs.id}>
+                    {rs.domain}
+                    {rs.runtime ? ` (${rs.runtime})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="flex items-center justify-between pt-1">
             <button
@@ -414,7 +476,7 @@ export default function LiveSyncModal({
           <button
             type="button"
             onClick={handleStartSync}
-            disabled={syncing}
+            disabled={syncing || (remoteSites.length > 0 && !remoteSiteId)}
             className="px-4 py-2 bg-accent-600 hover:bg-accent-500 text-white text-xs font-medium rounded-lg shadow-sm transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
           >
             {syncing && (

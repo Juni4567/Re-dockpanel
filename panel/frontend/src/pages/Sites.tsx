@@ -421,13 +421,18 @@ export default function Sites() {
         }
       }
       if (cms && !isExistingWpDir) {
+        const hasCmsAdmin = ["wordpress", "drupal", "joomla"].includes(cms);
         body.cms = cms;
         if (cmsVersion) body.cms_version = cmsVersion;
-        if (cms === "wordpress" && isDesktopApp()) body.db_engine = wpDbEngine;
-        if (siteTitle) body.site_title = siteTitle;
-        if (adminEmail) body.admin_email = adminEmail;
-        if (adminUser) body.admin_user = adminUser;
-        if (adminPassword) body.admin_password = adminPassword;
+        if (["wordpress", "laravel", "codeigniter"].includes(cms) && isDesktopApp()) {
+          body.db_engine = wpDbEngine;
+        }
+        if (hasCmsAdmin) {
+          if (siteTitle) body.site_title = siteTitle;
+          if (adminEmail) body.admin_email = adminEmail;
+          if (adminUser) body.admin_user = adminUser;
+          if (adminPassword) body.admin_password = adminPassword;
+        }
       }
       if (!isDesktopApp()) {
         body.enable_backup_schedule = enableBackup;
@@ -1431,38 +1436,50 @@ export default function Sites() {
                    "Static HTML/CSS/JS files served by nginx"}
                 </p>
               </div>
-            ) : (
+            ) : ["wordpress", "drupal", "joomla"].includes(cms) ? (
               <div>
                 <label className="block text-sm font-medium text-dark-100 mb-1">Site Title</label>
                 <input type="text" value={siteTitle} onChange={(e) => setSiteTitle(e.target.value)} placeholder={`My ${cms.charAt(0).toUpperCase() + cms.slice(1)} Site`} className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
                 <p className="text-xs text-dark-400 mt-1.5">The title for your {cms.charAt(0).toUpperCase() + cms.slice(1)} site</p>
               </div>
+            ) : (
+              <div>
+                <label className="block text-sm font-medium text-dark-100 mb-1">Application Framework</label>
+                <div className="px-3 py-2.5 border border-dark-600 rounded-lg bg-dark-900/60 text-sm text-dark-200 font-mono">
+                  {cms.charAt(0).toUpperCase() + cms.slice(1)} (PHP)
+                </div>
+                <p className="text-xs text-dark-400 mt-1.5">
+                  Scaffolded via Composer with pre-configured document root and environment.
+                </p>
+              </div>
             )}
           </div>
 
-          {/* CMS Admin Fields */}
-          {cms && (
+          {/* CMS Admin & Desktop DB Fields */}
+          {cms && (["wordpress", "drupal", "joomla"].includes(cms) || (["laravel", "codeigniter"].includes(cms) && isDesktopApp())) && (
             <>
             <div className="col-span-2 border-t border-dark-700 pt-3 mt-1">
               <span className="text-xs font-medium text-dark-400 uppercase tracking-wider">{cms.charAt(0).toUpperCase() + cms.slice(1)} Configuration</span>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Admin Email</label>
-                <input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="you@example.com" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
-                <p className="text-xs text-dark-400 mt-1.5">{cms.charAt(0).toUpperCase() + cms.slice(1)} admin email address</p>
+            {["wordpress", "drupal", "joomla"].includes(cms) && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-dark-100 mb-1">Admin Email</label>
+                  <input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="you@example.com" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
+                  <p className="text-xs text-dark-400 mt-1.5">{cms.charAt(0).toUpperCase() + cms.slice(1)} admin email address</p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-dark-100 mb-1">Admin Username</label>
+                  <input type="text" value={adminUser} onChange={(e) => setAdminUser(e.target.value)} placeholder="admin" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-dark-100 mb-1">Admin Password</label>
+                  <input type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} placeholder="Auto-generated if blank" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
+                  <FieldHelp id="sites.create.admin_password" />
+                </div>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Admin Username</label>
-                <input type="text" value={adminUser} onChange={(e) => setAdminUser(e.target.value)} placeholder="admin" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Admin Password</label>
-                <input type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} placeholder="Auto-generated if blank" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
-                <FieldHelp id="sites.create.admin_password" />
-              </div>
-            </div>
-            {cms === "wordpress" && isDesktopApp() && (
+            )}
+            {["wordpress", "laravel", "codeigniter"].includes(cms) && isDesktopApp() && (
               <div>
                 <label htmlFor="site-wp-db" className="block text-sm font-medium text-dark-100 mb-1">Database Engine</label>
                 <select

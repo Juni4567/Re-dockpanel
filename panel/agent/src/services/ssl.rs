@@ -464,9 +464,21 @@ pub async fn provision_cert(
     };
 
     if let Some(ref cp) = counterpart {
-        if let Ok(addrs) = tokio::net::lookup_host(format!("{cp}:80")).await {
+        if let Ok(cp_addrs) = tokio::net::lookup_host(format!("{cp}:80")).await {
+            let cp_ips: std::collections::HashSet<std::net::IpAddr> =
+                cp_addrs.map(|sa| sa.ip()).collect();
             let server_ip = crate::services::nginx::detect_bind_ip();
-            if addrs.into_iter().any(|sa| sa.ip().to_string() == server_ip) {
+            // Behind cloud NAT (EC2/GCP/VPC), `detect_bind_ip()` returns the private
+            // RFC1918 interface IP while DNS returns the public EIP — so also accept
+            // `www.` when its DNS A/AAAA records overlap the primary domain's own DNS.
+            let primary_ips: std::collections::HashSet<std::net::IpAddr> =
+                tokio::net::lookup_host(format!("{domain}:80"))
+                    .await
+                    .map(|it| it.map(|sa| sa.ip()).collect())
+                    .unwrap_or_default();
+            let matches_bind = cp_ips.iter().any(|ip| ip.to_string() == server_ip);
+            let matches_primary = !primary_ips.is_empty() && cp_ips.iter().any(|ip| primary_ips.contains(ip));
+            if matches_bind || matches_primary {
                 identifiers.push(Identifier::Dns(cp.clone()));
             }
         }
@@ -496,65 +508,81 @@ pub async fn provision_cert(
         return Err(format!("{CA_DECLINED}The CA returned an unexpected order status: {:?}", state.status));
     }
 
-    if needs_challenge {
-        // Get authorizations and solve HTTP-01 challenge
-        let mut authorizations = order.authorizations();
-        while let Some(result) = authorizations.next().await {
-            let mut authz = result.map_err(|e| format!("{CA_DECLINED}The CA would not return an authorization: {e}"))?;
+    // Track only the challenge token files written by THIS order so concurrent
+    // orders for sibling domains are never deleted mid-validation.
+    let mut written_challenge_paths: Vec<String> = Vec::new();
+    let challenge_flow: Result<(String, String), String> = async {
+        if needs_challenge {
+            // Get authorizations and solve HTTP-01 challenge
+            let mut authorizations = order.authorizations();
+            while let Some(result) = authorizations.next().await {
+                let mut authz = result.map_err(|e| format!("{CA_DECLINED}The CA would not return an authorization: {e}"))?;
 
-            match authz.status {
-                AuthorizationStatus::Valid => continue,
-                AuthorizationStatus::Pending => {}
-                status => return Err(format!("{CA_DECLINED}The CA returned an unexpected authorization status: {status:?}")),
+                match authz.status {
+                    AuthorizationStatus::Valid => continue,
+                    AuthorizationStatus::Pending => {}
+                    status => return Err(format!("{CA_DECLINED}The CA returned an unexpected authorization status: {status:?}")),
+                }
+
+                let mut challenge = authz
+                    .challenge(ChallengeType::Http01)
+                    .ok_or("No HTTP-01 challenge found")?;
+
+                let token = challenge.token.clone();
+                let key_auth = challenge.key_authorization();
+
+                // Write challenge file to ACME webroot
+                let challenge_dir = format!("{ACME_WEBROOT}/.well-known/acme-challenge");
+                tokio::fs::create_dir_all(&challenge_dir)
+                    .await
+                    .map_err(|e| format!("Failed to create challenge dir: {e}"))?;
+                let challenge_path = format!("{challenge_dir}/{token}");
+                tokio::fs::write(&challenge_path, key_auth.as_str())
+                    .await
+                    .map_err(|e| format!("Failed to write challenge file: {e}"))?;
+                written_challenge_paths.push(challenge_path);
+
+                tracing::info!("Challenge file written for {domain}");
+
+                // Tell ACME server the challenge is ready
+                challenge
+                    .set_ready()
+                    .await
+                    .map_err(|e| format!("{CA_DECLINED}The CA would not accept the challenge as ready: {e}"))?;
             }
-
-            let mut challenge = authz
-                .challenge(ChallengeType::Http01)
-                .ok_or("No HTTP-01 challenge found")?;
-
-            let token = challenge.token.clone();
-            let key_auth = challenge.key_authorization();
-
-            // Write challenge file to ACME webroot
-            let challenge_dir = format!("{ACME_WEBROOT}/.well-known/acme-challenge");
-            tokio::fs::create_dir_all(&challenge_dir)
-                .await
-                .map_err(|e| format!("Failed to create challenge dir: {e}"))?;
-            let challenge_path = format!("{challenge_dir}/{token}");
-            tokio::fs::write(&challenge_path, key_auth.as_str())
-                .await
-                .map_err(|e| format!("Failed to write challenge file: {e}"))?;
-
-            tracing::info!("Challenge file written for {domain}");
-
-            // Tell ACME server the challenge is ready
-            challenge
-                .set_ready()
-                .await
-                .map_err(|e| format!("{CA_DECLINED}The CA would not accept the challenge as ready: {e}"))?;
         }
+
+        // Poll until order is ready for finalization
+        use instant_acme::RetryPolicy;
+        let timeout = std::time::Duration::from_secs(60);
+
+        order
+            .poll_ready(&RetryPolicy::new().timeout(timeout))
+            .await
+            .map_err(|e| format!("{CA_DECLINED}The CA did not validate the challenge: {e}"))?;
+
+        // Finalize — generates CSR internally and returns private key PEM
+        let private_key_pem = order
+            .finalize()
+            .await
+            .map_err(|e| format!("{CA_DECLINED}The CA would not finalize the order: {e}"))?;
+
+        // Poll for certificate
+        let cert_chain_pem = order
+            .poll_certificate(&RetryPolicy::new().timeout(timeout))
+            .await
+            .map_err(|e| format!("{CA_DECLINED}The CA would not hand back the certificate: {e}"))?;
+
+        Ok((private_key_pem, cert_chain_pem))
+    }
+    .await;
+
+    // Clean up ONLY this order's challenge files (on both success and error).
+    for path in &written_challenge_paths {
+        tokio::fs::remove_file(path).await.ok();
     }
 
-    // Poll until order is ready for finalization
-    use instant_acme::RetryPolicy;
-    let timeout = std::time::Duration::from_secs(60);
-
-    order
-        .poll_ready(&RetryPolicy::new().timeout(timeout))
-        .await
-        .map_err(|e| format!("{CA_DECLINED}The CA did not validate the challenge: {e}"))?;
-
-    // Finalize — generates CSR internally and returns private key PEM
-    let private_key_pem = order
-        .finalize()
-        .await
-        .map_err(|e| format!("{CA_DECLINED}The CA would not finalize the order: {e}"))?;
-
-    // Poll for certificate
-    let cert_chain_pem = order
-        .poll_certificate(&RetryPolicy::new().timeout(timeout))
-        .await
-        .map_err(|e| format!("{CA_DECLINED}The CA would not hand back the certificate: {e}"))?;
+    let (private_key_pem, cert_chain_pem) = challenge_flow?;
 
     // Save certificate and private key
     let cert_dir = format!("{SSL_DIR}/{domain}");
@@ -570,14 +598,6 @@ pub async fn provision_cert(
         .map_err(|e| format!("Failed to write cert: {e}"))?;
     // Write the private key 0600-at-creation (no world-readable 0644 window).
     write_key_file(&key_path, &private_key_pem).await?;
-
-    // Clean up challenge files
-    let challenge_dir = format!("{ACME_WEBROOT}/.well-known/acme-challenge");
-    if let Ok(mut entries) = tokio::fs::read_dir(&challenge_dir).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            tokio::fs::remove_file(entry.path()).await.ok();
-        }
-    }
 
     // Parse expiry for response
     let expiry = get_cert_expiry(&cert_path).await;
@@ -1031,15 +1051,15 @@ pub async fn enable_ssl_for_site(
         pool_group: site_config.pool_group.clone(),
     };
 
-    let rendered = nginx::render_site_config(templates, domain, &ssl_config)
-        .map_err(|e| format!("Template render error: {e}"))?;
-
-    // A site the operator took offline gets its parked body updated instead, so
-    // the certificate is already in it when the site is enabled again. Writing
-    // into service here is what used to bring a disabled site back the moment it
-    // gained a certificate.
     let target = nginx::vhost_target(domain);
     let config_path = target.path().to_string();
+    let previous = tokio::fs::read_to_string(&config_path).await.ok();
+
+    let rendered = nginx::render_site_config(templates, domain, &ssl_config)
+        .map_err(|e| format!("Template render error: {e}"))?;
+    // Preserve aliases, redirects, and password-protection overlays on SSL enable/renewal.
+    let rendered = nginx::apply_vhost_overlays(domain, &rendered, previous.as_deref());
+
     let tmp_path = format!("{config_path}.tmp");
     tokio::fs::write(&tmp_path, &rendered)
         .await
@@ -1059,22 +1079,28 @@ pub async fn enable_ssl_for_site(
         return Ok(crate::services::wordpress::CanonicalUrlOutcome::Untouched);
     }
 
-    let test_result = nginx::test_config()
-        .await
-        .map_err(|e| format!("Failed to test nginx: {e}"))?;
+    let test_result = match nginx::test_config().await {
+        Ok(res) => res,
+        Err(e) => {
+            // Rollback to the exact pre-SSL config on disk instead of leaving an unproven config.
+            let _ = nginx::restore_or_remove(&config_path, previous.as_deref());
+            return Err(format!("Failed to test nginx: {e}"));
+        }
+    };
 
     if !test_result.success {
-        // Rollback — write non-SSL config
-        let fallback = nginx::render_site_config(templates, domain, site_config)
-            .map_err(|e| format!("Rollback render error: {e}"))?;
-        tokio::fs::write(&config_path, &fallback).await.ok();
+        // Rollback — restore the exact previous vhost on disk (preserving all prior
+        // limits/WAF/headers/SSL instead of re-rendering a sparse fallback).
+        let _ = nginx::restore_or_remove(&config_path, previous.as_deref());
         nginx::reload().await.ok();
         return Err(format!("SSL nginx config invalid: {}", test_result.stderr));
     }
 
-    nginx::reload()
-        .await
-        .map_err(|e| format!("Nginx reload failed: {e}"))?;
+    if let Err(e) = nginx::reload().await {
+        let _ = nginx::restore_or_remove(&config_path, previous.as_deref());
+        nginx::reload().await.ok();
+        return Err(format!("Nginx reload failed: {e}"));
+    }
 
     tracing::info!("Nginx updated with SSL for {domain}");
 

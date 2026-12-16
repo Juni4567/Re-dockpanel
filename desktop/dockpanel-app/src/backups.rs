@@ -35,6 +35,38 @@ fn validate_backup_filename(filename: &str) -> Result<&str, String> {
     Ok(clean)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct BackupSidecarMeta {
+    pub databases_included: i32,
+    pub databases_expected: i32,
+}
+
+fn sidecar_meta_path(archive_path: &Path) -> PathBuf {
+    let mut name = archive_path.as_os_str().to_os_string();
+    name.push(".meta.json");
+    PathBuf::from(name)
+}
+
+fn read_sidecar_meta(archive_path: &Path) -> BackupSidecarMeta {
+    let meta_path = sidecar_meta_path(archive_path);
+    fs::read_to_string(&meta_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<BackupSidecarMeta>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn remove_backup_sidecar(archive_path: &Path) {
+    let _ = fs::remove_file(sidecar_meta_path(archive_path));
+}
+
+struct TempDirCleanup(PathBuf);
+
+impl Drop for TempDirCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 pub fn list_site_backups(site_id: &str, domain: &str) -> Vec<BackupEntry> {
     let dir = site_backups_dir(domain);
     if !dir.is_dir() {
@@ -64,14 +96,15 @@ pub fn list_site_backups(site_id: &str, domain: &str) -> Vec<BackupEntry> {
                         dt.to_rfc3339()
                     })
                     .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+                let sidecar = read_sidecar_meta(&path);
                 entries.push(BackupEntry {
                     id: filename.clone(),
                     site_id: site_id.to_string(),
                     filename,
                     size_bytes: meta.len(),
                     created_at,
-                    databases_included: 0,
-                    databases_expected: 0,
+                    databases_included: sidecar.databases_included,
+                    databases_expected: sidecar.databases_expected,
                 });
             }
         }
@@ -90,6 +123,14 @@ pub fn resolve_backup_file(domain: &str, id_or_name: &str) -> Result<PathBuf, St
 }
 
 pub fn create_archive_sync(site_dir: &Path, domain: &str) -> Result<BackupEntry, String> {
+    create_archive_with_db(site_dir, domain, None)
+}
+
+pub fn create_archive_with_db(
+    site_dir: &Path,
+    domain: &str,
+    mariadb_port: Option<u16>,
+) -> Result<BackupEntry, String> {
     if !site_dir.is_dir() {
         return Err("Site directory does not exist".to_string());
     }
@@ -99,6 +140,45 @@ pub fn create_archive_sync(site_dir: &Path, domain: &str) -> Result<BackupEntry,
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
     let filename = format!("{}-{}.zip", domain.replace(['/', '\\'], "_"), stamp);
     let archive_path = bdir.join(&filename);
+
+    let wp_sqlite_count: i32 = if site_dir
+        .join("wp-content")
+        .join("database")
+        .join(".ht.sqlite")
+        .is_file()
+    {
+        1
+    } else {
+        0
+    };
+    let mariadb_dbs = crate::state::AppState::site_mariadb_db_names(site_dir);
+    let databases_expected = wp_sqlite_count + mariadb_dbs.len() as i32;
+    let mut databases_included = wp_sqlite_count;
+
+    // Stage MariaDB SQL dumps in a temporary folder inside site_dir and guarantee cleanup on drop
+    let dump_dir = site_dir.join(".dockpanel_backup_db");
+    let _cleanup_guard = if !mariadb_dbs.is_empty() {
+        if let Some(port) = mariadb_port {
+            let _ = fs::remove_dir_all(&dump_dir);
+            if fs::create_dir_all(&dump_dir).is_ok() {
+                for db_name in &mariadb_dbs {
+                    if let Ok(clean) = crate::mariadb::sanitize_mysql_ident(db_name) {
+                        let sql_dest = dump_dir.join(format!("{clean}.sql"));
+                        if crate::mariadb::export_mysql_dump(port, &clean, &sql_dest).is_ok() {
+                            databases_included += 1;
+                        }
+                    }
+                }
+                Some(TempDirCleanup(dump_dir.clone()))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     #[cfg(windows)]
     {
@@ -124,6 +204,14 @@ pub fn create_archive_sync(site_dir: &Path, domain: &str) -> Result<BackupEntry,
             .map_err(|e| e.to_string())?;
     }
 
+    let sidecar = BackupSidecarMeta {
+        databases_included,
+        databases_expected,
+    };
+    if let Ok(json) = serde_json::to_string(&sidecar) {
+        let _ = fs::write(sidecar_meta_path(&archive_path), json);
+    }
+
     let size_bytes = fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
     Ok(BackupEntry {
         id: filename.clone(),
@@ -131,12 +219,20 @@ pub fn create_archive_sync(site_dir: &Path, domain: &str) -> Result<BackupEntry,
         filename,
         size_bytes,
         created_at: chrono::Utc::now().to_rfc3339(),
-        databases_included: 0,
-        databases_expected: 0,
+        databases_included,
+        databases_expected,
     })
 }
 
 pub fn restore_archive_sync(site_dir: &Path, archive_path: &Path) -> Result<(), String> {
+    restore_archive_with_db(site_dir, archive_path, None)
+}
+
+pub fn restore_archive_with_db(
+    site_dir: &Path,
+    archive_path: &Path,
+    mariadb_port: Option<u16>,
+) -> Result<(), String> {
     if !archive_path.is_file() {
         return Err("Backup archive missing".to_string());
     }
@@ -159,6 +255,44 @@ pub fn restore_archive_sync(site_dir: &Path, archive_path: &Path) -> Result<(), 
             return Err(format!("Backup restore failed: {err}"));
         }
     }
+
+    // If the archive contained MariaDB SQL dumps, import them and always clean up the staging folder
+    let dump_dir = site_dir.join(".dockpanel_backup_db");
+    if dump_dir.is_dir() {
+        let _cleanup = TempDirCleanup(dump_dir.clone());
+        let mut sql_files: Vec<PathBuf> = fs::read_dir(&dump_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("sql"))
+                        .unwrap_or(false)
+            })
+            .collect();
+        sql_files.sort();
+        if !sql_files.is_empty() {
+            let Some(port) = mariadb_port else {
+                return Err(
+                    "Files restored, but MariaDB is not running so bundled database dumps could not be imported. Start MariaDB and restore again."
+                        .to_string(),
+                );
+            };
+            for sql_path in sql_files {
+                let Some(stem) = sql_path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let db_name = crate::mariadb::sanitize_mysql_ident(stem)?;
+                crate::mariadb::create_database(port, &db_name)?;
+                crate::mariadb::import_mysql_dump(port, &db_name, &sql_path)?;
+            }
+        }
+    }
+
     Ok(())
 }
 

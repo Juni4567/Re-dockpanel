@@ -6,6 +6,8 @@ use crate::services::cms;
 #[derive(serde::Deserialize)]
 struct CmsInstallRequest {
     cms: String,
+    version: Option<String>,
+    php_version: Option<String>,
     title: Option<String>,
     admin_user: Option<String>,
     admin_pass: Option<String>,
@@ -89,7 +91,30 @@ async fn install(
         return Err(err(StatusCode::BAD_REQUEST, "Invalid db_host"));
     }
 
+    // Validate optional CMS/framework version constraint (e.g. "11.*", "^10.0", "5.2.0").
+    if let Some(ref ver) = body.version {
+        let trimmed = ver.trim();
+        if !trimmed.is_empty()
+            && (trimmed.len() > 32
+                || trimmed.starts_with('-')
+                || !trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*' | '^' | '~')))
+        {
+            return Err(err(StatusCode::BAD_REQUEST, "Invalid version"));
+        }
+    }
+
+    // Validate optional PHP version used to run Composer and CLI installers.
+    if let Some(ref pv) = body.php_version {
+        if !["8.1", "8.2", "8.3", "8.4", "8.5"].contains(&pv.as_str()) {
+            return Err(err(StatusCode::BAD_REQUEST, "Invalid php_version"));
+        }
+    }
+
     let title = body.title.as_deref().unwrap_or("My Site");
+    let version = body.version.as_deref();
+    let php_version = body.php_version.as_deref();
 
     let result = match body.cms.as_str() {
         "laravel" => {
@@ -97,7 +122,7 @@ async fn install(
             let db_user = body.db_user.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "db_user is required"))?;
             let db_pass = body.db_pass.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "db_pass is required"))?;
             let db_host = body.db_host.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "db_host is required"))?;
-            cms::install_laravel(&domain, db_name, db_user, db_pass, db_host, title).await
+            cms::install_laravel(&domain, db_name, db_user, db_pass, db_host, title, version, php_version).await
         }
         "drupal" => {
             let db_name = body.db_name.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "db_name is required"))?;
@@ -107,7 +132,7 @@ async fn install(
             let admin_user = body.admin_user.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "admin_user is required"))?;
             let admin_pass = body.admin_pass.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "admin_pass is required"))?;
             let admin_email = body.admin_email.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "admin_email is required"))?;
-            cms::install_drupal(&domain, db_name, db_user, db_pass, db_host, title, admin_user, admin_pass, admin_email).await
+            cms::install_drupal(&domain, db_name, db_user, db_pass, db_host, title, admin_user, admin_pass, admin_email, version, php_version).await
         }
         "joomla" => {
             let db_name = body.db_name.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "db_name is required"))?;
@@ -117,17 +142,17 @@ async fn install(
             let admin_user = body.admin_user.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "admin_user is required"))?;
             let admin_pass = body.admin_pass.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "admin_pass is required"))?;
             let admin_email = body.admin_email.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "admin_email is required"))?;
-            cms::install_joomla(&domain, db_name, db_user, db_pass, db_host, title, admin_user, admin_pass, admin_email).await
+            cms::install_joomla(&domain, db_name, db_user, db_pass, db_host, title, admin_user, admin_pass, admin_email, version, php_version).await
         }
         "symfony" => {
-            cms::install_symfony(&domain, title).await
+            cms::install_symfony(&domain, title, version, php_version).await
         }
         "codeigniter" => {
             let db_name = body.db_name.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "db_name is required"))?;
             let db_user = body.db_user.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "db_user is required"))?;
             let db_pass = body.db_pass.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "db_pass is required"))?;
             let db_host = body.db_host.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "db_host is required"))?;
-            cms::install_codeigniter(&domain, db_name, db_user, db_pass, db_host, title).await
+            cms::install_codeigniter(&domain, db_name, db_user, db_pass, db_host, title, version, php_version).await
         }
         other => {
             return Err(err(

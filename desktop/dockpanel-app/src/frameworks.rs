@@ -204,27 +204,98 @@ fn clear_placeholder_files(site_dir: &Path) {
     }
 }
 
-fn run_php_tool(php_exe: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
+fn run_php_tool(php_exe: &Path, dir: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
     let mut cmd = std::process::Command::new(php_exe);
     cmd.args(args)
         .current_dir(dir)
         .env("COMPOSER_ALLOW_SUPERUSER", "1")
-        .env("COMPOSER_NO_INTERACTION", "1");
+        .env("COMPOSER_NO_INTERACTION", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("Failed to run {}: {}", php_exe.display(), e))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut s) = stdout_pipe {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut s) = stderr_pipe {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!(
+                        "{} timed out after {}s",
+                        php_exe.display(),
+                        timeout_secs
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("Failed waiting for {}: {}", php_exe.display(), e));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+        let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
         return Err(if !stderr.is_empty() { stderr } else { stdout });
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&stdout_bytes).trim().to_string())
 }
 
-fn configure_laravel_env(site_dir: &Path, domain: &str, title: Option<&str>, db_engine: &str, db_port: Option<u16>) {
+fn derive_local_db_name(domain: &str) -> String {
+    let mut s: String = domain
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    while s.contains("__") {
+        s = s.replace("__", "_");
+    }
+    s.trim_matches('_').to_string()
+}
+
+fn configure_laravel_env(
+    site_dir: &Path,
+    domain: &str,
+    title: Option<&str>,
+    db_engine: &str,
+    db_port: Option<u16>,
+    ssl_enabled: bool,
+) {
     // Ensure required writable directories exist
     for sub in [
         "storage/framework/sessions",
@@ -245,14 +316,20 @@ fn configure_laravel_env(site_dir: &Path, domain: &str, title: Option<&str>, db_
     }
     if let Ok(mut content) = fs::read_to_string(&env_path) {
         let app_name = title.filter(|s| !s.trim().is_empty()).unwrap_or(domain);
+        let scheme = if ssl_enabled { "https" } else { "http" };
         content = replace_env_line(&content, "APP_NAME", &format!("\"{}\"", app_name.replace('"', "")));
-        content = replace_env_line(&content, "APP_URL", &format!("http://{}", domain));
+        content = replace_env_line(&content, "APP_URL", &format!("{}://{}", scheme, domain));
         content = replace_env_line(&content, "SESSION_DRIVER", "file");
         if db_engine == "mariadb" {
             if let Some(port) = db_port {
+                let db_name = derive_local_db_name(domain);
+                let _ = crate::mariadb::create_database(port, &db_name);
                 content = replace_env_line(&content, "DB_CONNECTION", "mysql");
                 content = replace_env_line(&content, "DB_HOST", "127.0.0.1");
                 content = replace_env_line(&content, "DB_PORT", &port.to_string());
+                content = replace_env_line(&content, "DB_DATABASE", &db_name);
+                content = replace_env_line(&content, "DB_USERNAME", "root");
+                content = replace_env_line(&content, "DB_PASSWORD", "");
             }
         } else {
             let db_file = site_dir.join("database").join("database.sqlite");
@@ -273,7 +350,37 @@ fn configure_laravel_env(site_dir: &Path, domain: &str, title: Option<&str>, db_
     }
 }
 
-fn configure_codeigniter_env(site_dir: &Path, domain: &str) {
+fn set_ci4_env_line(content: &str, key: &str, value: &str) -> String {
+    let mut found = false;
+    let mut lines: Vec<String> = content
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            let after_hash = trimmed.trim_start_matches('#').trim();
+            if after_hash.starts_with(key)
+                && after_hash[key.len()..].trim_start().starts_with('=')
+            {
+                if !found {
+                    found = true;
+                    return format!("{} = {}", key, value);
+                }
+            }
+            line.to_string()
+        })
+        .collect();
+    if !found {
+        lines.push(format!("{} = {}", key, value));
+    }
+    lines.join("\n") + "\n"
+}
+
+fn configure_codeigniter_env(
+    site_dir: &Path,
+    domain: &str,
+    db_engine: &str,
+    db_port: Option<u16>,
+    ssl_enabled: bool,
+) {
     let env_path = site_dir.join(".env");
     if !env_path.is_file() {
         let example = site_dir.join("env");
@@ -282,8 +389,21 @@ fn configure_codeigniter_env(site_dir: &Path, domain: &str) {
         }
     }
     if let Ok(mut content) = fs::read_to_string(&env_path) {
-        content = content.replace("# CI_ENVIRONMENT = production", "CI_ENVIRONMENT = development");
-        content = content.replace("# app.baseURL = ''", &format!("app.baseURL = 'http://{}/'", domain));
+        let scheme = if ssl_enabled { "https" } else { "http" };
+        content = set_ci4_env_line(&content, "CI_ENVIRONMENT", "development");
+        content = set_ci4_env_line(&content, "app.baseURL", &format!("'{}://{}/'", scheme, domain));
+        if db_engine == "mariadb" {
+            if let Some(port) = db_port {
+                let db_name = derive_local_db_name(domain);
+                let _ = crate::mariadb::create_database(port, &db_name);
+                content = set_ci4_env_line(&content, "database.default.hostname", "'127.0.0.1'");
+                content = set_ci4_env_line(&content, "database.default.database", &format!("'{}'", db_name));
+                content = set_ci4_env_line(&content, "database.default.username", "'root'");
+                content = set_ci4_env_line(&content, "database.default.password", "''");
+                content = set_ci4_env_line(&content, "database.default.DBDriver", "'MySQLi'");
+                content = set_ci4_env_line(&content, "database.default.port", &port.to_string());
+            }
+        }
         let _ = fs::write(&env_path, content);
     }
 }
@@ -320,6 +440,7 @@ pub async fn install_framework_with_progress<F>(
     title: Option<&str>,
     db_engine: &str,
     db_port: Option<u16>,
+    ssl_enabled: bool,
     mut on_progress: F,
 ) -> Result<(), String>
 where
@@ -380,16 +501,23 @@ where
             args.push(v.as_str());
         }
         args.extend(["--no-interaction", "--prefer-dist"]);
-        run_php_tool(&php, &sd, &args)?;
+        run_php_tool(&php, &sd, &args, 300)?;
 
         if cms_owned == "laravel" {
-            configure_laravel_env(&sd, &domain_owned, title_owned.as_deref(), &db_engine_owned, db_port);
-            let _ = run_php_tool(&php, &sd, &["artisan", "key:generate", "--force"]);
-            if db_engine_owned != "mariadb" {
-                let _ = run_php_tool(&php, &sd, &["artisan", "migrate", "--force"]);
+            configure_laravel_env(
+                &sd,
+                &domain_owned,
+                title_owned.as_deref(),
+                &db_engine_owned,
+                db_port,
+                ssl_enabled,
+            );
+            let _ = run_php_tool(&php, &sd, &["artisan", "key:generate", "--force"], 90);
+            if db_engine_owned != "mariadb" || db_port.is_some() {
+                let _ = run_php_tool(&php, &sd, &["artisan", "migrate", "--force"], 120);
             }
         } else if cms_owned == "codeigniter" {
-            configure_codeigniter_env(&sd, &domain_owned);
+            configure_codeigniter_env(&sd, &domain_owned, &db_engine_owned, db_port, ssl_enabled);
         }
 
         Ok(())

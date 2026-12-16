@@ -708,6 +708,57 @@ pub fn reset_database(port: u16, db_name: &str) -> Result<String, String> {
     create_database(port, &clean)
 }
 
+/// Creates or rotates a dedicated per-database MariaDB user (`dp_<db>`) with full privileges
+/// on `db_name` without altering the local `root` account used by Desktop tools.
+pub fn reset_database_user_password(
+    port: u16,
+    db_name: &str,
+    new_password: &str,
+) -> Result<String, String> {
+    let clean = sanitize_mysql_ident(db_name)?;
+    if new_password.len() < 12
+        || !new_password
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("Invalid generated password format".to_string());
+    }
+    let user_stem: String = clean
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .take(28)
+        .collect();
+    let username = format!("dp_{}", user_stem);
+    for host in ["127.0.0.1", "localhost"] {
+        run_mysql_query(
+            port,
+            None,
+            &format!(
+                "CREATE USER IF NOT EXISTS '{}'@'{}' IDENTIFIED BY '{}'",
+                username, host, new_password
+            ),
+        )?;
+        run_mysql_query(
+            port,
+            None,
+            &format!(
+                "ALTER USER '{}'@'{}' IDENTIFIED BY '{}'",
+                username, host, new_password
+            ),
+        )?;
+        run_mysql_query(
+            port,
+            None,
+            &format!(
+                "GRANT ALL PRIVILEGES ON `{}`.* TO '{}'@'{}'",
+                clean, username, host
+            ),
+        )?;
+    }
+    run_mysql_query(port, None, "FLUSH PRIVILEGES")?;
+    Ok(username)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompatConfirmRequired {
     pub error: String,

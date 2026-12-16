@@ -185,21 +185,25 @@ async fn put_site(
 
         // Write PHP-FPM pool config if PHP site with resource limits
         let mut per_site_socket: Option<String> = None;
+        let mut active_php_ver: Option<String> = None;
         if let Some(ref socket) = config.php_socket {
             // Extract PHP version from socket path (e.g., "unix:/run/php/php8.4-fpm.sock" → "8.4")
             if let Some(ver) = socket.strip_prefix("unix:/run/php/php").and_then(|s| s.strip_suffix("-fpm.sock")) {
+                active_php_ver = Some(ver.to_string());
                 let memory = config.php_memory_mb.unwrap_or(256);
                 let workers = config.php_max_workers.unwrap_or(5);
+                let upload_mb = config.max_upload_mb.unwrap_or(64);
                 let pool_owner = match (config.pool_user.as_deref(), config.pool_group.as_deref()) {
                     (Some(u), Some(g)) => Some((u, g)),
                     _ => None,
                 };
-                if let Err(e) = services::nginx::write_php_pool_config(&domain, ver, memory, workers, pool_owner) {
+                if let Err(e) = services::nginx::write_php_pool_config(&domain, ver, memory, workers, upload_mb, pool_owner) {
                     tracing::warn!("Failed to write PHP pool config for {domain}: {e}");
                 } else {
                     // Reload PHP-FPM so the new per-site pool is actually picked up.
-                    // Non-fatal: reload_php_fpm already swallows reload failures.
-                    let _ = services::nginx::reload_php_fpm(ver).await;
+                    if let Err(e) = services::nginx::reload_php_fpm(ver).await {
+                        tracing::warn!("PHP-FPM reload failed for {domain} (PHP {ver}): {e}");
+                    }
 
                     // ...and then actually POINT the vhost at that pool. Writing the
                     // pool was never enough on its own: the rendered config kept the
@@ -234,6 +238,15 @@ async fn put_site(
         if let Some(sock) = per_site_socket {
             tracing::info!("{domain} now uses its own PHP-FPM pool ({sock})");
             config.php_socket = Some(sock);
+        }
+        // Clean up orphaned PHP-FPM pools left behind from a previous PHP version.
+        for old_ver in services::nginx::cleanup_orphaned_php_pools(&domain, active_php_ver.as_deref()) {
+            let _ = services::nginx::reload_php_fpm(&old_ver).await;
+        }
+    } else {
+        // Site switched away from PHP (e.g. PHP → static/node/proxy): clean up any old FPM pools.
+        for old_ver in services::nginx::cleanup_orphaned_php_pools(&domain, None) {
+            let _ = services::nginx::reload_php_fpm(&old_ver).await;
         }
     }
 
@@ -296,6 +309,8 @@ async fn put_site(
     let target = services::nginx::vhost_target(&domain);
     let config_path = target.path().to_string();
     let previous = std::fs::read_to_string(&config_path).ok();
+    // Preserve existing domain aliases, redirects, and password-protection includes across vhost rebuilds.
+    let rendered = services::nginx::apply_vhost_overlays(&domain, &rendered, previous.as_deref());
     let tmp_path = format!("{config_path}.tmp");
     let write_result = std::fs::write(&tmp_path, &rendered)
         .and_then(|_| std::fs::rename(&tmp_path, &config_path));
@@ -498,8 +513,6 @@ async fn delete_site(
     }
 
     // Clean up all associated resources (best-effort, don't fail the delete)
-    let pool_name = domain.replace('.', "_");
-
     // FastCGI cache directory
     let cache_dir = format!(
         "/var/cache/nginx/fastcgi/{}",
@@ -530,12 +543,19 @@ async fn delete_site(
         }
     }
 
-    // PHP-FPM pool configs (all versions)
-    for version in &["8.1", "8.2", "8.3", "8.4", "8.5"] {
-        let pool_path = format!("/etc/php/{version}/fpm/pool.d/{pool_name}.conf");
-        if std::path::Path::new(&pool_path).exists() {
-            std::fs::remove_file(&pool_path).ok();
-            tracing::info!("Removed PHP pool: {pool_path}");
+    // PHP-FPM pool configs (all versions) — reload FPM so removed pools unload immediately
+    for version in services::nginx::cleanup_orphaned_php_pools(&domain, None) {
+        let _ = services::nginx::reload_php_fpm(&version).await;
+    }
+
+    // Redirects, password-protection & htpasswd files
+    for overlay_file in &[
+        format!("/etc/nginx/redirects/{domain}.conf"),
+        format!("/etc/nginx/auth/{domain}.conf"),
+        format!("/etc/nginx/htpasswd/{domain}"),
+    ] {
+        if std::path::Path::new(overlay_file).exists() {
+            std::fs::remove_file(overlay_file).ok();
         }
     }
 
@@ -800,9 +820,14 @@ async fn rename_site(
         tracing::info!("Renamed site dir: {old_dir} → {new_dir}");
     }
 
-    // 2. Read nginx config and replace domain references
+    // 2. Read nginx config and replace domain + pool slug references
+    let old_pool = old_domain.replace('.', "_");
+    let new_pool = new_domain.replace('.', "_");
     let config_content = std::fs::read_to_string(&old_conf).unwrap_or_default();
-    let new_content = config_content.replace(&old_domain, new_domain);
+    let new_content = config_content
+        .replace(&old_domain, new_domain)
+        .replace(&format!("fpm-{old_pool}.sock"), &format!("fpm-{new_pool}.sock"))
+        .replace(&format!("fastcgi/{old_pool}"), &format!("fastcgi/{new_pool}"));
 
     // 3. Write new nginx config.
     //
@@ -908,17 +933,26 @@ async fn rename_site(
         }
     }
 
-    // 7. Rename PHP-FPM pool configs
-    let old_pool = old_domain.replace('.', "_");
-    let new_pool = new_domain.replace('.', "_");
+    // 7. Rename PHP-FPM pool configs (replace pool slug AND domain, reload FPM, and track for rollback)
+    let mut moved_pools: Vec<(String, String, String, String)> = Vec::new();
     for version in &["8.1", "8.2", "8.3", "8.4", "8.5"] {
         let old_pool_path = format!("/etc/php/{version}/fpm/pool.d/{old_pool}.conf");
         let new_pool_path = format!("/etc/php/{version}/fpm/pool.d/{new_pool}.conf");
         if std::path::Path::new(&old_pool_path).exists() {
             if let Ok(pool_content) = std::fs::read_to_string(&old_pool_path) {
-                let updated = pool_content.replace(&old_domain, new_domain);
-                std::fs::write(&new_pool_path, updated).ok();
-                std::fs::remove_file(&old_pool_path).ok();
+                let updated = pool_content
+                    .replace(&old_pool, &new_pool)
+                    .replace(&old_domain, new_domain);
+                if std::fs::write(&new_pool_path, updated).is_ok() {
+                    std::fs::remove_file(&old_pool_path).ok();
+                    let _ = services::nginx::reload_php_fpm(version).await;
+                    moved_pools.push((
+                        (*version).to_string(),
+                        old_pool_path,
+                        new_pool_path,
+                        pool_content,
+                    ));
+                }
             }
         }
     }
@@ -1000,6 +1034,11 @@ async fn rename_site(
             }
             Err(e) => {
                 undo_backup_carry(&carried, &old_domain);
+                for (ver, old_p, new_p, orig) in &moved_pools {
+                    std::fs::write(old_p, orig).ok();
+                    std::fs::remove_file(new_p).ok();
+                    let _ = services::nginx::reload_php_fpm(ver).await;
+                }
                 std::fs::write(&old_conf, &config_content).ok();
                 services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
                 if std::path::Path::new(&new_dir).exists() {
@@ -1079,8 +1118,13 @@ async fn rename_site(
             }))
         }
         Ok(output) => {
-            // Rollback: restore old config, and put back whatever we displaced
-            // at the destination rather than deleting it.
+            // Rollback: restore old config, FPM pools, backup trees, and put back
+            // whatever we displaced at the destination rather than deleting it.
+            for (ver, old_p, new_p, orig) in &moved_pools {
+                std::fs::write(old_p, orig).ok();
+                std::fs::remove_file(new_p).ok();
+                let _ = services::nginx::reload_php_fpm(ver).await;
+            }
             std::fs::write(&old_conf, &config_content).ok();
             undo_backup_carry(&carried, &old_domain);
             let restored = services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
@@ -1097,6 +1141,11 @@ async fn rename_site(
             })))
         }
         Err(e) => {
+            for (ver, old_p, new_p, orig) in &moved_pools {
+                std::fs::write(old_p, orig).ok();
+                std::fs::remove_file(new_p).ok();
+                let _ = services::nginx::reload_php_fpm(ver).await;
+            }
             std::fs::write(&old_conf, &config_content).ok();
             undo_backup_carry(&carried, &old_domain);
             services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
@@ -1534,17 +1583,16 @@ async fn add_alias(
     let content = std::fs::read_to_string(&site_conf)
         .map_err(|_| api_err(StatusCode::NOT_FOUND, "Site config not found"))?;
 
-    // Add alias to server_name line
-    let new_content = content.replace(
-        &format!("server_name {};", body.domain),
-        &format!("server_name {} {};", body.domain, body.alias),
-    );
-
-    if new_content == content {
+    // Add alias to every server_name directive (supports multiple existing aliases & www.)
+    let (new_content, matched) = services::nginx::rewrite_server_name_add(&content, &body.alias);
+    if !matched {
         return Err(api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not find server_name directive",
         ));
+    }
+    if new_content == content {
+        return Ok(Json(serde_json::json!({ "ok": true, "already_exists": true })));
     }
 
     let tmp = format!("{site_conf}.tmp");
@@ -1633,12 +1681,16 @@ async fn remove_alias(
     let content = std::fs::read_to_string(&site_conf)
         .map_err(|_| api_err(StatusCode::NOT_FOUND, "Site config not found"))?;
 
-    // Remove alias from server_name lines
-    let new_content = content
-        .replace(&format!(" {alias}"), "")
-        .replace(&format!("{alias} "), "");
+    // Remove exact alias token ONLY from server_name directives (never corrupting comments/substrings)
+    let new_content = services::nginx::rewrite_server_name_remove(&content, &domain, alias);
 
-    std::fs::write(&site_conf, &new_content).ok();
+    let tmp = format!("{site_conf}.tmp");
+    std::fs::write(&tmp, &new_content)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}")))?;
+    std::fs::rename(&tmp, &site_conf).map_err(|e| {
+        std::fs::remove_file(&tmp).ok();
+        api_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}"))
+    })?;
 
     match services::nginx::test_config().await {
         Ok(output) if output.success => {
@@ -1654,6 +1706,10 @@ async fn remove_alias(
             if let Err(e) = services::nginx::reload().await {
                 tracing::warn!("Nginx reload failed during alias removal rollback for {domain}: {e}");
             }
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                "Nginx test failed — alias removal reverted",
+            ));
         }
     }
 

@@ -324,11 +324,116 @@ async fn get_database_sizes() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "sizes": sizes }))
 }
 
+#[derive(Deserialize)]
+struct WaitReadyRequest {
+    container_id: Option<String>,
+    db_name: String,
+    db_user: String,
+    db_pass: String,
+    port: u16,
+    timeout_secs: Option<u64>,
+}
+
+/// POST /databases/wait-ready — Wait on the target server (local or remote agent)
+/// until a freshly provisioned MariaDB/MySQL container accepts SQL queries on loopback.
+async fn wait_ready(
+    Json(body): Json<WaitReadyRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !is_valid_name(&body.db_name) || !is_valid_name(&body.db_user) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Invalid database name or user" })),
+        ));
+    }
+    if body.db_pass.contains('\0') || body.db_pass.contains('\n') || body.db_pass.contains('\r') {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Invalid database password" })),
+        ));
+    }
+    if let Some(ref cid) = body.container_id {
+        if !cid.is_empty() && !is_valid_container_id(cid) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "Invalid container_id" })),
+            ));
+        }
+    }
+
+    let max_secs = body.timeout_secs.unwrap_or(40).clamp(5, 60);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(max_secs);
+    let dsn = format!("mysql:host=127.0.0.1;port={};dbname={}", body.port, body.db_name);
+
+    while std::time::Instant::now() < deadline {
+        // 1. Verify TCP loopback port accepts connections first
+        let tcp_ok = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::net::TcpStream::connect(("127.0.0.1", body.port)),
+        )
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false);
+
+        if tcp_ok {
+            // 2. Verify SQL authentication via host PHP PDO (if available) or docker exec mariadb/mysql
+            let php_ok = crate::safe_cmd::safe_command("php")
+                .args([
+                    "-r",
+                    "try { new PDO(getenv('DSN'), getenv('DB_USER'), getenv('DB_PASS')); echo 'OK'; } catch(Exception $e) { echo 'FAIL'; }",
+                ])
+                .env("DSN", &dsn)
+                .env("DB_USER", &body.db_user)
+                .env("DB_PASS", &body.db_pass)
+                .kill_on_drop(true)
+                .output()
+                .await
+                .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("OK"))
+                .unwrap_or(false);
+            if php_ok {
+                return Ok(Json(serde_json::json!({ "ready": true })));
+            }
+
+            if let Some(ref cid) = body.container_id {
+                if !cid.is_empty() {
+                    let exec_ok = crate::safe_cmd::safe_command("docker")
+                        .args([
+                            "exec",
+                            "-e",
+                            &format!("MYSQL_PWD={}", body.db_pass),
+                            cid,
+                            "sh",
+                            "-c",
+                            "mariadb -h 127.0.0.1 -u \"$1\" \"$2\" -e 'SELECT 1' >/dev/null 2>&1 || mysql -h 127.0.0.1 -u \"$1\" \"$2\" -e 'SELECT 1' >/dev/null 2>&1",
+                            "_",
+                            &body.db_user,
+                            &body.db_name,
+                        ])
+                        .kill_on_drop(true)
+                        .output()
+                        .await
+                        .map(|o| o.status.success())
+                        .unwrap_or(false);
+                    if exec_ok {
+                        return Ok(Json(serde_json::json!({ "ready": true })));
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+
+    Err((
+        StatusCode::GATEWAY_TIMEOUT,
+        Json(serde_json::json!({ "error": "Database engine did not become ready in time" })),
+    ))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/databases", post(create).get(list))
         .route("/databases/sizes", get(get_database_sizes))
         .route("/databases/query", post(query_db))
         .route("/databases/reset-password", post(reset_password))
+        .route("/databases/wait-ready", post(wait_ready))
         .route("/databases/{container_id}", delete(remove))
 }

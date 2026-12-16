@@ -450,9 +450,20 @@ async fn list_extensions(Path(version): Path<String>) -> Result<Json<serde_json:
         return Err(php_api_err(StatusCode::BAD_REQUEST, &format!("Invalid PHP version. Allowed: {}", ALLOWED_VERSIONS.join(", "))));
     }
 
-    // List all installed extensions
-    let output = safe_command("php")
-        .args([&format!("-d"), "error_reporting=0", "-m"])
+    // List all installed extensions using the version-specific PHP CLI binary
+    // (falling back to bare `php` on RHEL single-stream boxes or if unversioned).
+    let nodot = version.replace('.', "");
+    let php_bin = [
+        format!("/usr/bin/php{version}"),
+        format!("/usr/bin/php{nodot}"),
+        format!("/opt/remi/php{nodot}/root/usr/bin/php"),
+    ]
+    .into_iter()
+    .find(|p| std::path::Path::new(p).exists())
+    .unwrap_or_else(|| "php".to_string());
+
+    let output = safe_command(&php_bin)
+        .args(["-d", "error_reporting=0", "-m"])
         .env("PATH", "/usr/bin:/usr/sbin:/bin")
         .output().await
         .map_err(|e| php_api_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}")))?;

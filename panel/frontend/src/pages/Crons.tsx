@@ -1,7 +1,8 @@
 import { useState, useEffect, FormEvent } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
+import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
 
 interface Cron {
   id: string;
@@ -19,6 +20,7 @@ interface Cron {
 interface Site {
   id: string;
   domain: string;
+  php_preset?: string | null;
 }
 
 const PRESETS = [
@@ -151,13 +153,21 @@ export default function Crons() {
   return (
     <div className="p-6 lg:p-8">
       {/* Breadcrumb */}
-      <div className="mb-6">
-        <Link to={`/sites/${id}`} className="text-sm text-dark-200 hover:text-dark-50">
-          {site?.domain || "Site"}
-        </Link>
-        <span className="text-sm text-dark-300 mx-2">/</span>
-        <span className="text-sm text-dark-50 font-medium">Cron Jobs</span>
-      </div>
+      <Breadcrumbs
+        items={[
+          { label: "Sites", to: "/sites" },
+          { label: site?.domain || "Site", to: `/sites/${id}`, mono: true },
+          { label: "Cron Jobs" },
+        ]}
+        className="mb-3"
+      />
+      {id && (
+        <SiteSubNav
+          siteId={id}
+          isWordPress={site?.php_preset === "wordpress"}
+          activeSection="crons"
+        />
+      )}
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
@@ -198,8 +208,8 @@ export default function Crons() {
               onChange={(e) => {
                 const domain = site?.domain || "DOMAIN";
                 const templates: Record<string, { label: string; command: string; schedule: string }> = {
-                  "wp-cron": { label: "WordPress Cron", command: `cd /var/www/${domain}/public && php wp-cron.php > /dev/null 2>&1`, schedule: "*/15 * * * *" },
-                  "laravel-schedule": { label: "Laravel Scheduler", command: `cd /var/www/${domain} && php artisan schedule:run > /dev/null 2>&1`, schedule: "* * * * *" },
+                  "wp-cron": { label: "WordPress Cron", command: `cd /var/www/${domain}/public && php wp-cron.php`, schedule: "*/15 * * * *" },
+                  "laravel-schedule": { label: "Laravel Scheduler", command: `cd /var/www/${domain} && php artisan schedule:run`, schedule: "* * * * *" },
                   "log-cleanup": { label: "Log Cleanup (30 days)", command: `find /var/log/nginx -name '*.log' -mtime +30 -delete`, schedule: "0 3 * * 0" },
                   "disk-check": { label: "Disk Usage Alert", command: `df -h / | awk 'NR==2{if($5+0>90)print "DISK WARNING: "$5}'`, schedule: "0 */6 * * *" },
                 };

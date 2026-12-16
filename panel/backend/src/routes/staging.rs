@@ -275,10 +275,10 @@ pub async fn create(
         None
     };
 
-    // Insert staging site
+    // Insert staging site preserving the parent's preset, limits, and root_path
     let staging: Site = sqlx::query_as(
-        "INSERT INTO sites (user_id, server_id, domain, runtime, status, proxy_port, php_version, app_command, parent_site_id) \
-         VALUES ($1, $2, $3, $4, 'creating', $5, $6, $7, $8) RETURNING *",
+        "INSERT INTO sites (user_id, server_id, domain, runtime, status, proxy_port, php_version, php_preset, root_path, rate_limit, max_upload_mb, php_memory_mb, php_max_workers, app_command, parent_site_id) \
+         VALUES ($1, $2, $3, $4, 'creating', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *",
     )
     .bind(claims.sub)
     .bind(server_id)
@@ -286,6 +286,12 @@ pub async fn create(
     .bind(&parent.runtime)
     .bind(staging_proxy_port)
     .bind(&parent.php_version)
+    .bind(&parent.php_preset)
+    .bind(&parent.root_path)
+    .bind(parent.rate_limit)
+    .bind(parent.max_upload_mb)
+    .bind(parent.php_memory_mb)
+    .bind(parent.php_max_workers)
     .bind(&parent.app_command)
     .bind(id)
     .fetch_one(&state.db)
@@ -304,9 +310,12 @@ pub async fn create(
         }
     })?;
 
-    // Build agent request to create nginx config (same as regular site creation)
+    // Build agent request with full preset and resource limits matching production
     let mut agent_body = serde_json::json!({
         "runtime": parent.runtime,
+        "max_upload_mb": parent.max_upload_mb,
+        "php_memory_mb": parent.php_memory_mb,
+        "php_max_workers": parent.php_max_workers,
     });
     if let Some(port) = staging_proxy_port {
         agent_body["proxy_port"] = serde_json::json!(port);
@@ -314,6 +323,15 @@ pub async fn create(
     if let Some(ref php) = parent.php_version {
         agent_body["php_socket"] =
             serde_json::json!(format!("unix:/run/php/php{php}-fpm.sock"));
+    }
+    if let Some(ref preset) = parent.php_preset {
+        agent_body["php_preset"] = serde_json::json!(preset);
+    }
+    if let Some(ref root) = parent.root_path {
+        agent_body["root"] = serde_json::json!(root);
+    }
+    if let Some(rl) = parent.rate_limit {
+        agent_body["rate_limit"] = serde_json::json!(rl);
     }
     // Without this, node/python staging silently got the same "app service
     // never starts" bug as the migration importer: `create_app_service`

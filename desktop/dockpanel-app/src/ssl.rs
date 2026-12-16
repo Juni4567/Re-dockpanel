@@ -40,6 +40,25 @@ impl DynamicCertResolver {
         Ok(())
     }
 
+    pub fn register_aliases(&self, primary_domain: &str, aliases: &[String]) {
+        let clean_primary = primary_domain.trim().to_lowercase();
+        let key_opt = self
+            .certs
+            .read()
+            .ok()
+            .and_then(|g| g.get(&clean_primary).cloned());
+        if let Some(key) = key_opt {
+            if let Ok(mut guard) = self.certs.write() {
+                for alias in aliases {
+                    let clean_alias = alias.trim().to_lowercase();
+                    if !clean_alias.is_empty() {
+                        guard.insert(clean_alias, key.clone());
+                    }
+                }
+            }
+        }
+    }
+
     pub fn load_existing_certs(&self, certs_dir: &Path) {
         if !certs_dir.is_dir() {
             return;
@@ -64,6 +83,16 @@ impl ResolvesServerCert for DynamicCertResolver {
             if let Ok(guard) = self.certs.read() {
                 if let Some(found) = guard.get(&clean) {
                     return Some(found.clone());
+                }
+                // Wildcard SNI lookup: mkcert certs carry `*.<domain>`, so
+                // `sub.mysite.test` matches the cert loaded under `mysite.test`.
+                if let Some((_, parent)) = clean.split_once('.') {
+                    if let Some(found) = guard
+                        .get(parent)
+                        .or_else(|| guard.get(&format!("*.{}", parent)))
+                    {
+                        return Some(found.clone());
+                    }
                 }
             }
         }
@@ -135,22 +164,32 @@ pub fn find_mkcert_binary() -> Option<PathBuf> {
     None
 }
 
-/// Ensures the mkcert Root CA exists and (outside test harnesses) installs trust when missing.
-pub fn ensure_mkcert_ca_ready() -> Result<PathBuf, String> {
-    let mkcert = find_mkcert_binary()
-        .ok_or_else(|| "mkcert.exe was not found on this system".to_string())?;
+fn mkcert_root_ca_path(mkcert: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let out = std::process::Command::new(mkcert)
+            .arg("-CAROOT")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let caroot = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        Some(caroot.join("rootCA.pem"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = mkcert;
+        None
+    }
+}
 
+fn install_mkcert_ca_trust(mkcert: &Path) {
     #[cfg(all(windows, not(test)))]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        if let Ok(out) = std::process::Command::new(&mkcert)
-            .arg("-CAROOT")
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            let caroot = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-            let root_ca = caroot.join("rootCA.pem");
+        if let Some(root_ca) = mkcert_root_ca_path(mkcert) {
             if root_ca.is_file() {
                 // Non-interactive LocalMachine trust check/install (avoids modal CurrentUser Security Warning).
                 let _ = std::process::Command::new("certutil")
@@ -160,7 +199,17 @@ pub fn ensure_mkcert_ca_ready() -> Result<PathBuf, String> {
             }
         }
     }
+    #[cfg(not(all(windows, not(test))))]
+    {
+        let _ = mkcert;
+    }
+}
 
+/// Ensures the mkcert Root CA exists and (outside test harnesses) installs trust when missing.
+pub fn ensure_mkcert_ca_ready() -> Result<PathBuf, String> {
+    let mkcert = find_mkcert_binary()
+        .ok_or_else(|| "mkcert.exe was not found on this system".to_string())?;
+    install_mkcert_ca_trust(&mkcert);
     Ok(mkcert)
 }
 
@@ -188,6 +237,9 @@ pub fn ensure_site_certificate_with_aliases(
     }
 
     let mkcert = ensure_mkcert_ca_ready()?;
+    let ca_existed_before = mkcert_root_ca_path(&mkcert)
+        .map(|p| p.is_file())
+        .unwrap_or(true);
     let cert_str = cert_path.to_string_lossy().to_string();
     let key_str = key_path.to_string_lossy().to_string();
     let wildcard = format!("*.{}", clean);
@@ -224,6 +276,13 @@ pub fn ensure_site_certificate_with_aliases(
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
         return Err(format!("mkcert failed for {}: {} {}", clean, stderr, stdout));
+    }
+
+    // On a fresh Windows install, `mkcert` creates `rootCA.pem` on its VERY FIRST
+    // cert generation — install Root trust right afterwards so the first HTTPS site
+    // is trusted immediately instead of waiting for a second cert run.
+    if !ca_existed_before {
+        install_mkcert_ca_trust(&mkcert);
     }
 
     Ok((cert_path, key_path))

@@ -69,6 +69,7 @@ function restoreWarning(b: Backup): string {
 interface Site {
   id: string;
   domain: string;
+  php_preset?: string | null;
 }
 
 interface BackupSchedule {
@@ -117,6 +118,7 @@ export default function Backups() {
   const [destinations, setDestinations] = useState<BackupDestination[]>([]);
   const [showScheduleForm, setShowScheduleForm] = useState(false);
   const [schedCron, setSchedCron] = useState("0 2 * * *");
+  const [isCustomSched, setIsCustomSched] = useState(false);
   const [schedDestId, setSchedDestId] = useState("");
   const [schedRetention, setSchedRetention] = useState("7");
   const [savingSchedule, setSavingSchedule] = useState(false);
@@ -146,6 +148,7 @@ export default function Backups() {
       setSchedule(data);
       if (data) {
         setSchedCron(data.schedule);
+        setIsCustomSched(!SCHEDULE_PRESETS.some((p) => p.value === data.schedule));
         setSchedDestId(data.destination_id || "");
         setSchedRetention(String(data.retention_count));
       }
@@ -235,7 +238,13 @@ export default function Backups() {
         ]}
         className="mb-3"
       />
-      {id && <SiteSubNav siteId={id} />}
+      {id && (
+        <SiteSubNav
+          siteId={id}
+          isWordPress={site?.php_preset === "wordpress"}
+          activeSection="backups"
+        />
+      )}
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
@@ -328,14 +337,25 @@ export default function Backups() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-dark-100 mb-1">Schedule</label>
-                  <select value={SCHEDULE_PRESETS.some(p => p.value === schedCron) ? schedCron : "custom"} onChange={(e) => { if (e.target.value !== "custom") setSchedCron(e.target.value); }} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm bg-dark-800 focus:ring-2 focus:ring-accent-500 outline-none">
+                  <select
+                    value={isCustomSched ? "custom" : schedCron}
+                    onChange={(e) => {
+                      if (e.target.value === "custom") {
+                        setIsCustomSched(true);
+                      } else {
+                        setIsCustomSched(false);
+                        setSchedCron(e.target.value);
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm bg-dark-800 focus:ring-2 focus:ring-accent-500 outline-none"
+                  >
                     {SCHEDULE_PRESETS.map((p) => (
                       <option key={p.value} value={p.value}>{p.label}</option>
                     ))}
                     <option value="custom">Custom</option>
                   </select>
-                  {!SCHEDULE_PRESETS.some(p => p.value === schedCron) && (
-                    <input type="text" value={schedCron} onChange={(e) => setSchedCron(e.target.value)} placeholder="0 2 * * *" className="w-full mt-2 px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                  {isCustomSched && (
+                    <input type="text" value={schedCron} onChange={(e) => setSchedCron(e.target.value)} placeholder="0 2 * * *" className="w-full mt-2 px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none" />
                   )}
                 </div>
                 <div>

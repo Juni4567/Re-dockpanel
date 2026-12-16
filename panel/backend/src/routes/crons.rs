@@ -65,12 +65,16 @@ async fn get_site_domain(state: &AppState, site_id: Uuid, claims: &Claims) -> Re
 /// line on the box — every other site's jobs with them. The `enabled` flag now
 /// carries that information explicitly, so the agent can remove exactly this
 /// site's disabled lines and touch nothing else.
-async fn sync_crons_to_agent(state: &AppState, agent: &AgentHandle, site_id: Uuid) -> Result<(), ApiError> {
+pub(crate) async fn sync_crons_for_site(
+    db: &sqlx::PgPool,
+    agent: &AgentHandle,
+    site_id: Uuid,
+) -> Result<(), ApiError> {
     let crons: Vec<Cron> = sqlx::query_as(
         "SELECT * FROM crons WHERE site_id = $1",
     )
     .bind(site_id)
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await
     .map_err(|e| internal_error("unknown", e))?;
 
@@ -93,6 +97,10 @@ async fn sync_crons_to_agent(state: &AppState, agent: &AgentHandle, site_id: Uui
         .map_err(|e| agent_error("Cron sync", e))?;
 
     Ok(())
+}
+
+async fn sync_crons_to_agent(state: &AppState, agent: &AgentHandle, site_id: Uuid) -> Result<(), ApiError> {
+    sync_crons_for_site(&state.db, agent, site_id).await
 }
 
 /// GET /api/sites/{id}/crons — List crons for a site.

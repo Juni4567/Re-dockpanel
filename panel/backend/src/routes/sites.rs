@@ -1,4 +1,3 @@
-use crate::safe_cmd::safe_command;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -699,8 +698,8 @@ pub async fn create(
     // this rejects). The early check_reseller_quota above is a fast-path UX pre-check.
     let site_slot_reserved = reserve_reseller_site_slot(&state, claims.sub).await?;
 
-    // Call agent to create nginx config
-    let agent_path = format!("/nginx/sites/{}", body.domain);
+    // Call agent to create nginx config (always using normalized `domain`)
+    let agent_path = format!("/nginx/sites/{}", domain);
     match agent.put(&agent_path, agent_body).await {
         Ok(_) => {
             emit_step(&logs, site_id, "nginx", "Configuring web server", "done", None);
@@ -738,19 +737,19 @@ pub async fn create(
                     "action": "deny",
                     "from": null
                 }))).await;
-                tracing::info!("Auto-firewall: blocked external access to port {port} for {}", body.domain);
+                tracing::info!("Auto-firewall: blocked external access to port {port} for {}", domain);
             }
 
-            tracing::info!("Site created: {} ({})", body.domain, runtime);
+            tracing::info!("Site created: {} ({})", domain, runtime);
             let ip = crate::routes::client_ip(&headers);
             activity::log_activity(
                 &state.db, claims.sub, &claims.email, "site.create",
-                Some("site"), Some(&body.domain), Some(runtime), ip.as_deref(),
+                Some("site"), Some(&domain), Some(runtime), ip.as_deref(),
                 claims.key_id,
             ).await;
 
             // Panel notification
-            notifications::notify_panel(&state.db, Some(claims.sub), &format!("Site created: {}", body.domain), &format!("New {} site is now active", runtime), "info", "site", Some(&format!("/sites/{}", site.id))).await;
+            notifications::notify_panel(&state.db, Some(claims.sub), &format!("Site created: {}", domain), &format!("New {} site is now active", runtime), "info", "site", Some(&format!("/sites/{}", site.id))).await;
 
             fire_event(&state.db, "site.created", serde_json::json!({
                 "site_id": site.id, "domain": site.domain, "runtime": site.runtime,
@@ -799,17 +798,17 @@ pub async fn create(
                  VALUES ($1, $2, $3, $4) RETURNING id"
             )
             .bind(claims.sub)
-            .bind(format!("{} secrets", body.domain))
-            .bind(format!("Auto-created vault for {}", body.domain))
+            .bind(format!("{} secrets", domain))
+            .bind(format!("Auto-created vault for {}", domain))
             .bind(site.id)
             .fetch_optional(&state.db)
             .await
             .unwrap_or_else(|e| {
-                tracing::warn!("Auto-vault: could not create vault for {}: {e}", body.domain);
+                tracing::warn!("Auto-vault: could not create vault for {}: {e}", domain);
                 None
             });
             if site_vault_id.is_some() {
-                tracing::info!("Auto-vault: created for {}", body.domain);
+                tracing::info!("Auto-vault: created for {}", domain);
             }
 
             // GAP 15: Auto-create paused uptime monitor (activates after SSL provisioning)
@@ -817,7 +816,7 @@ pub async fn create(
                 let mon_db = state.db.clone();
                 let mon_site_id = site.id;
                 let mon_user_id = claims.sub;
-                let mon_domain = body.domain.clone();
+                let mon_domain = domain.clone();
                 tokio::spawn(async move {
                     let url = format!("https://{mon_domain}");
                     let _ = sqlx::query(
@@ -836,7 +835,7 @@ pub async fn create(
                 let sp_db = state.db.clone();
                 let _sp_site_id = site.id;
                 let sp_user_id = claims.sub;
-                let sp_domain = body.domain.clone();
+                let sp_domain = domain.clone();
                 tokio::spawn(async move {
                     let enabled: Option<(bool,)> = match sqlx::query_as(
                         "SELECT enabled FROM status_page_config WHERE user_id = $1"
@@ -863,7 +862,7 @@ pub async fn create(
 
             // Auto-DNS: create A record if user has a DNS zone for this domain
             {
-                let dns_domain = body.domain.clone();
+                let dns_domain = domain.clone();
                 let dns_db = state.db.clone();
                 let dns_logs = logs.clone();
                 let dns_user_id = claims.sub;
@@ -955,11 +954,11 @@ pub async fn create(
                 crate::routes::ssl::resolve_acme_contact(&state.db, &claims.email).await;
             let ssl_agent = agent.clone();
             let ssl_db = state.db.clone();
-            let ssl_domain = body.domain.clone();
+            let ssl_domain = domain.clone();
             let ssl_email = match acme_contact {
                 Ok(addr) => addr,
                 Err(reason) => {
-                    tracing::warn!("Auto-SSL skipped for {}: {reason}", body.domain);
+                    tracing::warn!("Auto-SSL skipped for {}: {reason}", domain);
                     emit_step(&logs, site_id, "ssl", "SSL certificate", "error", Some(reason));
                     String::new()
                 }
@@ -967,7 +966,7 @@ pub async fn create(
             let ssl_runtime = runtime.to_string();
             // Version carrier, not a literal path — see the comment on the create-site call site.
             let ssl_php_socket = body.php_version.as_ref().map(|v| format!("unix:/run/php/php{v}-fpm.sock"));
-            let ssl_proxy_port = body.proxy_port;
+            let ssl_proxy_port = effective_proxy_port;
             let ssl_php_preset = body.php_preset.clone();
             let ssl_root_path: Option<String> = None; // default root
             let ssl_logs = logs.clone();
@@ -1098,7 +1097,7 @@ pub async fn create(
             // One-click CMS/framework install
             if needs_install {
                 let cms_agent = agent.clone();
-                let cms_domain = body.domain.clone();
+                let cms_domain = domain.clone();
                 let cms_db = state.db.clone();
                 let cms_name = cms_type.to_string();
                 let cms_label = match cms_type {
@@ -1110,7 +1109,8 @@ pub async fn create(
                     "codeigniter" => "CodeIgniter",
                     _ => cms_type,
                 }.to_string();
-                let cms_title = body.site_title.clone().unwrap_or_else(|| body.domain.clone());
+                let cms_title = body.site_title.clone().unwrap_or_else(|| domain.clone());
+                let cms_php_version = body.php_version.clone();
                 let cms_email = body.admin_email.clone().unwrap_or_else(|| "admin@example.com".to_string());
                 let cms_user = body.admin_user.clone().unwrap_or_else(|| "admin".to_string());
                 // Whether WE generated this password decides whether the user has
@@ -1191,23 +1191,37 @@ pub async fn create(
                         .await;
 
                         emit_step(&cms_logs, site_id, "db_init", "Waiting for database engine", "in_progress", None);
-                        // Wait for MariaDB to be fully ready (TCP connects before MySQL is ready)
-                        for _attempt in 1..=20 {
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            let php_check = safe_command("php")
-                                .args(["-r", "try { new PDO(getenv('DSN'), getenv('DB_USER'), getenv('DB_PASS')); echo 'OK'; } catch(Exception $e) { echo 'FAIL'; }"])
-                                .env("DSN", format!("mysql:host={db_host};dbname={db_name}"))
-                                .env("DB_USER", &db_user_name)
-                                .env("DB_PASS", &db_password)
-                                .output()
-                                .await;
-                            if let Ok(out) = php_check {
-                                if String::from_utf8_lossy(&out.stdout).contains("OK") {
-                                    break;
-                                }
+                        // Wait on the target agent host (works for both local and remote fleet servers,
+                        // and does not require a `php` binary inside the panel backend container).
+                        match cms_agent
+                            .post(
+                                "/databases/wait-ready",
+                                Some(serde_json::json!({
+                                    "container_id": db_container_id,
+                                    "db_name": db_name,
+                                    "db_user": db_user_name,
+                                    "db_pass": db_password,
+                                    "port": db_port,
+                                    "timeout_secs": 40,
+                                })),
+                            )
+                            .await
+                        {
+                            Ok(_) => {
+                                emit_step(&cms_logs, site_id, "db_init", "Database engine ready", "done", None);
+                            }
+                            Err(e) => {
+                                tracing::warn!("Database readiness probe failed for {cms_domain}: {e}");
+                                emit_step(
+                                    &cms_logs,
+                                    site_id,
+                                    "db_init",
+                                    "Database engine readiness check timed out — continuing install",
+                                    "done",
+                                    None,
+                                );
                             }
                         }
-                        emit_step(&cms_logs, site_id, "db_init", "Database engine ready", "done", None);
                     }
 
                     // 2. Install CMS/framework
@@ -1240,6 +1254,7 @@ pub async fn create(
                         cms_agent.post(&format!("/cms/{cms_domain}/install"), Some(serde_json::json!({
                             "cms": cms_name,
                             "version": cms_ver,
+                            "php_version": cms_php_version,
                             "title": cms_title,
                             "admin_user": cms_user,
                             "admin_pass": cms_pass,
@@ -1315,9 +1330,10 @@ pub async fn create(
                                 }
                             }
 
-                            // Auto-create WordPress system cron
+                            // Auto-create WordPress system cron and sync it to the server's crontab
                             if cms_name == "wordpress" {
                                 let cron_db = cms_db.clone();
+                                let cron_agent = cms_agent.clone();
                                 let cron_domain = cms_domain.clone();
                                 let cron_site_id = site_id;
                                 tokio::spawn(async move {
@@ -1331,7 +1347,7 @@ pub async fn create(
                                     // output on its own when MAILTO is empty;
                                     // the redirect bought nothing.
                                     let command = format!("cd /var/www/{cron_domain}/public && php wp-cron.php");
-                                    let _ = sqlx::query(
+                                    let inserted = sqlx::query(
                                         "INSERT INTO crons (site_id, label, command, schedule, enabled) \
                                          VALUES ($1, 'WordPress Cron', $2, '*/15 * * * *', true)"
                                     )
@@ -1339,7 +1355,13 @@ pub async fn create(
                                     .bind(&command)
                                     .execute(&cron_db)
                                     .await;
-                                    tracing::info!("Auto-cron: created WordPress cron for {cron_domain}");
+                                    if inserted.is_ok() {
+                                        if let Err(e) = crate::routes::crons::sync_crons_for_site(&cron_db, &cron_agent, cron_site_id).await {
+                                            tracing::warn!("Auto-cron: inserted WordPress cron for {cron_domain} but crontab sync failed: {:?}", e);
+                                        } else {
+                                            tracing::info!("Auto-cron: created and synced WordPress cron for {cron_domain}");
+                                        }
+                                    }
                                 });
                             }
                         }
@@ -1475,13 +1497,13 @@ pub async fn create(
         }
         Err(e) => {
             // Agent call failed — roll back the transaction (INSERT is undone)
-            tracing::error!("Agent error creating site {}: {e}", body.domain);
+            tracing::error!("Agent error creating site {}: {e}", domain);
 
             crate::services::system_log::log_event(
                 &state.db,
                 "error",
                 "api",
-                &format!("Site creation failed: {}", body.domain),
+                &format!("Site creation failed: {}", domain),
                 Some(&e.to_string()),
             ).await;
 
@@ -3028,15 +3050,70 @@ pub async fn clone_site(
     // if a later agent step fails the site row persists and legitimately holds the slot.
     let clone_slot_reserved = reserve_reseller_site_slot(&state, claims.sub).await?;
 
-    // Create new site record
+    // Allocate a unique proxy port on this server if the source site uses one so
+    // cloned Node/Python/proxy sites never collide with the source port.
+    let clone_proxy_port = if source.proxy_port.is_some()
+        || matches!(source.runtime.as_str(), "node" | "python")
+    {
+        let row: Option<(i32,)> = sqlx::query_as(
+            "SELECT s.port FROM generate_series(5000, 5999) AS s(port) \
+             WHERE s.port NOT IN (SELECT proxy_port FROM sites WHERE proxy_port IS NOT NULL AND server_id = $1) \
+             LIMIT 1",
+        )
+        .bind(server_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| internal_error("clone site port allocation", e))?;
+        match row.map(|(p,)| p) {
+            Some(p) => Some(p),
+            None => {
+                if clone_slot_reserved {
+                    release_reseller_site_slot(&state, claims.sub).await;
+                }
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    "No free proxy port available on this server for the cloned site",
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
+    // Allocate an isolated Redis DB index if Redis cache is enabled on the source
+    // site so flushing or mutating the clone never corrupts the source's cache.
+    let (clone_redis_cache, clone_redis_db) = if source.redis_cache {
+        let used: Vec<(i32,)> = sqlx::query_as(
+            "SELECT redis_db FROM sites WHERE server_id = $1 AND redis_cache = true",
+        )
+        .bind(server_id)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        let used_set: std::collections::HashSet<i32> = used.into_iter().map(|(d,)| d).collect();
+        match (1..=15).find(|d| !used_set.contains(d)) {
+            Some(db_idx) => (true, db_idx),
+            None => {
+                tracing::warn!(
+                    "No free Redis DB slots (1..=15) on server {server_id}; disabling Redis cache on cloned site {target_domain}"
+                );
+                (false, 0)
+            }
+        }
+    } else {
+        (false, 0)
+    };
+
+    // Create new site record with isolated proxy_port & redis_db
     let new_site: Site = match sqlx::query_as::<_, Site>(
-        "INSERT INTO sites (user_id, server_id, domain, runtime, status, php_version, root_path, rate_limit, max_upload_mb, php_memory_mb, php_max_workers, php_preset, app_command) \
-         VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *"
+        "INSERT INTO sites (user_id, server_id, domain, runtime, status, proxy_port, php_version, root_path, rate_limit, max_upload_mb, php_memory_mb, php_max_workers, php_preset, app_command, fastcgi_cache, redis_cache, redis_db, waf_enabled, waf_mode) \
+         VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING *"
     )
     .bind(claims.sub)
     .bind(server_id)
     .bind(target_domain)
     .bind(&source.runtime)
+    .bind(clone_proxy_port)
     .bind(&source.php_version)
     .bind(&source.root_path)
     .bind(source.rate_limit)
@@ -3045,6 +3122,11 @@ pub async fn clone_site(
     .bind(source.php_max_workers)
     .bind(&source.php_preset)
     .bind(&source.app_command)
+    .bind(source.fastcgi_cache)
+    .bind(clone_redis_cache)
+    .bind(clone_redis_db)
+    .bind(source.waf_enabled)
+    .bind(&source.waf_mode)
     .fetch_one(&state.db).await
     {
         Ok(s) => s,
@@ -3067,13 +3149,22 @@ pub async fn clone_site(
         "target_domain": target_domain,
     }))).await.map_err(|e| agent_error("Clone", e))?;
 
-    // Set up nginx for new site
+    // Set up nginx for new site using its own isolated proxy_port & redis_db and full limits
     let mut nginx_body = serde_json::json!({
         "runtime": source.runtime,
-        "root": "/var/www",
+        "root": source.root_path.as_deref().unwrap_or("/var/www"),
+        "max_upload_mb": source.max_upload_mb,
+        "php_memory_mb": source.php_memory_mb,
+        "php_max_workers": source.php_max_workers,
     });
-    if let Some(port) = source.proxy_port {
+    if let Some(port) = clone_proxy_port {
         nginx_body["proxy_port"] = serde_json::json!(port);
+    }
+    if let Some(rl) = source.rate_limit {
+        nginx_body["rate_limit"] = serde_json::json!(rl);
+    }
+    if let Some(ref cmd) = source.app_command {
+        nginx_body["app_command"] = serde_json::json!(cmd);
     }
     if let Some(ref php) = source.php_version {
         // Version carrier, not a literal path — see the comment on the create-site call site.
@@ -3083,8 +3174,8 @@ pub async fn clone_site(
         nginx_body["php_preset"] = serde_json::json!(preset);
     }
     nginx_body["fastcgi_cache"] = serde_json::json!(source.fastcgi_cache);
-    nginx_body["redis_cache"] = serde_json::json!(source.redis_cache);
-    nginx_body["redis_db"] = serde_json::json!(source.redis_db);
+    nginx_body["redis_cache"] = serde_json::json!(clone_redis_cache);
+    nginx_body["redis_db"] = serde_json::json!(clone_redis_db);
     nginx_body["waf_enabled"] = serde_json::json!(source.waf_enabled);
     nginx_body["waf_mode"] = serde_json::json!(source.waf_mode);
 

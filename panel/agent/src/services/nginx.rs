@@ -1035,6 +1035,7 @@ pub fn write_php_pool_config(
     php_version: &str,
     memory_mb: u32,
     max_workers: u32,
+    max_upload_mb: u32,
     pool_owner: Option<(&str, &str)>,
 ) -> Result<(), String> {
     let pool_dir = format!("/etc/php/{php_version}/fpm/pool.d");
@@ -1051,6 +1052,10 @@ pub fn write_php_pool_config(
     // site's directory is re-chowned. `None` (every non-SFTP site, the common
     // case) keeps the original shared identity.
     let (user, group) = pool_owner.unwrap_or(("www-data", "www-data"));
+
+    let upload_mb = max_upload_mb.clamp(1, 10240);
+    // Allow a small margin for multipart form headers above upload_max_filesize.
+    let post_max_mb = upload_mb.saturating_add(4);
 
     let config = format!(
         r#"[{pool_name}]
@@ -1069,8 +1074,8 @@ pm.max_spare_servers = {spare}
 pm.max_requests = 500
 
 php_admin_value[memory_limit] = {memory_mb}M
-php_admin_value[upload_max_filesize] = 64M
-php_admin_value[post_max_size] = 64M
+php_admin_value[upload_max_filesize] = {upload_mb}M
+php_admin_value[post_max_size] = {post_max_mb}M
 php_admin_value[max_execution_time] = 300
 "#,
         start = std::cmp::min(2, max_workers),
@@ -1081,13 +1086,162 @@ php_admin_value[max_execution_time] = 300
     std::fs::write(&pool_path, &config)
         .map_err(|e| format!("Failed to write FPM pool config: {e}"))?;
 
-    tracing::info!("PHP-FPM pool config written: {pool_path} (user={user}, workers={max_workers}, memory={memory_mb}M)");
+    tracing::info!(
+        "PHP-FPM pool config written: {pool_path} (user={user}, workers={max_workers}, memory={memory_mb}M, upload={upload_mb}M)"
+    );
     Ok(())
 }
 
-/// Reload PHP-FPM for a given version.
+/// Remove orphaned per-site PHP-FPM pool configs for `domain` across every PHP
+/// version other than `keep_version` (pass `None` on runtime switch away from
+/// PHP or on site delete). Returns the list of PHP versions whose pools were
+/// removed so the caller can reload their FPM units.
+pub fn cleanup_orphaned_php_pools(domain: &str, keep_version: Option<&str>) -> Vec<String> {
+    let pool_name = domain.replace('.', "_");
+    let mut removed_versions = Vec::new();
+    for version in &["8.1", "8.2", "8.3", "8.4", "8.5"] {
+        if keep_version == Some(*version) {
+            continue;
+        }
+        let pool_path = format!("/etc/php/{version}/fpm/pool.d/{pool_name}.conf");
+        if std::path::Path::new(&pool_path).exists() {
+            if let Err(e) = std::fs::remove_file(&pool_path) {
+                tracing::warn!("Failed to remove orphaned PHP pool {pool_path}: {e}");
+            } else {
+                tracing::info!("Removed orphaned PHP pool: {pool_path}");
+                removed_versions.push((*version).to_string());
+            }
+        }
+    }
+    removed_versions
+}
+
+/// Rewrite every `server_name ...;` directive in an nginx config by adding
+/// `alias` (if not already present). Returns `(updated_content, matched_any)`.
+pub fn rewrite_server_name_add(content: &str, alias: &str) -> (String, bool) {
+    let mut matched = false;
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("server_name ") && trimmed.ends_with(';') {
+            matched = true;
+            let indent_len = line.len() - line.trim_start().len();
+            let indent = &line[..indent_len];
+            let names_part = trimmed
+                .strip_prefix("server_name ")
+                .unwrap_or("")
+                .trim_end_matches(';')
+                .trim();
+            let mut tokens: Vec<&str> = names_part.split_whitespace().collect();
+            if !tokens.contains(&alias) {
+                tokens.push(alias);
+            }
+            out.push(format!("{indent}server_name {};", tokens.join(" ")));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    let mut result = out.join("\n");
+    if content.ends_with('\n') {
+        result.push('\n');
+    }
+    (result, matched)
+}
+
+/// Rewrite every `server_name ...;` directive in an nginx config by removing
+/// exact token `alias` (never removing the primary `domain`).
+pub fn rewrite_server_name_remove(content: &str, domain: &str, alias: &str) -> String {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("server_name ") && trimmed.ends_with(';') {
+            let indent_len = line.len() - line.trim_start().len();
+            let indent = &line[..indent_len];
+            let names_part = trimmed
+                .strip_prefix("server_name ")
+                .unwrap_or("")
+                .trim_end_matches(';')
+                .trim();
+            let tokens: Vec<&str> = names_part
+                .split_whitespace()
+                .filter(|t| *t != alias || *t == domain)
+                .collect();
+            out.push(format!("{indent}server_name {};", tokens.join(" ")));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    let mut result = out.join("\n");
+    if content.ends_with('\n') {
+        result.push('\n');
+    }
+    result
+}
+
+/// Extract non-primary domain aliases currently listed on `server_name` lines.
+pub fn extract_server_name_aliases(content: &str, domain: &str) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("server_name ") && trimmed.ends_with(';') {
+            let names_part = trimmed
+                .strip_prefix("server_name ")
+                .unwrap_or("")
+                .trim_end_matches(';')
+                .trim();
+            for name in names_part.split_whitespace() {
+                if name != domain && !aliases.iter().any(|a| a == name) {
+                    aliases.push(name.to_string());
+                }
+            }
+        }
+    }
+    aliases
+}
+
+/// Re-apply site overlays (domain aliases, redirects include, password-protect
+/// include) onto a freshly rendered vhost so toggling SSL, PHP version, WAF, or
+/// limits never silently drops them.
+pub fn apply_vhost_overlays(domain: &str, rendered: &str, existing_conf: Option<&str>) -> String {
+    let mut result = rendered.to_string();
+
+    // 1. Carry over any extra server_name aliases from the prior vhost config.
+    if let Some(prev) = existing_conf {
+        for alias in extract_server_name_aliases(prev, domain) {
+            let (updated, _) = rewrite_server_name_add(&result, &alias);
+            result = updated;
+        }
+    }
+
+    // 2. Re-attach active redirects / password-protection include directives if
+    //    their backing config files exist and are non-empty.
+    let redirects_file = format!("/etc/nginx/redirects/{domain}.conf");
+    let auth_file = format!("/etc/nginx/auth/{domain}.conf");
+    let mut extra_includes = String::new();
+
+    if let Ok(c) = std::fs::read_to_string(&redirects_file) {
+        if !c.trim().is_empty() && !result.contains(&format!("include {redirects_file};")) {
+            extra_includes.push_str(&format!("    include {redirects_file};\n"));
+        }
+    }
+    if let Ok(c) = std::fs::read_to_string(&auth_file) {
+        if !c.trim().is_empty() && !result.contains(&format!("include {auth_file};")) {
+            extra_includes.push_str(&format!("    include {auth_file};\n"));
+        }
+    }
+
+    if !extra_includes.is_empty() {
+        if let Some(pos) = result.rfind('}') {
+            result = format!("{}{}{}", &result[..pos], extra_includes, &result[pos..]);
+        }
+    }
+
+    result
+}
+
+/// Reload PHP-FPM for a given version (resolves Debian `php{v}-fpm` vs RHEL `php-fpm`).
 pub async fn reload_php_fpm(php_version: &str) -> Result<(), String> {
-    let service = format!("php{php_version}-fpm");
+    let service = crate::services::pkg::service_name(&format!("php{php_version}-fpm")).await;
     let output = safe_command("systemctl")
         .args(["reload", &service])
         .output()
@@ -1098,10 +1252,9 @@ pub async fn reload_php_fpm(php_version: &str) -> Result<(), String> {
         tracing::info!("{service} reloaded");
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        // Not fatal — pool config will apply on next restart
-        tracing::warn!("{service} reload failed (will apply on restart): {stderr}");
-        Ok(())
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        tracing::warn!("{service} reload failed: {stderr}");
+        Err(format!("{service} reload failed: {stderr}"))
     }
 }
 

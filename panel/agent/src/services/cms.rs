@@ -87,6 +87,57 @@ fn validate_domain(domain: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Resolve the PHP CLI binary matching the site's selected PHP version
+/// (e.g. `/usr/bin/php8.3` on Debian/Ubuntu or `/usr/bin/php83` / Remi on RHEL),
+/// falling back to `php` in PATH when no version is given or no versioned binary exists.
+fn resolve_php_bin(php_version: Option<&str>) -> String {
+    if let Some(ver) = php_version.map(str::trim).filter(|v| !v.is_empty()) {
+        let nodot = ver.replace('.', "");
+        let candidates = [
+            format!("/usr/bin/php{ver}"),
+            format!("/usr/bin/php{nodot}"),
+            format!("/opt/remi/php{nodot}/root/usr/bin/php"),
+        ];
+        for cand in candidates {
+            if std::path::Path::new(&cand).exists() {
+                return cand;
+            }
+        }
+    }
+    "php".to_string()
+}
+
+/// Remove the default pre-created `public/index.html` scaffold (and empty `public/`
+/// directory) left by nginx site creation so `composer create-project` does not
+/// abort with "Project directory ... is not empty". Never deletes non-scaffold files.
+async fn prepare_empty_composer_dir(site_dir: &str) -> Result<(), String> {
+    let root = std::path::Path::new(site_dir);
+    if !root.exists() {
+        return Ok(());
+    }
+    let public_dir = root.join("public");
+    if public_dir.exists() && !public_dir.is_symlink() && public_dir.is_dir() {
+        let mut only_placeholder = true;
+        if let Ok(mut entries) = tokio::fs::read_dir(&public_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let name = entry.file_name();
+                if name != std::ffi::OsStr::new("index.html") {
+                    only_placeholder = false;
+                    break;
+                }
+            }
+        }
+        if only_placeholder {
+            let idx = public_dir.join("index.html");
+            if idx.exists() {
+                let _ = tokio::fs::remove_file(&idx).await;
+            }
+            let _ = tokio::fs::remove_dir(&public_dir).await;
+        }
+    }
+    Ok(())
+}
+
 /// Fix ownership to www-data for a site directory, without handing over `.git`.
 ///
 /// No caller today has a `.git` present the moment this runs — Composer refuses
@@ -225,25 +276,24 @@ pub async fn install_laravel(
     db_pass: &str,
     db_host: &str,
     title: &str,
+    version: Option<&str>,
+    php_version: Option<&str>,
 ) -> Result<String, String> {
     validate_domain(domain)?;
     ensure_composer().await?;
 
+    let php_bin = resolve_php_bin(php_version);
     let site_dir = format!("{SITE_ROOT}/{domain}");
+    prepare_empty_composer_dir(&site_dir).await?;
 
-    // Create project
-    run_cmd(
-        COMPOSER,
-        &[
-            "create-project",
-            "laravel/laravel",
-            &format!("{site_dir}/"),
-            "--no-interaction",
-            "--prefer-dist",
-        ],
-        COMPOSER_TIMEOUT,
-    )
-    .await?;
+    // Create project using the site's selected PHP binary and optional version constraint
+    let target_dir = format!("{site_dir}/");
+    let mut composer_args: Vec<&str> = vec![COMPOSER, "create-project", "laravel/laravel", &target_dir];
+    if let Some(v) = version.map(str::trim).filter(|s| !s.is_empty() && *s != "latest") {
+        composer_args.push(v);
+    }
+    composer_args.extend(["--no-interaction", "--prefer-dist"]);
+    run_cmd(&php_bin, &composer_args, COMPOSER_TIMEOUT).await?;
 
     // Copy .env.example -> .env
     let env_example = format!("{site_dir}/.env.example");
@@ -252,7 +302,7 @@ pub async fn install_laravel(
         .await
         .map_err(|e| format!("Failed to copy .env.example: {e}"))?;
 
-    // Read and update .env
+    // Read and update .env (Laravel 11/12 defaults to DB_CONNECTION=sqlite — switch to mysql)
     let env_content = tokio::fs::read_to_string(&env_file)
         .await
         .map_err(|e| format!("Failed to read .env: {e}"))?;
@@ -261,6 +311,7 @@ pub async fn install_laravel(
 
     let env_content = replace_env_line(&env_content, "APP_NAME", title);
     let env_content = replace_env_line(&env_content, "APP_URL", &format!("https://{domain}"));
+    let env_content = replace_env_line(&env_content, "DB_CONNECTION", "mysql");
     let env_content = replace_env_line(&env_content, "DB_HOST", host);
     let env_content = replace_env_line(&env_content, "DB_PORT", port);
     let env_content = replace_env_line(&env_content, "DB_DATABASE", db_name);
@@ -271,11 +322,11 @@ pub async fn install_laravel(
         .await
         .map_err(|e| format!("Failed to write .env: {e}"))?;
 
-    // Generate application key
-    run_cmd_in(&site_dir, "php", &["artisan", "key:generate", "--force"], QUICK_TIMEOUT).await?;
+    // Generate application key using site's PHP binary
+    run_cmd_in(&site_dir, &php_bin, &["artisan", "key:generate", "--force"], QUICK_TIMEOUT).await?;
 
     // Run migrations (allow failure — DB might not be ready)
-    let _ = run_cmd_in(&site_dir, "php", &["artisan", "migrate", "--force"], CLI_INSTALL_TIMEOUT).await;
+    let _ = run_cmd_in(&site_dir, &php_bin, &["artisan", "migrate", "--force"], CLI_INSTALL_TIMEOUT).await;
 
     // Create public symlink for nginx (Laravel's web root is public/ by default)
     // No symlink needed — Laravel already uses public/ as document root.
@@ -297,48 +348,62 @@ pub async fn install_drupal(
     admin_user: &str,
     admin_pass: &str,
     admin_email: &str,
+    version: Option<&str>,
+    php_version: Option<&str>,
 ) -> Result<String, String> {
     validate_domain(domain)?;
     ensure_composer().await?;
 
+    let php_bin = resolve_php_bin(php_version);
     let site_dir = format!("{SITE_ROOT}/{domain}");
+    prepare_empty_composer_dir(&site_dir).await?;
 
-    // Create project
-    run_cmd(
-        COMPOSER,
-        &[
-            "create-project",
-            "drupal/recommended-project",
-            &format!("{site_dir}/"),
-            "--no-interaction",
-            "--prefer-dist",
-        ],
-        COMPOSER_TIMEOUT,
-    )
-    .await?;
+    // Create project using site's PHP binary and optional version constraint
+    let target_dir = format!("{site_dir}/");
+    let mut composer_args: Vec<&str> =
+        vec![COMPOSER, "create-project", "drupal/recommended-project", &target_dir];
+    if let Some(v) = version.map(str::trim).filter(|s| !s.is_empty() && *s != "latest") {
+        composer_args.push(v);
+    }
+    composer_args.extend(["--no-interaction", "--prefer-dist"]);
+    run_cmd(&php_bin, &composer_args, COMPOSER_TIMEOUT).await?;
 
-    // Install Drush
+    // Install Drush using site's PHP binary
+    let working_dir_arg = format!("--working-dir={site_dir}");
     run_cmd(
-        COMPOSER,
+        &php_bin,
         &[
+            COMPOSER,
             "require",
             "drush/drush",
-            &format!("--working-dir={site_dir}"),
+            &working_dir_arg,
             "--no-interaction",
         ],
         COMPOSER_TIMEOUT,
     )
     .await?;
 
-    // Create public symlink: nginx expects public/, Drupal uses web/
+    // Create public -> web symlink: nginx expects public/, Drupal uses web/.
+    // If a real empty/placeholder `public` directory still exists, replace it with the symlink.
     let symlink_target = format!("{site_dir}/public");
-    if !std::path::Path::new(&symlink_target).exists() {
+    if let Ok(meta) = tokio::fs::symlink_metadata(&symlink_target).await {
+        if !meta.file_type().is_symlink() && meta.is_dir() {
+            let idx = format!("{symlink_target}/index.html");
+            if std::path::Path::new(&idx).exists() {
+                let _ = tokio::fs::remove_file(&idx).await;
+            }
+            tokio::fs::remove_dir(&symlink_target)
+                .await
+                .map_err(|e| format!("Failed to replace pre-created public/ dir for Drupal symlink: {e}"))?;
+        }
+    }
+    if tokio::fs::symlink_metadata(&symlink_target).await.is_err() {
         tokio::fs::symlink("web", &symlink_target)
             .await
             .map_err(|e| format!("Failed to create public symlink: {e}"))?;
     }
 
-    // Run drush site install
+    // Run drush site install using site's PHP binary
     //
     // db_user/db_pass/db_host are validated at the route layer
     // (routes/cms.rs) to reject '#', '/', '?' — the characters proven,
@@ -353,8 +418,9 @@ pub async fn install_drupal(
     let db_url = format!("mysql://{db_user}:{db_pass}@{db_host}/{db_name}");
     run_cmd_in(
         &site_dir,
-        "vendor/bin/drush",
+        &php_bin,
         &[
+            "vendor/bin/drush",
             "site:install",
             "standard",
             &format!("--db-url={db_url}"),
@@ -386,20 +452,31 @@ pub async fn install_joomla(
     admin_user: &str,
     admin_pass: &str,
     admin_email: &str,
+    version: Option<&str>,
+    php_version: Option<&str>,
 ) -> Result<String, String> {
     validate_domain(domain)?;
+    let php_bin = resolve_php_bin(php_version);
     let public_dir = format!("{SITE_ROOT}/{domain}/public");
 
-    // Create document root
+    // Create document root and remove placeholder index.html so nginx serves Joomla's index.php
     tokio::fs::create_dir_all(&public_dir)
         .await
         .map_err(|e| format!("Failed to create directory: {e}"))?;
+    let placeholder_idx = format!("{public_dir}/index.html");
+    if std::path::Path::new(&placeholder_idx).exists() {
+        let _ = tokio::fs::remove_file(&placeholder_idx).await;
+    }
 
-    // Resolve the latest release via GitHub's Releases API (not the old
+    // Resolve the requested (or latest) release via GitHub's Releases API (not the old
     // `-sI` redirect-header trick): the same response carries both the tag
     // AND a SHA-256 table for each package in `body`, needed below since
     // GitHub does not publish a discrete checksum FILE for release assets
     // the way getcomposer.org does for composer.phar.
+    let release_api_url = match version.map(str::trim).filter(|s| !s.is_empty() && *s != "latest") {
+        Some(v) => format!("https://api.github.com/repos/joomla/joomla-cms/releases/tags/{v}"),
+        None => "https://api.github.com/repos/joomla/joomla-cms/releases/latest".to_string(),
+    };
     let release_json = run_cmd(
         "curl",
         &[
@@ -407,7 +484,7 @@ pub async fn install_joomla(
             "-L",
             "-H",
             "Accept: application/vnd.github+json",
-            "https://api.github.com/repos/joomla/joomla-cms/releases/latest",
+            &release_api_url,
         ],
         QUICK_TIMEOUT,
     )
@@ -458,10 +535,10 @@ pub async fn install_joomla(
     // Clean up zip
     tokio::fs::remove_file(&zip_path).await.ok();
 
-    // CLI install
+    // CLI install using site's selected PHP binary
     let install_php = format!("{public_dir}/installation/joomla.php");
     run_cmd(
-        "php",
+        &php_bin,
         &[
             &install_php,
             "install",
@@ -489,25 +566,27 @@ pub async fn install_joomla(
 }
 
 /// Install Symfony skeleton into /var/www/{domain}/.
-pub async fn install_symfony(domain: &str, title: &str) -> Result<String, String> {
+pub async fn install_symfony(
+    domain: &str,
+    title: &str,
+    version: Option<&str>,
+    php_version: Option<&str>,
+) -> Result<String, String> {
     validate_domain(domain)?;
     ensure_composer().await?;
 
+    let php_bin = resolve_php_bin(php_version);
     let site_dir = format!("{SITE_ROOT}/{domain}");
+    prepare_empty_composer_dir(&site_dir).await?;
 
-    // Create project
-    run_cmd(
-        COMPOSER,
-        &[
-            "create-project",
-            "symfony/skeleton",
-            &format!("{site_dir}/"),
-            "--no-interaction",
-            "--prefer-dist",
-        ],
-        COMPOSER_TIMEOUT,
-    )
-    .await?;
+    // Create project using site's PHP binary and optional version constraint
+    let target_dir = format!("{site_dir}/");
+    let mut composer_args: Vec<&str> = vec![COMPOSER, "create-project", "symfony/skeleton", &target_dir];
+    if let Some(v) = version.map(str::trim).filter(|s| !s.is_empty() && *s != "latest") {
+        composer_args.push(v);
+    }
+    composer_args.extend(["--no-interaction", "--prefer-dist"]);
+    run_cmd(&php_bin, &composer_args, COMPOSER_TIMEOUT).await?;
 
     // Symfony's web root is public/ by default — no symlink needed.
 
@@ -536,25 +615,25 @@ pub async fn install_codeigniter(
     db_pass: &str,
     db_host: &str,
     title: &str,
+    version: Option<&str>,
+    php_version: Option<&str>,
 ) -> Result<String, String> {
     validate_domain(domain)?;
     ensure_composer().await?;
 
+    let php_bin = resolve_php_bin(php_version);
     let site_dir = format!("{SITE_ROOT}/{domain}");
+    prepare_empty_composer_dir(&site_dir).await?;
 
-    // Create project
-    run_cmd(
-        COMPOSER,
-        &[
-            "create-project",
-            "codeigniter4/appstarter",
-            &format!("{site_dir}/"),
-            "--no-interaction",
-            "--prefer-dist",
-        ],
-        COMPOSER_TIMEOUT,
-    )
-    .await?;
+    // Create project using site's PHP binary and optional version constraint
+    let target_dir = format!("{site_dir}/");
+    let mut composer_args: Vec<&str> =
+        vec![COMPOSER, "create-project", "codeigniter4/appstarter", &target_dir];
+    if let Some(v) = version.map(str::trim).filter(|s| !s.is_empty() && *s != "latest") {
+        composer_args.push(v);
+    }
+    composer_args.extend(["--no-interaction", "--prefer-dist"]);
+    run_cmd(&php_bin, &composer_args, COMPOSER_TIMEOUT).await?;
 
     // Copy env template -> .env
     let env_template = format!("{site_dir}/env");
@@ -624,7 +703,10 @@ fn replace_env_line(content: &str, key: &str, value: &str) -> String {
     let mut lines: Vec<String> = content
         .lines()
         .map(|line| {
-            if line.starts_with(&prefix) || line.starts_with(&format!("# {prefix}")) {
+            if line.starts_with(&prefix)
+                || line.starts_with(&format!("# {prefix}"))
+                || line.starts_with(&format!("#{prefix}"))
+            {
                 found = true;
                 format!("{key}={quoted}")
             } else {

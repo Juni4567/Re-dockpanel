@@ -18,6 +18,14 @@ pub struct PreflightCheckRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteSiteSummary {
+    pub id: String,
+    pub domain: String,
+    #[serde(default)]
+    pub runtime: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreflightCheckResponse {
     pub success: bool,
     pub message: String,
@@ -29,6 +37,8 @@ pub struct PreflightCheckResponse {
     pub remote_domain: Option<String>,
     #[serde(default)]
     pub remote_site_id: Option<String>,
+    #[serde(default)]
+    pub remote_sites: Vec<RemoteSiteSummary>,
     #[serde(default)]
     pub can_push: bool,
     #[serde(default)]
@@ -478,6 +488,7 @@ fn preflight_error(msg: impl Into<String>) -> PreflightCheckResponse {
         remote_version: None,
         remote_domain: None,
         remote_site_id: None,
+        remote_sites: Vec::new(),
         can_push: false,
         can_pull: false,
     }
@@ -558,16 +569,46 @@ pub async fn check_preflight(
     let mut remote_site_found = false;
     let mut remote_domain = None;
     let mut remote_site_id = req.remote_site_id.clone().filter(|s| !s.trim().is_empty());
+    let mut remote_sites: Vec<RemoteSiteSummary> = Vec::new();
 
-    if let Ok(sites_res) = client
-        .get(&sites_url)
+    // Always list all remote sites so the UI can offer an explicit target picker
+    // instead of ever falling back silently to `arr.first()`.
+    if let Ok(list_res) = client
+        .get(format!("{base_url}/api/sites"))
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
     {
-        if sites_res.status().is_success() {
-            if let Ok(body) = sites_res.json::<serde_json::Value>().await {
-                if remote_site_id.is_some() && body.is_object() {
+        if list_res.status().is_success() {
+            if let Ok(serde_json::Value::Array(arr)) = list_res.json::<serde_json::Value>().await {
+                for s in &arr {
+                    if let (Some(id_str), Some(dom)) = (
+                        s.get("id").and_then(|v| v.as_str()),
+                        s.get("domain").and_then(|v| v.as_str()),
+                    ) {
+                        remote_sites.push(RemoteSiteSummary {
+                            id: id_str.to_string(),
+                            domain: dom.to_string(),
+                            runtime: s.get("runtime").and_then(|v| v.as_str()).map(String::from),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ref explicit_id) = remote_site_id.clone() {
+        if let Some(matched) = remote_sites.iter().find(|s| s.id == *explicit_id) {
+            remote_site_found = true;
+            remote_domain = Some(matched.domain.clone());
+        } else if let Ok(site_res) = client
+            .get(&sites_url)
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+        {
+            if site_res.status().is_success() {
+                if let Ok(body) = site_res.json::<serde_json::Value>().await {
                     if let Some(dom) = body.get("domain").and_then(|v| v.as_str()) {
                         remote_site_found = true;
                         remote_domain = Some(dom.to_string());
@@ -575,36 +616,29 @@ pub async fn check_preflight(
                             remote_site_id = Some(id_str.to_string());
                         }
                     }
-                } else if let Some(arr) = body.as_array() {
-                    let target_stem = local_domain
-                        .map(|d| {
-                            d.trim_end_matches(".test")
-                                .trim_end_matches(".local")
-                                .to_lowercase()
-                        })
-                        .unwrap_or_default();
-                    let found = arr
-                        .iter()
-                        .find(|s| {
-                            !target_stem.is_empty()
-                                && s.get("domain")
-                                    .and_then(|d| d.as_str())
-                                    .map(|d| d.to_lowercase().contains(&target_stem))
-                                    .unwrap_or(false)
-                        })
-                        .or_else(|| arr.first());
-                    if let Some(s) = found {
-                        remote_site_found = true;
-                        remote_domain = s
-                            .get("domain")
-                            .and_then(|d| d.as_str())
-                            .map(|d| d.to_string());
-                        remote_site_id = s
-                            .get("id")
-                            .and_then(|d| d.as_str())
-                            .map(|d| d.to_string());
-                    }
                 }
+            }
+        }
+    } else {
+        // Auto-match ONLY by domain stem (never `.first()`, which could target the wrong production site!).
+        let target_stem = local_domain
+            .map(|d| {
+                d.trim_end_matches(".test")
+                    .trim_end_matches(".local")
+                    .trim_end_matches(".localhost")
+                    .to_lowercase()
+            })
+            .unwrap_or_default();
+        if !target_stem.is_empty() {
+            if let Some(matched) = remote_sites.iter().find(|s| {
+                let r_lower = s.domain.to_lowercase();
+                r_lower == target_stem
+                    || r_lower.starts_with(&format!("{target_stem}."))
+                    || r_lower.contains(&target_stem)
+            }) {
+                remote_site_found = true;
+                remote_domain = Some(matched.domain.clone());
+                remote_site_id = Some(matched.id.clone());
             }
         }
     }
@@ -621,13 +655,19 @@ pub async fn check_preflight(
         success: true,
         message: if remote_site_found {
             "Connected to remote server and matched site".to_string()
+        } else if !remote_sites.is_empty() {
+            format!(
+                "Connected ({} remote sites available) — select a target site explicitly",
+                remote_sites.len()
+            )
         } else {
-            "Connected to remote server (no remote site matched yet)".to_string()
+            "Connected to remote server (no remote sites found)".to_string()
         },
         remote_site_found,
         remote_version,
         remote_domain,
         remote_site_id,
+        remote_sites,
         can_push: remote_site_found,
         can_pull: remote_site_found,
     }
@@ -695,97 +735,290 @@ fn find_local_mariadb_db_for_site(site_dir: &Path, mariadb_port: Option<u16>) ->
         .find(|name| name.eq_ignore_ascii_case(&stem) || name.to_lowercase().contains(&stem))
 }
 
-fn collect_zip_bytes(site_dir: &Path, skip_wp_config: bool) -> Result<Vec<u8>, String> {
-    let buf = Vec::new();
-    let cursor = Cursor::new(buf);
-    let mut writer = zip::ZipWriter::new(cursor);
-    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+fn find_local_sqlite_db_for_site(site_dir: &Path) -> Option<std::path::PathBuf> {
+    let candidates = [
+        site_dir.join("wp-content").join("database").join(".ht.sqlite"),
+        site_dir.join("database").join("database.sqlite"),
+    ];
+    for c in candidates {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+    if let Ok(rd) = fs::read_dir(site_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("sqlite") || ext.eq_ignore_ascii_case("sqlite3") {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 
-    fn walk_dir(
+/// Export a local SQLite database file to MySQL/MariaDB-compatible SQL statements
+/// so Desktop SQLite sites (WordPress SQLite, Laravel SQLite) can push their DB to Cloud MariaDB.
+fn export_sqlite_as_mysql_sql(sqlite_path: &Path) -> Result<String, String> {
+    let php_exe = crate::state::find_php_binary(None)
+        .ok_or_else(|| "PHP runtime with PDO_SQLite is required to export local SQLite database for push".to_string())?;
+    let script = r#"<?php
+$dbPath = $argv[1];
+$outPath = $argv[2];
+try {
+    $pdo = new PDO('sqlite:' . $dbPath);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $fh = fopen($outPath, 'wb');
+    if (!$fh) { throw new RuntimeException('Cannot open output SQL file'); }
+    fwrite($fh, "-- DockPanel Desktop SQLite-to-MariaDB Export\nSET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n\n");
+    $tables = $pdo->query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")->fetchAll(PDO::FETCH_COLUMN);
+    foreach ($tables as $t) {
+        $escTable = str_replace('`', '``', $t);
+        $colsInfo = $pdo->query("PRAGMA table_info(\"" . str_replace('"', '""', $t) . "\")")->fetchAll(PDO::FETCH_ASSOC);
+        if (empty($colsInfo)) continue;
+        $colDefs = [];
+        $pks = [];
+        foreach ($colsInfo as $c) {
+            $cname = str_replace('`', '``', $c['name']);
+            $rawType = strtoupper(trim((string)($c['type'] ?? '')));
+            if (str_contains($rawType, 'INT')) $mtype = 'BIGINT';
+            elseif (str_contains($rawType, 'REAL') || str_contains($rawType, 'FLOA') || str_contains($rawType, 'DOUB')) $mtype = 'DOUBLE';
+            elseif (str_contains($rawType, 'BLOB')) $mtype = 'LONGBLOB';
+            elseif (str_contains($rawType, 'CHAR') || str_contains($rawType, 'CLOB') || str_contains($rawType, 'TEXT')) $mtype = 'LONGTEXT';
+            elseif (str_contains($rawType, 'DATETIME') || str_contains($rawType, 'TIMESTAMP')) $mtype = 'DATETIME';
+            else $mtype = 'LONGTEXT';
+            $notnull = !empty($c['notnull']) ? ' NOT NULL' : '';
+            $auto = ((int)($c['pk'] ?? 0) === 1 && $mtype === 'BIGINT') ? ' AUTO_INCREMENT' : '';
+            if (!empty($c['pk'])) $pks[(int)$c['pk']] = "`{$cname}`";
+            $colDefs[] = "  `{$cname}` {$mtype}{$notnull}{$auto}";
+        }
+        if (!empty($pks)) {
+            ksort($pks);
+            $colDefs[] = "  PRIMARY KEY (" . implode(', ', $pks) . ")";
+        }
+        fwrite($fh, "DROP TABLE IF EXISTS `{$escTable}`;\nCREATE TABLE `{$escTable}` (\n" . implode(",\n", $colDefs) . "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;\n");
+        $stmt = $pdo->query("SELECT * FROM \"" . str_replace('"', '""', $t) . "\"");
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            $cols = array_map(fn($k) => '`' . str_replace('`', '``', $k) . '`', array_keys($row));
+            $vals = array_map(function($v) {
+                if ($v === null) return 'NULL';
+                $s = str_replace(["\\", "\0", "\n", "\r", "'"], ["\\\\", "\\0", "\\n", "\\r", "\\'"], (string)$v);
+                return "'{$s}'";
+            }, array_values($row));
+            fwrite($fh, "INSERT INTO `{$escTable}` (" . implode(',', $cols) . ") VALUES (" . implode(',', $vals) . ");\n");
+        }
+        fwrite($fh, "\n");
+    }
+    fwrite($fh, "SET FOREIGN_KEY_CHECKS=1;\n");
+    fclose($fh);
+    echo "OK";
+} catch (Throwable $e) {
+    fwrite(STDERR, $e->getMessage());
+    exit(1);
+}
+"#;
+    let tmp_php = std::env::temp_dir().join(format!("dp_sqlite_export_{}.php", uuid::Uuid::new_v4()));
+    let tmp_sql = std::env::temp_dir().join(format!("dp_sqlite_export_{}.sql", uuid::Uuid::new_v4()));
+    fs::write(&tmp_php, script).map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(&php_exe);
+    cmd.arg(&tmp_php)
+        .arg(sqlite_path.to_string_lossy().to_string())
+        .arg(tmp_sql.to_string_lossy().to_string());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().map_err(|e| format!("Failed running SQLite export: {e}"));
+    let _ = fs::remove_file(&tmp_php);
+    let output = out?;
+    if !output.status.success() {
+        let _ = fs::remove_file(&tmp_sql);
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("SQLite export failed: {stderr}"));
+    }
+    let sql = fs::read_to_string(&tmp_sql).map_err(|e| e.to_string());
+    let _ = fs::remove_file(&tmp_sql);
+    sql
+}
+
+fn should_exclude_from_push(root: &Path, path: &Path, rel_slash: &str, name: &str, skip_wp_config: bool, has_local_sqlite: bool) -> bool {
+    let lower_name = name.to_ascii_lowercase();
+    let lower_rel = rel_slash.to_ascii_lowercase();
+    if matches!(
+        lower_name.as_str(),
+        ".git" | "node_modules" | ".ds_store" | "thumbs.db"
+    ) || lower_name.starts_with(".dockpanel_sync")
+        || lower_name.starts_with(".dockpanel_pull")
+        || lower_name.starts_with(".ht.sqlite")
+        || lower_name.ends_with(".sqlite")
+        || lower_name.ends_with(".sqlite3")
+        || lower_name.ends_with(".sqlite-wal")
+        || lower_name.ends_with(".sqlite-shm")
+    {
+        return true;
+    }
+    if path.parent() == Some(root) && (lower_name == ".env" || (skip_wp_config && lower_name == "wp-config.php")) {
+        return true;
+    }
+    if lower_rel == "wp-content/cache" || lower_rel.starts_with("wp-content/cache/")
+        || lower_rel == "storage/logs" || lower_rel.starts_with("storage/logs/")
+        || lower_rel == "wp-content/database" || lower_rel.starts_with("wp-content/database/")
+    {
+        return true;
+    }
+    // Never push local WordPress SQLite drop-in onto a remote MariaDB server.
+    if has_local_sqlite && lower_rel == "wp-content/db.php" {
+        return true;
+    }
+    false
+}
+
+/// Streams `site_dir` into a disk-backed ZIP file at `dest_zip` with Push exclusions
+/// and chunked `std::io::copy` so large sites never buffer every file in RAM.
+fn collect_zip_to_file(site_dir: &Path, dest_zip: &Path, skip_wp_config: bool) -> Result<u64, String> {
+    let file = fs::File::create(dest_zip).map_err(|e| e.to_string())?;
+    let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let has_local_sqlite = site_dir.join("wp-content").join("database").join(".ht.sqlite").is_file();
+
+    fn walk_dir<W: Write + std::io::Seek>(
         root: &Path,
         current: &Path,
-        writer: &mut zip::ZipWriter<Cursor<Vec<u8>>>,
+        writer: &mut zip::ZipWriter<W>,
         opts: SimpleFileOptions,
         skip_wp_config: bool,
+        has_local_sqlite: bool,
     ) -> Result<(), String> {
         let entries = fs::read_dir(current).map_err(|e| e.to_string())?;
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
-            if name == ".git"
-                || name == "node_modules"
-                || name.starts_with(".dockpanel_sync")
-            {
-                continue;
-            }
-            if skip_wp_config && path.parent() == Some(root) && name.eq_ignore_ascii_case("wp-config.php") {
-                continue;
-            }
             let rel = path
                 .strip_prefix(root)
                 .map_err(|e| e.to_string())?
                 .to_string_lossy()
                 .replace('\\', "/");
+            if should_exclude_from_push(root, &path, &rel, &name, skip_wp_config, has_local_sqlite) {
+                continue;
+            }
             if path.is_dir() {
                 writer
                     .add_directory(format!("{rel}/"), opts)
                     .map_err(|e| e.to_string())?;
-                walk_dir(root, &path, writer, opts, skip_wp_config)?;
+                walk_dir(root, &path, writer, opts, skip_wp_config, has_local_sqlite)?;
             } else if path.is_file() {
                 writer.start_file(&rel, opts).map_err(|e| e.to_string())?;
-                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-                writer.write_all(&bytes).map_err(|e| e.to_string())?;
+                let mut src = fs::File::open(&path).map_err(|e| e.to_string())?;
+                std::io::copy(&mut src, writer).map_err(|e| e.to_string())?;
             }
         }
         Ok(())
     }
 
-    walk_dir(site_dir, site_dir, &mut writer, opts, skip_wp_config)?;
-    let cursor = writer.finish().map_err(|e| e.to_string())?;
-    Ok(cursor.into_inner())
+    walk_dir(site_dir, site_dir, &mut writer, opts, skip_wp_config, has_local_sqlite)?;
+    let mut inner = writer.finish().map_err(|e| e.to_string())?;
+    inner.flush().map_err(|e| e.to_string())?;
+    Ok(fs::metadata(dest_zip).map(|m| m.len()).unwrap_or(0))
 }
 
-fn extract_zip_preserving_wp_config(zip_bytes: &[u8], site_dir: &Path) -> Result<usize, String> {
+/// Extracts a disk-backed ZIP into a sibling temp staging directory first so a
+/// corrupt or truncated archive never leaves `site_dir` half-overwritten, preserves
+/// local config files (`wp-config.php`, `.env`), and then swaps staged entries in.
+fn extract_zip_file_staged(zip_path: &Path, site_dir: &Path) -> Result<usize, String> {
     fs::create_dir_all(site_dir).map_err(|e| e.to_string())?;
-    let wp_config_path = site_dir.join("wp-config.php");
-    let preserved_wp_config = if wp_config_path.is_file() {
-        fs::read(&wp_config_path).ok()
-    } else {
-        None
+
+    let stage_parent = site_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    let stage_dir = stage_parent.join(format!(".dockpanel_pull_stage_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&stage_dir).map_err(|e| format!("Failed creating staging dir: {e}"))?;
+
+    let extract_res: Result<usize, String> = (|| {
+        let zip_file = fs::File::open(zip_path).map_err(|e| format!("Failed opening ZIP: {e}"))?;
+        let mut archive =
+            zip::ZipArchive::new(zip_file).map_err(|e| format!("Invalid ZIP: {e}"))?;
+        let mut extracted = 0usize;
+
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+            let Some(rel_path) = file.enclosed_name().map(|p| p.to_path_buf()) else {
+                continue;
+            };
+            if rel_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.starts_with(".dockpanel_sync") || n.starts_with(".dockpanel_pull"))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let target = stage_dir.join(&rel_path);
+            if file.is_dir() {
+                fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            } else {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let mut out = fs::File::create(&target).map_err(|e| e.to_string())?;
+                std::io::copy(&mut file, &mut out).map_err(|e| e.to_string())?;
+                extracted += 1;
+            }
+        }
+        Ok(extracted)
+    })();
+
+    let extracted = match extract_res {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(e);
+        }
     };
 
-    let reader = Cursor::new(zip_bytes);
-    let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("Invalid ZIP: {e}"))?;
-    let mut extracted = 0usize;
-
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some(rel_path) = file.enclosed_name().map(|p| p.to_path_buf()) else {
-            continue;
-        };
-        if rel_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.starts_with(".dockpanel_sync"))
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        let target = site_dir.join(&rel_path);
-        if file.is_dir() {
-            fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-        } else {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    // Preserve local dev configs (wp-config.php, .env) before applying staged tree.
+    let preserved_files: Vec<(std::path::PathBuf, Vec<u8>)> = ["wp-config.php", ".env"]
+        .iter()
+        .filter_map(|rel| {
+            let p = site_dir.join(rel);
+            if p.is_file() {
+                fs::read(&p).ok().map(|bytes| (p, bytes))
+            } else {
+                None
             }
-            let mut out = fs::File::create(&target).map_err(|e| e.to_string())?;
-            std::io::copy(&mut file, &mut out).map_err(|e| e.to_string())?;
-            extracted += 1;
+        })
+        .collect();
+
+    fn merge_stage_into(src: &Path, dst: &Path) -> Result<(), String> {
+        fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+        for entry in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+            let sp = entry.path();
+            let dp = dst.join(entry.file_name());
+            if sp.is_dir() {
+                merge_stage_into(&sp, &dp)?;
+            } else {
+                if dp.exists() {
+                    let _ = fs::remove_file(&dp);
+                }
+                if fs::rename(&sp, &dp).is_err() {
+                    fs::copy(&sp, &dp).map_err(|e| e.to_string())?;
+                }
+            }
         }
+        Ok(())
     }
 
-    if let Some(local_cfg) = preserved_wp_config {
-        let _ = fs::write(&wp_config_path, local_cfg);
+    let merge_res = merge_stage_into(&stage_dir, site_dir);
+    let _ = fs::remove_dir_all(&stage_dir);
+    merge_res?;
+
+    for (path, bytes) in preserved_files {
+        let _ = fs::write(&path, bytes);
     }
 
     Ok(extracted)
@@ -1007,7 +1240,7 @@ pub async fn execute_pull(
             ));
         }
 
-        let dl_res = client
+        let mut dl_res = client
             .get(format!(
                 "{base_url}/api/sites/{remote_site_id}/files/download?path={temp_archive}"
             ))
@@ -1028,10 +1261,29 @@ pub async fn execute_pull(
                 format!("Remote file archive download failed (HTTP {})", dl_res.status()),
             ));
         }
-        let zip_bytes = dl_res
-            .bytes()
-            .await
-            .map_err(|e| (502, format!("Failed reading remote archive stream: {e}")))?;
+
+        // Stream downloaded archive chunk-by-chunk directly to disk (bounded memory).
+        let tmp_zip = std::env::temp_dir().join(format!("dp_pull_{}.zip", uuid::Uuid::new_v4()));
+        {
+            let mut out_file = fs::File::create(&tmp_zip).map_err(|e| (500, e.to_string()))?;
+            while let Some(chunk) = dl_res
+                .chunk()
+                .await
+                .map_err(|e| {
+                    let _ = fs::remove_file(&tmp_zip);
+                    (502, format!("Failed reading remote archive stream: {e}"))
+                })?
+            {
+                out_file.write_all(&chunk).map_err(|e| {
+                    let _ = fs::remove_file(&tmp_zip);
+                    (500, e.to_string())
+                })?;
+            }
+            out_file.flush().map_err(|e| {
+                let _ = fs::remove_file(&tmp_zip);
+                (500, e.to_string())
+            })?;
+        }
 
         let _ = client
             .delete(format!(
@@ -1042,12 +1294,15 @@ pub async fn execute_pull(
             .await;
 
         let target_dir = site_dir.clone();
-        let extracted = tokio::task::spawn_blocking(move || {
-            extract_zip_preserving_wp_config(&zip_bytes, &target_dir)
+        let zip_for_extract = tmp_zip.clone();
+        let extracted_res = tokio::task::spawn_blocking(move || {
+            let res = extract_zip_file_staged(&zip_for_extract, &target_dir);
+            let _ = fs::remove_file(&zip_for_extract);
+            res
         })
         .await
-        .map_err(|e| (500, e.to_string()))?
-        .map_err(|e| (500, e))?;
+        .map_err(|e| (500, e.to_string()))?;
+        let extracted = extracted_res.map_err(|e| (500, e))?;
 
         progress.push(SyncProgress {
             step: "file_sync".into(),
@@ -1223,10 +1478,15 @@ pub async fn execute_push(
             let content = fs::read_to_string(&tmp_sql).map_err(|e| (500, e.to_string()))?;
             let _ = fs::remove_file(&tmp_sql);
             content
+        } else if let Some(sqlite_path) = find_local_sqlite_db_for_site(&site_dir) {
+            let sql_res = tokio::task::spawn_blocking(move || export_sqlite_as_mysql_sql(&sqlite_path))
+                .await
+                .map_err(|e| (500, e.to_string()))?;
+            sql_res.map_err(|e| (500, e))?
         } else {
             return Err((
                 400,
-                "No local MariaDB database found for this site to push. Uncheck 'Sync Database' to push files only."
+                "No local MariaDB or SQLite database found for this site to push. Uncheck 'Sync Database' to push files only."
                     .to_string(),
             ));
         };
@@ -1273,10 +1533,24 @@ pub async fn execute_push(
 
     if req.sync_files {
         let src_dir = site_dir.clone();
-        let zip_bytes = tokio::task::spawn_blocking(move || collect_zip_bytes(&src_dir, true))
+        let tmp_zip = std::env::temp_dir().join(format!("dp_push_{}.zip", uuid::Uuid::new_v4()));
+        let zip_out = tmp_zip.clone();
+        let zip_size = tokio::task::spawn_blocking(move || collect_zip_to_file(&src_dir, &zip_out, true))
             .await
-            .map_err(|e| (500, e.to_string()))?
-            .map_err(|e| (500, e))?;
+            .map_err(|e| {
+                let _ = fs::remove_file(&tmp_zip);
+                (500, e.to_string())
+            })?
+            .map_err(|e| {
+                let _ = fs::remove_file(&tmp_zip);
+                (500, e)
+            })?;
+
+        let zip_bytes = fs::read(&tmp_zip).map_err(|e| {
+            let _ = fs::remove_file(&tmp_zip);
+            (500, e.to_string())
+        })?;
+        let _ = fs::remove_file(&tmp_zip);
 
         let temp_archive = ".dockpanel_sync_push.zip";
         let upload_res = client
@@ -1326,7 +1600,7 @@ pub async fn execute_push(
             step: "file_sync".into(),
             label: "Pushed & extracted site files remotely".into(),
             status: "done".into(),
-            message: Some(format!("Uploaded {} bytes to {}", zip_bytes.len(), remote_domain)),
+            message: Some(format!("Uploaded {} bytes to {}", zip_size, remote_domain)),
         });
     }
 
@@ -1690,5 +1964,46 @@ mod tests {
         assert!(text.contains(r"https:\/\/clone-parent.local\/img.png"));
         // "https://clone-parent.local" is 26 chars (updated from s:19:"http://parent.local")
         assert!(text.contains(r#"s:26:"https://clone-parent.local";"#));
+    }
+
+    #[test]
+    fn test_milestone3_push_exclusions_and_staged_pull_safety() {
+        let root = Path::new("/site");
+        let check = |rel: &str, skip_wp_cfg: bool, has_sqlite: bool| {
+            let p = root.join(rel);
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            should_exclude_from_push(root, &p, rel, name, skip_wp_cfg, has_sqlite)
+        };
+        // 1. Push exclusions block dev artifacts, secrets, caches, SQLite DBs & root wp-config
+        assert!(check(".git", true, true));
+        assert!(check("node_modules", true, true));
+        assert!(check(".env", true, true));
+        assert!(check("wp-content/cache/page.html", true, true));
+        assert!(check("storage/logs/laravel.log", true, true));
+        assert!(check("wp-content/database/.ht.sqlite", true, true));
+        assert!(check("database/database.sqlite-wal", true, true));
+        assert!(check("wp-config.php", true, true));
+        assert!(check("wp-content/db.php", true, true));
+        assert!(!check("wp-content/db.php", true, false));
+        assert!(!check("wp-content/themes/custom/functions.php", true, true));
+
+        // 2. Staged pull leaves existing site untouched when archive is corrupt
+        let tmp = std::env::temp_dir().join(format!("dockpanel_staged_{}", uuid::Uuid::new_v4()));
+        let site_dir = tmp.join("site");
+        fs::create_dir_all(&site_dir).unwrap();
+        fs::write(site_dir.join("index.php"), "original").unwrap();
+        let bad_zip = tmp.join("corrupt.zip");
+        fs::write(&bad_zip, b"not a valid zip archive").unwrap();
+
+        assert!(extract_zip_file_staged(&bad_zip, &site_dir).is_err());
+        assert_eq!(fs::read_to_string(site_dir.join("index.php")).unwrap(), "original");
+        // Verify no leftover staging directories remain
+        let leftover = fs::read_dir(&tmp)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".dockpanel_pull_stage_"));
+        assert!(!leftover, "staging directory must be cleaned up on error");
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
