@@ -4097,6 +4097,7 @@ return false;
                 let _ = child.wait();
             }
         }
+        crate::mariadb::clear_mysql_pools();
         let mdb_state = if crate::mariadb::find_mariadbd_binary().is_some() {
             "stopped"
         } else {

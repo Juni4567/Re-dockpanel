@@ -1,7 +1,11 @@
+use mysql::prelude::Queryable;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MariaDbStatus {
@@ -533,111 +537,255 @@ pub fn sanitize_mysql_ident(name: &str) -> Result<String, String> {
     Ok(clean)
 }
 
-/// Executes SQL on a local MariaDB/MySQL server via PHP's PDO_MySQL extension.
+static MYSQL_POOLS: OnceLock<Mutex<HashMap<(u16, Option<String>), mysql::Pool>>> = OnceLock::new();
+
+fn mysql_pools() -> &'static Mutex<HashMap<(u16, Option<String>), mysql::Pool>> {
+    MYSQL_POOLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drops all cached MariaDB/MySQL connection pools (call when stopping/restarting the daemon).
+pub fn clear_mysql_pools() {
+    if let Ok(mut map) = mysql_pools().lock() {
+        map.clear();
+    }
+}
+
+fn build_mysql_pool(port: u16, database_name: Option<&str>) -> Result<mysql::Pool, mysql::Error> {
+    let constraints = mysql::PoolConstraints::new(0, 6).expect("valid pool constraints");
+    let pool_opts = mysql::PoolOpts::new().with_constraints(constraints);
+    let opts = mysql::OptsBuilder::new()
+        .ip_or_hostname(Some("127.0.0.1"))
+        .tcp_port(port)
+        .user(Some("root"))
+        .pass(Some(""))
+        .db_name(database_name)
+        .prefer_socket(false)
+        .tcp_connect_timeout(Some(std::time::Duration::from_secs(5)))
+        .pool_opts(pool_opts);
+    mysql::Pool::new(opts)
+}
+
+fn is_transient_mysql_error(err: &mysql::Error) -> bool {
+    matches!(err, mysql::Error::IoError(_) | mysql::Error::DriverError(_))
+}
+
+/// Executes a closure against a pooled native MySQL/MariaDB connection.
+/// Automatically reconnects once if a previously cached pool held a stale socket.
+pub fn with_mysql_conn<T, F>(
+    port: u16,
+    database_name: Option<&str>,
+    mut f: F,
+) -> Result<T, String>
+where
+    F: FnMut(&mut mysql::PooledConn) -> Result<T, mysql::Error>,
+{
+    let key = (port, database_name.map(|s| s.to_string()));
+    let (pool, was_cached) = {
+        let map = mysql_pools()
+            .lock()
+            .map_err(|_| "MySQL pool lock poisoned".to_string())?;
+        if let Some(existing) = map.get(&key) {
+            (existing.clone(), true)
+        } else {
+            drop(map);
+            let created = build_mysql_pool(port, database_name)
+                .map_err(|e| format!("Failed connecting to MariaDB on port {port}: {e}"))?;
+            if let Ok(mut map) = mysql_pools().lock() {
+                map.insert(key.clone(), created.clone());
+            }
+            (created, false)
+        }
+    };
+
+    let attempt = |p: &mysql::Pool, func: &mut F| -> Result<T, mysql::Error> {
+        let mut conn = p.get_conn()?;
+        func(&mut conn)
+    };
+
+    match attempt(&pool, &mut f) {
+        Ok(val) => Ok(val),
+        Err(err) if was_cached && is_transient_mysql_error(&err) => {
+            if let Ok(mut map) = mysql_pools().lock() {
+                map.remove(&key);
+            }
+            let fresh = build_mysql_pool(port, database_name)
+                .map_err(|e| format!("Failed reconnecting to MariaDB on port {port}: {e}"))?;
+            if let Ok(mut map) = mysql_pools().lock() {
+                map.insert(key, fresh.clone());
+            }
+            attempt(&fresh, &mut f).map_err(|e| format!("MariaDB query error: {e}"))
+        }
+        Err(err) => Err(format!("MariaDB query error: {err}")),
+    }
+}
+
+fn mysql_value_to_string(v: mysql::Value) -> String {
+    match v {
+        mysql::Value::NULL => "\\N".to_string(),
+        mysql::Value::Bytes(b) => String::from_utf8_lossy(&b).into_owned(),
+        mysql::Value::Int(i) => i.to_string(),
+        mysql::Value::UInt(u) => u.to_string(),
+        mysql::Value::Float(f) => f.to_string(),
+        mysql::Value::Double(d) => d.to_string(),
+        mysql::Value::Date(y, m, d, h, min, s, us) => {
+            if h == 0 && min == 0 && s == 0 && us == 0 {
+                format!("{y:04}-{m:02}-{d:02}")
+            } else if us == 0 {
+                format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02}")
+            } else {
+                format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02}.{us:06}")
+            }
+        }
+        mysql::Value::Time(neg, days, h, min, s, us) => {
+            let sign = if neg { "-" } else { "" };
+            let total_h = days.saturating_mul(24).saturating_add(h as u32);
+            if us == 0 {
+                format!("{sign}{total_h:02}:{min:02}:{s:02}")
+            } else {
+                format!("{sign}{total_h:02}:{min:02}:{s:02}.{us:06}")
+            }
+        }
+    }
+}
+
+fn mysql_value_to_sql_literal(v: &mysql::Value) -> String {
+    match v {
+        mysql::Value::NULL => "NULL".to_string(),
+        mysql::Value::Int(i) => i.to_string(),
+        mysql::Value::UInt(u) => u.to_string(),
+        mysql::Value::Float(f) => {
+            if f.is_finite() {
+                f.to_string()
+            } else {
+                "NULL".to_string()
+            }
+        }
+        mysql::Value::Double(d) => {
+            if d.is_finite() {
+                d.to_string()
+            } else {
+                "NULL".to_string()
+            }
+        }
+        mysql::Value::Bytes(bytes) => {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                let mut out = String::with_capacity(text.len() + 2);
+                out.push('\'');
+                for ch in text.chars() {
+                    match ch {
+                        '\0' => out.push_str("\\0"),
+                        '\'' => out.push_str("\\'"),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\x1a' => out.push_str("\\Z"),
+                        _ => out.push(ch),
+                    }
+                }
+                out.push('\'');
+                out
+            } else {
+                let mut out = String::with_capacity(bytes.len() * 2 + 2);
+                out.push_str("0x");
+                for b in bytes {
+                    use std::fmt::Write as _;
+                    let _ = write!(&mut out, "{b:02X}");
+                }
+                out
+            }
+        }
+        other => {
+            let s = mysql_value_to_string(other.clone());
+            format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+        }
+    }
+}
+
+/// Executes SQL on a local MariaDB/MySQL server via the native Rust `mysql` driver.
 pub fn run_mysql_query(
     port: u16,
     database_name: Option<&str>,
     sql: &str,
 ) -> Result<serde_json::Value, String> {
-    let php_exe = crate::state::find_php_binary(None)
-        .ok_or_else(|| "No PHP runtime with PDO_MySQL installed".to_string())?;
-
     let start = std::time::Instant::now();
-    let script = r#"<?php
-$port = $argv[1];
-$db   = $argv[2];
-$sql  = $argv[3];
-try {
-    $dsn = $db !== ''
-        ? "mysql:host=127.0.0.1;port={$port};dbname={$db};charset=utf8mb4"
-        : "mysql:host=127.0.0.1;port={$port};charset=utf8mb4";
-    $pdo = new PDO($dsn, 'root', '', [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_TIMEOUT => 5,
-    ]);
-
-    $trimmed = ltrim(preg_replace('/^(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/', '', $sql));
-    $head = strtoupper(preg_replace('/\s+/', ' ', substr($trimmed, 0, 12)));
-    $isSelect = str_starts_with($head, 'SELECT')
-        || str_starts_with($head, 'SHOW')
-        || str_starts_with($head, 'DESCRIBE')
-        || str_starts_with($head, 'DESC ')
-        || str_starts_with($head, 'EXPLAIN')
-        || str_starts_with($head, 'WITH');
-
-    $cols = [];
-    $rows = [];
-    if ($isSelect) {
-        $stmt = $pdo->query($sql);
-        if ($stmt !== false) {
-            $colCount = $stmt->columnCount();
-            for ($i = 0; $i < $colCount; $i++) {
-                $meta = $stmt->getColumnMeta($i);
-                $cols[] = $meta['name'] ?? ('col_' . $i);
-            }
-            $count = 0;
-            while (($r = $stmt->fetch(PDO::FETCH_NUM)) !== false) {
-                if ($count >= 500) break;
-                $rows[] = array_map(fn($v) => $v === null ? '\\N' : (string)$v, $r);
-                $count++;
-            }
-        }
-    } else {
-        $pdo->exec($sql);
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return Ok(json!({
+            "columns": [],
+            "rows": [],
+            "row_count": 0,
+            "affected_rows": 0,
+            "execution_time_ms": 0,
+            "truncated": false
+        }));
     }
 
-    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => true, 'columns' => $cols, 'rows' => $rows, 'row_count' => count($rows)], JSON_INVALID_UTF8_SUBSTITUTE);
-} catch (Throwable $e) {
-    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => false, 'error' => $e->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE);
-}
-"#;
-
-    let temp_script =
-        std::env::temp_dir().join(format!("dockpanel_mysql_{}.php", uuid::Uuid::new_v4()));
-    fs::write(&temp_script, script).map_err(|e| e.to_string())?;
-
-    let mut cmd = std::process::Command::new(&php_exe);
-    cmd.arg(&temp_script)
-        .arg(port.to_string())
-        .arg(database_name.unwrap_or(""))
-        .arg(sql);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    // Avoid retrying SHUTDOWN if MariaDB closes the socket immediately.
+    let is_shutdown = trimmed.eq_ignore_ascii_case("SHUTDOWN")
+        || trimmed.eq_ignore_ascii_case("SHUTDOWN;");
+    if is_shutdown {
+        let pool = build_mysql_pool(port, database_name)
+            .map_err(|e| format!("Failed connecting to MariaDB on port {port}: {e}"))?;
+        let mut conn = pool
+            .get_conn()
+            .map_err(|e| format!("MariaDB shutdown connection error: {e}"))?;
+        let _ = conn.query_drop(trimmed);
+        clear_mysql_pools();
+        return Ok(json!({
+            "columns": [],
+            "rows": [],
+            "row_count": 0,
+            "affected_rows": 0,
+            "execution_time_ms": start.elapsed().as_millis() as u64,
+            "truncated": false
+        }));
     }
 
-    let out = cmd.output();
-    let _ = fs::remove_file(&temp_script);
-    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let (cols, rows, affected_rows, truncated) = with_mysql_conn(port, database_name, |conn| {
+        let mut result = conn.query_iter(sql)?;
+        let cols: Vec<String> = result
+            .columns()
+            .as_ref()
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let name = c.name_str();
+                if name.is_empty() {
+                    format!("col_{i}")
+                } else {
+                    name.into_owned()
+                }
+            })
+            .collect();
 
-    let output = out.map_err(|e| format!("Failed executing MySQL query via PHP: {}", e))?;
-    let raw_stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let parsed: serde_json::Value = crate::databases::parse_php_json_output(&raw_stdout).map_err(|_| {
-        let err = String::from_utf8_lossy(&output.stderr);
-        if err.is_empty() {
-            format!("Invalid MySQL output: {}", raw_stdout.trim())
-        } else {
-            err.to_string()
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut truncated = false;
+        for row_res in result.by_ref() {
+            let row = row_res?;
+            if rows.len() >= 500 {
+                truncated = true;
+                break;
+            }
+            let vals: Vec<String> = row
+                .unwrap()
+                .into_iter()
+                .map(mysql_value_to_string)
+                .collect();
+            rows.push(vals);
         }
+        let affected_rows = result.affected_rows();
+        drop(result);
+        Ok((cols, rows, affected_rows, truncated))
     })?;
 
-    if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(parsed
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("MariaDB query error")
-            .to_string());
-    }
-
+    let elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(json!({
-        "columns": parsed["columns"],
-        "rows": parsed["rows"],
-        "row_count": parsed["row_count"],
+        "columns": cols,
+        "rows": rows,
+        "row_count": rows.len(),
+        "affected_rows": affected_rows,
         "execution_time_ms": elapsed_ms,
-        "truncated": false
+        "truncated": truncated
     }))
 }
 
@@ -1397,93 +1545,86 @@ pub fn export_mysql_dump(port: u16, db_name: &str, dest_path: &Path) -> Result<(
         }
     }
 
-    let php_exe = crate::state::find_php_binary(None)
-        .ok_or_else(|| "No PHP runtime with PDO_MySQL or mariadb-dump binary installed".to_string())?;
+    // Native Rust streaming fallback when mariadb-dump/mysqldump is absent.
+    let file = fs::File::create(dest_path)
+        .map_err(|e| format!("Cannot create dump target: {e}"))?;
+    let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+    writeln!(
+        writer,
+        "-- DockPanel Desktop MariaDB Dump\n-- Database: {clean}\nSET FOREIGN_KEY_CHECKS=0;\n"
+    )
+    .map_err(|e| format!("Failed writing dump header: {e}"))?;
 
-    let script = r#"<?php
-@ini_set('memory_limit', '1024M');
-@set_time_limit(0);
-$port = $argv[1];
-$db   = $argv[2];
-$out  = $argv[3];
-try {
-    $pdo = new PDO("mysql:host=127.0.0.1;port={$port};dbname={$db};charset=utf8mb4", 'root', '', [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::MYSQL_ATTR_USE_BUFFERED_QUERY => false,
-    ]);
-    $fh = fopen($out, 'w');
-    if (!$fh) throw new RuntimeException('Cannot open dump target');
-    fwrite($fh, "-- DockPanel Desktop MariaDB Dump\n-- Database: {$db}\nSET FOREIGN_KEY_CHECKS=0;\n\n");
-    $tableStmt = $pdo->query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'");
-    $tables = [];
-    while ($tr = $tableStmt->fetch(PDO::FETCH_NUM)) {
-        $tables[] = $tr[0];
-    }
-    $tableStmt->closeCursor();
-    foreach ($tables as $t) {
-        $tq = '`' . str_replace('`', '``', $t) . '`';
-        fwrite($fh, "DROP TABLE IF EXISTS {$tq};\n");
-        $createStmt = $pdo->query("SHOW CREATE TABLE {$tq}");
-        $createRow = $createStmt->fetch(PDO::FETCH_NUM);
-        $createStmt->closeCursor();
-        if ($createRow && isset($createRow[1])) {
-            fwrite($fh, $createRow[1] . ";\n\n");
-        }
-        $stmt = $pdo->query("SELECT * FROM {$tq}");
-        $colsHeader = null;
-        $batch = [];
-        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
-            if ($colsHeader === null) {
-                $colsHeader = implode(', ', array_map(fn($c) => '`' . str_replace('`', '``', $c) . '`', array_keys($row)));
-            }
-            $vals = array_map(fn($v) => $v === null ? 'NULL' : $pdo->quote((string)$v), array_values($row));
-            $batch[] = '(' . implode(', ', $vals) . ')';
-            if (count($batch) >= 200) {
-                fwrite($fh, "INSERT INTO {$tq} ({$colsHeader}) VALUES " . implode(',', $batch) . ";\n");
-                $batch = [];
-            }
-        }
-        $stmt->closeCursor();
-        if (!empty($batch)) {
-            fwrite($fh, "INSERT INTO {$tq} ({$colsHeader}) VALUES " . implode(',', $batch) . ";\n");
-        }
-        fwrite($fh, "\n");
-    }
-    fwrite($fh, "SET FOREIGN_KEY_CHECKS=1;\n");
-    fclose($fh);
-    echo json_encode(['ok' => true]);
-} catch (Throwable $e) {
-    echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
-}
-"#;
+    let dump_res: Result<(), String> = with_mysql_conn(port, Some(&clean), |conn| {
+        let tables: Vec<String> = conn
+            .query_map(
+                "SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'",
+                |mut row: mysql::Row| row.take::<String, usize>(0).unwrap_or_default(),
+            )?
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect();
 
-    let temp_script =
-        std::env::temp_dir().join(format!("dockpanel_mysqldump_{}.php", uuid::Uuid::new_v4()));
-    fs::write(&temp_script, script).map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new(&php_exe);
-    cmd.arg(&temp_script)
-        .arg(port.to_string())
-        .arg(&clean)
-        .arg(dest_path.to_string_lossy().to_string());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        for t in tables {
+            let tq = format!("`{}`", t.replace('`', "``"));
+            let _ = writeln!(writer, "DROP TABLE IF EXISTS {tq};");
+            let create_rows: Vec<mysql::Row> = conn.query(format!("SHOW CREATE TABLE {tq}"))?;
+            if let Some(mut cr) = create_rows.into_iter().next() {
+                if let Some(create_sql) = cr.take::<String, usize>(1) {
+                    let _ = writeln!(writer, "{create_sql};\n");
+                }
+            }
+
+            let mut result = conn.query_iter(format!("SELECT * FROM {tq}"))?;
+            let cols_header = result
+                .columns()
+                .as_ref()
+                .iter()
+                .map(|c| format!("`{}`", c.name_str().replace('`', "``")))
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            let mut batch: Vec<String> = Vec::with_capacity(200);
+            for row_res in result.by_ref() {
+                let row = row_res?;
+                let vals = row
+                    .unwrap()
+                    .iter()
+                    .map(mysql_value_to_sql_literal)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                batch.push(format!("({vals})"));
+                if batch.len() >= 200 {
+                    let _ = writeln!(
+                        writer,
+                        "INSERT INTO {tq} ({cols_header}) VALUES {};",
+                        batch.join(",")
+                    );
+                    batch.clear();
+                }
+            }
+            drop(result);
+            if !batch.is_empty() {
+                let _ = writeln!(
+                    writer,
+                    "INSERT INTO {tq} ({cols_header}) VALUES {};",
+                    batch.join(",")
+                );
+            }
+            let _ = writeln!(writer);
+        }
+        Ok(())
+    });
+
+    if let Err(err) = dump_res {
+        let _ = fs::remove_file(dest_path);
+        return Err(err);
     }
-    let out = cmd.output();
-    let _ = fs::remove_file(&temp_script);
-    let output = out.map_err(|e| format!("Failed exporting MariaDB dump: {}", e))?;
-    let raw = String::from_utf8_lossy(&output.stdout).to_string();
-    let stdout = raw.rfind('{').map(|i| &raw[i..]).unwrap_or(raw.trim());
-    let parsed: serde_json::Value = serde_json::from_str(stdout)
-        .map_err(|_| format!("Invalid export output: {}", raw.trim()))?;
-    if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-        return Err(parsed["error"]
-            .as_str()
-            .unwrap_or("Export failed")
-            .to_string());
-    }
+    writeln!(writer, "SET FOREIGN_KEY_CHECKS=1;")
+        .map_err(|e| format!("Failed writing dump footer: {e}"))?;
+    writer
+        .flush()
+        .map_err(|e| format!("Failed flushing MariaDB dump: {e}"))?;
     Ok(())
 }
 

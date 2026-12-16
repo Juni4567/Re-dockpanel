@@ -1,6 +1,8 @@
+use mysql::prelude::Queryable;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 use crate::state::LocalSite;
@@ -203,100 +205,223 @@ pub fn parse_php_json_output(raw_stdout: &str) -> Result<serde_json::Value, Stri
     Err("Failed to parse PHP JSON output".to_string())
 }
 
-pub fn run_sqlite_query(db_path: &std::path::Path, sql: &str) -> Result<serde_json::Value, String> {
-    let php_exe = crate::state::find_php_binary(None)
-        .ok_or_else(|| "No PHP runtime with PDO_SQLite installed".to_string())?;
+fn open_sqlite_conn(db_path: &std::path::Path) -> Result<rusqlite::Connection, String> {
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("Failed opening SQLite database: {e}"))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    Ok(conn)
+}
 
-    let start = std::time::Instant::now();
-    // Detect query type: SELECT-like statements use query() (returns a result set),
-    // DDL/DML (CREATE, INSERT, UPDATE, DELETE, DROP, ALTER) use exec() which returns
-    // affected row count or false. This is necessary because query() on DDL returns
-    // false (no result set) on some PHP/SQLite configurations, breaking JSON output.
-    let script = r#"<?php
-$dbPath = $argv[1];
-$sql    = $argv[2];
-try {
-    $pdo = new PDO('sqlite:' . $dbPath);
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+fn sqlite_value_to_string(v: rusqlite::types::ValueRef<'_>) -> String {
+    match v {
+        rusqlite::types::ValueRef::Null => "\\N".to_string(),
+        rusqlite::types::ValueRef::Integer(i) => i.to_string(),
+        rusqlite::types::ValueRef::Real(f) => f.to_string(),
+        rusqlite::types::ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        rusqlite::types::ValueRef::Blob(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
 
-    // Determine whether this is a SELECT-type statement (stripping leading SQL comments)
-    $trimmed  = ltrim(preg_replace('/^(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/', '', $sql));
-    $head     = strtoupper(preg_replace('/\s+/', ' ', substr($trimmed, 0, 12)));
-    $isSelect = str_starts_with($head, 'SELECT')
-        || str_starts_with($head, 'PRAGMA')
-        || str_starts_with($head, 'EXPLAIN')
-        || str_starts_with($head, 'WITH');
-
-    $cols = [];
-    $rows = [];
-    $affected = 0;
-
-    if ($isSelect) {
-        $stmt = $pdo->query($sql);
-        if ($stmt !== false) {
-            $colCount = $stmt->columnCount();
-            for ($i = 0; $i < $colCount; $i++) {
-                $meta   = $stmt->getColumnMeta($i);
-                $cols[] = $meta['name'] ?? ('col_' . $i);
-            }
-            $count = 0;
-            while (($r = $stmt->fetch(PDO::FETCH_NUM)) !== false) {
-                if ($count >= 500) break;
-                $rows[] = array_map(fn($v) => $v === null ? '\\N' : (string)$v, $r);
-                $count++;
+fn sqlite_value_to_sql_literal(v: rusqlite::types::ValueRef<'_>) -> String {
+    match v {
+        rusqlite::types::ValueRef::Null => "NULL".to_string(),
+        rusqlite::types::ValueRef::Integer(i) => i.to_string(),
+        rusqlite::types::ValueRef::Real(f) => {
+            if f.is_finite() {
+                f.to_string()
+            } else {
+                "NULL".to_string()
             }
         }
-    } else {
-        // DDL / DML — use exec() which does not return a result set
-        $res = $pdo->exec($sql);
-        $affected = is_int($res) ? $res : 0;
+        rusqlite::types::ValueRef::Text(bytes) => {
+            let s = String::from_utf8_lossy(bytes);
+            format!("'{}'", s.replace('\'', "''"))
+        }
+        rusqlite::types::ValueRef::Blob(bytes) => {
+            let mut out = String::with_capacity(bytes.len() * 2 + 3);
+            out.push_str("X'");
+            for b in bytes {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "{b:02X}");
+            }
+            out.push('\'');
+            out
+        }
     }
-
-    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => true, 'columns' => $cols, 'rows' => $rows, 'row_count' => count($rows), 'affected_rows' => $affected], JSON_INVALID_UTF8_SUBSTITUTE);
-} catch (Throwable $e) {
-    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => false, 'error' => $e->getMessage()], JSON_INVALID_UTF8_SUBSTITUTE);
 }
-"#;
 
-    let temp_script = std::env::temp_dir().join(format!("dockpanel_sql_{}.php", uuid::Uuid::new_v4()));
-    fs::write(&temp_script, script).map_err(|e| e.to_string())?;
+/// Returns `true` when `sql` contains more than one statement separated by `;`
+/// outside string literals, quoted identifiers, or SQL comments.
+fn has_multiple_sql_statements(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let mut saw_semicolon = false;
 
-    let mut cmd = std::process::Command::new(&php_exe);
-    cmd.arg(&temp_script)
-        .arg(db_path.to_string_lossy().to_string())
-        .arg(sql);
+    while i < len {
+        let b = bytes[i];
+        let next = if i + 1 < len { Some(bytes[i + 1]) } else { None };
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_block_comment {
+            if b == b'*' && next == Some(b'/') {
+                in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_single {
+            if b == b'\'' {
+                if next == Some(b'\'') {
+                    i += 2;
+                } else {
+                    in_single = false;
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if in_double {
+            if b == b'"' {
+                if next == Some(b'"') {
+                    i += 2;
+                } else {
+                    in_double = false;
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
+        if b == b'-' && next == Some(b'-') {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'/' && next == Some(b'*') {
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if saw_semicolon {
+            return true;
+        }
+        if b == b'\'' {
+            in_single = true;
+        } else if b == b'"' {
+            in_double = true;
+        } else if b == b';' {
+            saw_semicolon = true;
+        }
+        i += 1;
     }
+    false
+}
 
-    let out = cmd.output();
-    let _ = fs::remove_file(&temp_script);
-    let elapsed_ms = start.elapsed().as_millis() as u64;
+fn sqlite_scalar_u64(conn: &rusqlite::Connection, sql: &str) -> u64 {
+    conn.query_row(sql, [], |row| {
+        match row.get_ref_unwrap(0) {
+            rusqlite::types::ValueRef::Integer(i) => Ok(i.max(0) as u64),
+            rusqlite::types::ValueRef::Real(f) => Ok(if f > 0.0 { f as u64 } else { 0 }),
+            rusqlite::types::ValueRef::Text(b) => {
+                Ok(String::from_utf8_lossy(b).trim().parse::<u64>().unwrap_or(0))
+            }
+            _ => Ok(0),
+        }
+    })
+    .unwrap_or(0)
+}
 
-    let output = out.map_err(|e| format!("Failed executing query via PHP: {e}"))?;
-    let raw_stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let parsed: serde_json::Value = parse_php_json_output(&raw_stdout)
-        .map_err(|_| format!("Invalid query response: {}", String::from_utf8_lossy(&output.stderr)))?;
-
-    if parsed.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-        Ok(json!({
-            "columns": parsed["columns"],
-            "rows": parsed["rows"],
-            "row_count": parsed["row_count"],
-            "affected_rows": parsed.get("affected_rows").and_then(|v| v.as_u64()).unwrap_or(0),
-            "execution_time_ms": elapsed_ms,
+pub fn run_sqlite_query(db_path: &std::path::Path, sql: &str) -> Result<serde_json::Value, String> {
+    let start = std::time::Instant::now();
+    if sql.trim().is_empty() {
+        return Ok(json!({
+            "columns": [],
+            "rows": [],
+            "row_count": 0,
+            "affected_rows": 0,
+            "execution_time_ms": 0,
             "truncated": false
-        }))
-    } else {
-        Err(parsed["error"]
-            .as_str()
-            .unwrap_or("SQL query failed")
-            .to_string())
+        }));
     }
+
+    let conn = open_sqlite_conn(db_path)?;
+
+    if has_multiple_sql_statements(sql) {
+        conn.execute_batch(sql).map_err(|e| e.to_string())?;
+        return Ok(json!({
+            "columns": [],
+            "rows": [],
+            "row_count": 0,
+            "affected_rows": 0,
+            "execution_time_ms": start.elapsed().as_millis() as u64,
+            "truncated": false
+        }));
+    }
+
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let col_count = stmt.column_count();
+
+    if col_count > 0 {
+        let cols: Vec<String> = (0..col_count)
+            .map(|i| {
+                stmt.column_name(i)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|_| format!("col_{i}"))
+            })
+            .collect();
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut truncated = false;
+        let mut rows_iter = stmt.query([]).map_err(|e| e.to_string())?;
+        while let Some(row) = rows_iter.next().map_err(|e| e.to_string())? {
+            if rows.len() >= 500 {
+                truncated = true;
+                break;
+            }
+            let vals: Vec<String> = (0..col_count)
+                .map(|i| sqlite_value_to_string(row.get_ref_unwrap(i)))
+                .collect();
+            rows.push(vals);
+        }
+        return Ok(json!({
+            "columns": cols,
+            "rows": rows,
+            "row_count": rows.len(),
+            "affected_rows": 0,
+            "execution_time_ms": start.elapsed().as_millis() as u64,
+            "truncated": truncated
+        }));
+    }
+
+    let affected = stmt.execute([]).map_err(|e| e.to_string())? as u64;
+    Ok(json!({
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "affected_rows": affected,
+        "execution_time_ms": start.elapsed().as_millis() as u64,
+        "truncated": false
+    }))
 }
 
 fn validate_dump_filename(name: &str) -> Result<String, String> {
@@ -391,57 +516,79 @@ pub fn export_sqlite_dump(db: &LocalDatabase) -> Result<String, String> {
     let sql_filename = format!("{clean_name}_{stamp}.sql");
     let sql_path = dir.join(&sql_filename);
 
-    // Try generating a clean SQL dump using PHP PDO_SQLite; fallback to binary .sqlite copy if PHP is absent.
-    if let Some(php_exe) = crate::state::find_php_binary(None) {
-        let script = r#"<?php
-$dbPath = $argv[1];
-$outPath = $argv[2];
-try {
-    $pdo = new PDO('sqlite:' . $dbPath);
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $lines = ["-- DockPanel Desktop SQLite Dump", "PRAGMA foreign_keys=OFF;", "BEGIN TRANSACTION;"];
-    $tables = $pdo->query("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")->fetchAll(PDO::FETCH_ASSOC);
-    foreach ($tables as $t) {
-        $name = $t['name'];
-        if (!empty($t['sql'])) {
-            $lines[] = "DROP TABLE IF EXISTS \"" . str_replace('"', '""', $name) . "\";";
-            $lines[] = $t['sql'] . ";";
-        }
-        $rows = $pdo->query("SELECT * FROM \"" . str_replace('"', '""', $name) . "\"")->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($rows as $row) {
-            $cols = array_map(fn($c) => '"' . str_replace('"', '""', $c) . '"', array_keys($row));
-            $vals = array_map(fn($v) => $v === null ? 'NULL' : $pdo->quote((string)$v), array_values($row));
-            $lines[] = "INSERT INTO \"" . str_replace('"', '""', $name) . "\" (" . implode(',', $cols) . ") VALUES (" . implode(',', $vals) . ");";
-        }
-    }
-    $lines[] = "COMMIT;";
-    file_put_contents($outPath, implode("\n", $lines) . "\n");
-    echo json_encode(['ok' => true]);
-} catch (Throwable $e) {
-    echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
-}
-"#;
-        let tmp = std::env::temp_dir().join(format!("dockpanel_dump_{}.php", uuid::Uuid::new_v4()));
-        fs::write(&tmp, script).map_err(|e| e.to_string())?;
-        let mut cmd = std::process::Command::new(&php_exe);
-        cmd.arg(&tmp)
-            .arg(db.file_path.to_string_lossy().to_string())
-            .arg(sql_path.to_string_lossy().to_string());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let out = cmd.output();
-        let _ = fs::remove_file(&tmp);
-        if let Ok(output) = out {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if stdout.contains("\"ok\":true") && sql_path.is_file() {
-                return Ok(sql_filename);
+    let export_native = || -> Result<(), String> {
+        let conn = open_sqlite_conn(&db.file_path)?;
+        let file = fs::File::create(&sql_path)
+            .map_err(|e| format!("Failed creating SQL dump file: {e}"))?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        writeln!(
+            writer,
+            "-- DockPanel Desktop SQLite Dump\nPRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;"
+        )
+        .map_err(|e| e.to_string())?;
+
+        let tables: Vec<(String, Option<String>)> = {
+            let mut stmt = conn
+                .prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))
+                .map_err(|e| e.to_string())?;
+            mapped.filter_map(|r| r.ok()).collect()
+        };
+
+        for (name, create_sql) in tables {
+            let qname = format!("\"{}\"", name.replace('"', "\"\""));
+            if let Some(ddl) = create_sql.filter(|s| !s.trim().is_empty()) {
+                writeln!(writer, "DROP TABLE IF EXISTS {qname};").map_err(|e| e.to_string())?;
+                writeln!(writer, "{ddl};").map_err(|e| e.to_string())?;
+            }
+            let mut row_stmt = conn
+                .prepare(&format!("SELECT * FROM {qname}"))
+                .map_err(|e| e.to_string())?;
+            let col_count = row_stmt.column_count();
+            let cols_header = (0..col_count)
+                .map(|i| {
+                    let c = row_stmt.column_name(i).unwrap_or("col");
+                    format!("\"{}\"", c.replace('"', "\"\""))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut rows_iter = row_stmt.query([]).map_err(|e| e.to_string())?;
+            while let Some(row) = rows_iter.next().map_err(|e| e.to_string())? {
+                let vals = (0..col_count)
+                    .map(|i| sqlite_value_to_sql_literal(row.get_ref_unwrap(i)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                writeln!(writer, "INSERT INTO {qname} ({cols_header}) VALUES ({vals});")
+                    .map_err(|e| e.to_string())?;
             }
         }
+
+        // Preserve secondary indexes, views, and triggers
+        {
+            let mut idx_stmt = conn
+                .prepare("SELECT sql FROM sqlite_master WHERE type IN ('index','trigger','view') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type, name")
+                .map_err(|e| e.to_string())?;
+            let mut idx_rows = idx_stmt.query([]).map_err(|e| e.to_string())?;
+            while let Some(row) = idx_rows.next().map_err(|e| e.to_string())? {
+                if let Ok(ddl) = row.get::<_, String>(0) {
+                    if !ddl.trim().is_empty() {
+                        writeln!(writer, "{ddl};").map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+        }
+
+        writeln!(writer, "COMMIT;").map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+        Ok(())
+    };
+
+    if export_native().is_ok() && sql_path.is_file() {
+        return Ok(sql_filename);
     }
+    let _ = fs::remove_file(&sql_path);
 
     let bin_filename = format!("{clean_name}_{stamp}.sqlite");
     fs::copy(&db.file_path, dir.join(&bin_filename))
@@ -504,44 +651,12 @@ pub fn import_dump(db: &LocalDatabase, filename: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    let php_exe = crate::state::find_php_binary(None)
-        .ok_or_else(|| "No PHP runtime with PDO_SQLite installed".to_string())?;
-    let script = r#"<?php
-$dbPath = $argv[1];
-$sqlPath = $argv[2];
-try {
-    $pdo = new PDO('sqlite:' . $dbPath);
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $sql = file_get_contents($sqlPath);
-    $pdo->exec($sql);
-    echo json_encode(['ok' => true]);
-} catch (Throwable $e) {
-    echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
-}
-"#;
-    let tmp = std::env::temp_dir().join(format!("dockpanel_imp_{}.php", uuid::Uuid::new_v4()));
-    fs::write(&tmp, script).map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new(&php_exe);
-    cmd.arg(&tmp)
-        .arg(db.file_path.to_string_lossy().to_string())
-        .arg(target.to_string_lossy().to_string());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let out = cmd.output();
-    let _ = fs::remove_file(&tmp);
-    let output = out.map_err(|e| format!("Import failed: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let parsed: serde_json::Value = serde_json::from_str(&stdout)
-        .map_err(|_| format!("Invalid import response: {}", String::from_utf8_lossy(&output.stderr)))?;
-    if parsed.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-        Ok(())
-    } else {
-        Err(parsed["error"].as_str().unwrap_or("Import failed").to_string())
-    }
+    let sql = fs::read_to_string(&target)
+        .map_err(|e| format!("Failed reading SQL dump: {e}"))?;
+    let conn = open_sqlite_conn(&db.file_path)?;
+    conn.execute_batch(&sql)
+        .map_err(|e| format!("Import failed: {e}"))?;
+    Ok(())
 }
 
 pub fn delete_dump(db: &LocalDatabase, filename: &str) -> Result<(), String> {
@@ -888,11 +1003,18 @@ fn run_db_dml_count(db: &LocalDatabase, count_sql: &str, delete_sql: &str, dry_r
     Ok(count)
 }
 
-fn collect_wp_bloat(db: &LocalDatabase, table_names: &[String]) -> WpBloatStats {
+fn collect_wp_bloat_with_runner<F>(
+    is_mariadb: bool,
+    table_names: &[String],
+    mut run_scalar: F,
+) -> WpBloatStats
+where
+    F: FnMut(&str) -> u64,
+{
     let Some(prefix) = detect_wp_prefix_from_tables(table_names) else {
         return WpBloatStats::default();
     };
-    let q = if db.engine == "mariadb" { '`' } else { '"' };
+    let q = if is_mariadb { '`' } else { '"' };
     let posts = format!("{q}{}posts{q}", prefix);
     let postmeta = format!("{q}{}postmeta{q}", prefix);
     let comments = format!("{q}{}comments{q}", prefix);
@@ -906,78 +1028,48 @@ fn collect_wp_bloat(db: &LocalDatabase, table_names: &[String]) -> WpBloatStats 
         .iter()
         .any(|t| t.eq_ignore_ascii_case(&format!("{}commentmeta", prefix)));
 
-    let revisions = run_db_scalar_u64(
-        db,
-        &format!("SELECT COUNT(*) FROM {posts} WHERE post_type = 'revision'"),
-    );
-    let auto_drafts = run_db_scalar_u64(
-        db,
-        &format!("SELECT COUNT(*) FROM {posts} WHERE post_status = 'auto-draft'"),
-    );
-    let trashed_posts = run_db_scalar_u64(
-        db,
-        &format!("SELECT COUNT(*) FROM {posts} WHERE post_status = 'trash'"),
-    );
+    let revisions = run_scalar(&format!("SELECT COUNT(*) FROM {posts} WHERE post_type = 'revision'"));
+    let auto_drafts = run_scalar(&format!("SELECT COUNT(*) FROM {posts} WHERE post_status = 'auto-draft'"));
+    let trashed_posts = run_scalar(&format!("SELECT COUNT(*) FROM {posts} WHERE post_status = 'trash'"));
     let spam_comments = if has_comments {
-        run_db_scalar_u64(
-            db,
-            &format!("SELECT COUNT(*) FROM {comments} WHERE comment_approved = 'spam'"),
-        )
+        run_scalar(&format!("SELECT COUNT(*) FROM {comments} WHERE comment_approved = 'spam'"))
     } else {
         0
     };
     let trashed_comments = if has_comments {
-        run_db_scalar_u64(
-            db,
-            &format!("SELECT COUNT(*) FROM {comments} WHERE comment_approved = 'trash'"),
-        )
+        run_scalar(&format!("SELECT COUNT(*) FROM {comments} WHERE comment_approved = 'trash'"))
     } else {
         0
     };
-    let orphaned_postmeta = run_db_scalar_u64(
-        db,
-        &format!(
-            "SELECT COUNT(*) FROM {postmeta} pm LEFT JOIN {posts} p ON p.ID = pm.post_id WHERE p.ID IS NULL"
-        ),
-    );
+    let orphaned_postmeta = run_scalar(&format!(
+        "SELECT COUNT(*) FROM {postmeta} pm LEFT JOIN {posts} p ON p.ID = pm.post_id WHERE p.ID IS NULL"
+    ));
     let orphaned_commentmeta = if has_comments && has_commentmeta {
-        run_db_scalar_u64(
-            db,
-            &format!(
-                "SELECT COUNT(*) FROM {commentmeta} cm LEFT JOIN {comments} c ON c.comment_ID = cm.comment_id WHERE c.comment_ID IS NULL"
-            ),
-        )
+        run_scalar(&format!(
+            "SELECT COUNT(*) FROM {commentmeta} cm LEFT JOIN {comments} c ON c.comment_ID = cm.comment_id WHERE c.comment_ID IS NULL"
+        ))
     } else {
         0
     };
-    let total_transients = run_db_scalar_u64(
-        db,
-        &format!(
-            "SELECT COUNT(*) FROM {options} WHERE option_name LIKE '\\_transient\\_%' ESCAPE '\\' OR option_name LIKE '\\_site\\_transient\\_%' ESCAPE '\\'"
-        ),
-    );
+    let total_transients = run_scalar(&format!(
+        "SELECT COUNT(*) FROM {options} WHERE option_name LIKE '\\_transient\\_%' ESCAPE '\\' OR option_name LIKE '\\_site\\_transient\\_%' ESCAPE '\\'"
+    ));
     let now_epoch = chrono::Utc::now().timestamp();
-    let int_cast = if db.engine == "mariadb" { "UNSIGNED" } else { "INTEGER" };
-    let expired_transients = run_db_scalar_u64(
-        db,
-        &format!(
-            "SELECT COUNT(*) FROM {options} WHERE (option_name LIKE '\\_transient\\_timeout\\_%' ESCAPE '\\' OR option_name LIKE '\\_site\\_transient\\_timeout\\_%' ESCAPE '\\') AND CAST(option_value AS {int_cast}) < {now_epoch}"
-        ),
-    );
-    let autoload_count = run_db_scalar_u64(
-        db,
-        &format!("SELECT COUNT(*) FROM {options} WHERE autoload IN ('yes', 'on', 'auto', 'auto-on')"),
-    );
-    let autoload_bytes = if db.engine == "mariadb" {
-        run_db_scalar_u64(
-            db,
-            &format!("SELECT COALESCE(SUM(OCTET_LENGTH(option_value)), 0) FROM {options} WHERE autoload IN ('yes', 'on', 'auto', 'auto-on')"),
-        )
+    let int_cast = if is_mariadb { "UNSIGNED" } else { "INTEGER" };
+    let expired_transients = run_scalar(&format!(
+        "SELECT COUNT(*) FROM {options} WHERE (option_name LIKE '\\_transient\\_timeout\\_%' ESCAPE '\\' OR option_name LIKE '\\_site\\_transient\\_timeout\\_%' ESCAPE '\\') AND CAST(option_value AS {int_cast}) < {now_epoch}"
+    ));
+    let autoload_count = run_scalar(&format!(
+        "SELECT COUNT(*) FROM {options} WHERE autoload IN ('yes', 'on', 'auto', 'auto-on')"
+    ));
+    let autoload_bytes = if is_mariadb {
+        run_scalar(&format!(
+            "SELECT COALESCE(SUM(OCTET_LENGTH(option_value)), 0) FROM {options} WHERE autoload IN ('yes', 'on', 'auto', 'auto-on')"
+        ))
     } else {
-        run_db_scalar_u64(
-            db,
-            &format!("SELECT COALESCE(SUM(LENGTH(CAST(option_value AS BLOB))), 0) FROM {options} WHERE autoload IN ('yes', 'on', 'auto', 'auto-on')"),
-        )
+        run_scalar(&format!(
+            "SELECT COALESCE(SUM(LENGTH(CAST(option_value AS BLOB))), 0) FROM {options} WHERE autoload IN ('yes', 'on', 'auto', 'auto-on')"
+        ))
     };
 
     WpBloatStats {
@@ -994,6 +1086,12 @@ fn collect_wp_bloat(db: &LocalDatabase, table_names: &[String]) -> WpBloatStats 
         autoload_bytes,
         autoload_count,
     }
+}
+
+fn collect_wp_bloat(db: &LocalDatabase, table_names: &[String]) -> WpBloatStats {
+    collect_wp_bloat_with_runner(db.engine == "mariadb", table_names, |sql| {
+        run_db_scalar_u64(db, sql)
+    })
 }
 
 pub fn database_dump_stats(db: &LocalDatabase) -> (usize, u64) {
@@ -1101,10 +1199,11 @@ pub fn inspect_database_health(db: &LocalDatabase) -> Result<DbHealthReport, Str
         });
     }
 
-    // SQLite inspection
-    let page_count = run_db_scalar_u64(db, "PRAGMA page_count");
-    let page_size = run_db_scalar_u64(db, "PRAGMA page_size").max(4096);
-    let freelist_count = run_db_scalar_u64(db, "PRAGMA freelist_count");
+    // SQLite inspection — single native rusqlite connection for all pragmas, table counts & WP bloat.
+    let conn = open_sqlite_conn(&db.file_path)?;
+    let page_count = sqlite_scalar_u64(&conn, "PRAGMA page_count");
+    let page_size = sqlite_scalar_u64(&conn, "PRAGMA page_size").max(4096);
+    let freelist_count = sqlite_scalar_u64(&conn, "PRAGMA freelist_count");
     let overhead_bytes = freelist_count.saturating_mul(page_size);
     let wal_bytes = fs::metadata(format!("{}-wal", db.file_path.display()))
         .map(|m| m.len())
@@ -1112,42 +1211,43 @@ pub fn inspect_database_health(db: &LocalDatabase) -> Result<DbHealthReport, Str
     let total_bytes = database_disk_size_bytes(db).max(page_count.saturating_mul(page_size));
     let data_bytes = total_bytes.saturating_sub(overhead_bytes + wal_bytes);
 
-    let integrity_q = run_sqlite_query(&db.file_path, "PRAGMA integrity_check(1)").ok();
-    let integrity = integrity_q
-        .as_ref()
-        .and_then(|v| v["rows"][0][0].as_str())
-        .map(|s| if s.eq_ignore_ascii_case("ok") { "ok".to_string() } else { s.to_string() })
-        .unwrap_or_else(|| "unknown".to_string());
+    let integrity = conn
+        .query_row("PRAGMA integrity_check(1)", [], |row| row.get::<_, String>(0))
+        .map(|s| if s.eq_ignore_ascii_case("ok") { "ok".to_string() } else { s })
+        .unwrap_or_else(|_| "unknown".to_string());
 
-    let tbl_res = run_sqlite_query(
-        &db.file_path,
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-    )?;
+    let raw_names: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .map_err(|e| e.to_string())?;
+        let mapped = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        mapped.filter_map(|r| r.ok()).collect()
+    };
     let mut table_names = Vec::new();
     let mut tables = Vec::new();
-    if let Some(rows) = tbl_res["rows"].as_array() {
-        for r in rows {
-            if let Some(name) = r.as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
-                if !is_safe_sql_ident(name) {
-                    continue;
-                }
-                let row_cnt = run_db_scalar_u64(db, &format!("SELECT COUNT(*) FROM \"{}\"", name));
-                table_names.push(name.to_string());
-                tables.push(DbTableHealth {
-                    name: name.to_string(),
-                    rows: row_cnt,
-                    data_bytes: 0,
-                    index_bytes: 0,
-                    overhead_bytes: 0,
-                    engine: "SQLite".to_string(),
-                    dead_tuples: 0,
-                    needs_optimize: overhead_bytes > 4096,
-                });
-            }
+    for name in raw_names {
+        if !is_safe_sql_ident(&name) {
+            continue;
         }
+        let row_cnt = sqlite_scalar_u64(&conn, &format!("SELECT COUNT(*) FROM \"{}\"", name));
+        table_names.push(name.clone());
+        tables.push(DbTableHealth {
+            name,
+            rows: row_cnt,
+            data_bytes: 0,
+            index_bytes: 0,
+            overhead_bytes: 0,
+            engine: "SQLite".to_string(),
+            dead_tuples: 0,
+            needs_optimize: overhead_bytes > 4096,
+        });
     }
 
-    let wp_bloat = collect_wp_bloat(db, &table_names);
+    let wp_bloat = collect_wp_bloat_with_runner(false, &table_names, |sql| {
+        sqlite_scalar_u64(&conn, sql)
+    });
     Ok(DbHealthReport {
         database_id: db.id.clone(),
         database_name: db.name.clone(),
@@ -1587,48 +1687,23 @@ fn run_db_dml_count_chunked(
             .port
             .and_then(|p| u16::try_from(p).ok())
             .ok_or_else(|| "MariaDB port unavailable".to_string())?;
-        let php_exe = crate::state::find_php_binary(None)
-            .ok_or_else(|| "No PHP runtime with PDO_MySQL installed".to_string())?;
-        let script = r#"<?php
-$port = $argv[1];
-$db   = $argv[2];
-$del  = $argv[3];
-try {
-    $pdo = new PDO("mysql:host=127.0.0.1;port={$port};dbname={$db};charset=utf8mb4", "root", "");
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $total = 0;
-    while (true) {
-        $affected = $pdo->exec($del . " LIMIT 25000");
-        if (!$affected) break;
-        $total += $affected;
-        if ($affected < 25000) break;
-    }
-    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => true, 'deleted' => $total]);
-} catch (Throwable $e) {
-    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => false, 'error' => $e->getMessage()]);
-}
-"#;
-        let tmp = std::env::temp_dir().join(format!("dockpanel_chunk_{}.php", uuid::Uuid::new_v4()));
-        fs::write(&tmp, script).map_err(|e| e.to_string())?;
-        let mut cmd = std::process::Command::new(&php_exe);
-        cmd.arg(&tmp)
-            .arg(port.to_string())
-            .arg(&db.name)
-            .arg(delete_sql);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let out = cmd.output();
-        let _ = fs::remove_file(&tmp);
-        let output = out.map_err(|e| e.to_string())?;
-        let parsed = parse_php_json_output(&String::from_utf8_lossy(&output.stdout))?;
-        if parsed["ok"].as_bool() == Some(true) {
-            return Ok(parsed["deleted"].as_u64().unwrap_or(count));
-        }
-        return Err(parsed["error"].as_str().unwrap_or("Chunked delete failed").to_string());
+        let chunk_sql = format!("{delete_sql} LIMIT 25000");
+        let total = crate::mariadb::with_mysql_conn(port, Some(&db.name), |conn| {
+            let mut deleted = 0u64;
+            loop {
+                conn.query_drop(&chunk_sql)?;
+                let affected = conn.affected_rows();
+                if affected == 0 {
+                    break;
+                }
+                deleted = deleted.saturating_add(affected);
+                if affected < 25_000 {
+                    break;
+                }
+            }
+            Ok(deleted)
+        })?;
+        return Ok(if total > 0 { total } else { count });
     }
     run_db_dml_count(db, count_sql, delete_sql, false)
 }
@@ -1800,8 +1875,6 @@ fn prune_wc_orders(
         .port
         .and_then(|p| u16::try_from(p).ok())
         .ok_or_else(|| "MariaDB port unavailable".to_string())?;
-    let php_exe = crate::state::find_php_binary(None)
-        .ok_or_else(|| "No PHP runtime with PDO_MySQL installed".to_string())?;
 
     let has_comments = has_table(health, &format!("{}comments", prefix));
     let has_commentmeta = has_table(health, &format!("{}commentmeta", prefix));
@@ -1812,82 +1885,79 @@ fn prune_wc_orders(
     let has_tax_lookup = has_table(health, &format!("{}wc_order_tax_lookup", prefix));
     let has_coupon_lookup = has_table(health, &format!("{}wc_order_coupon_lookup", prefix));
 
-    let script = format!(
-        r#"<?php
-$port = $argv[1];
-$db   = $argv[2];
-$prefix = $argv[3];
-$statusSql = $argv[4];
-$cutoffId = (int)$argv[5];
-try {{
-    $pdo = new PDO("mysql:host=127.0.0.1;port={{$port}};dbname={{$db}};charset=utf8mb4", "root", "");
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $deleted = 0;
-    $idCond = $cutoffId > 0 ? " AND ID < {{$cutoffId}}" : "";
-    while (true) {{
-        $ids = $pdo->query("SELECT ID FROM `{{$prefix}}posts` WHERE post_type IN ('shop_order','shop_order_refund') AND post_status IN ({{$statusSql}}){{$idCond}} ORDER BY ID ASC LIMIT 2000")->fetchAll(PDO::FETCH_COLUMN);
-        if (!$ids || count($ids) === 0) break;
-        $in = implode(',', array_map('intval', $ids));
-        $deleted += $pdo->exec("DELETE FROM `{{$prefix}}postmeta` WHERE post_id IN ({{$in}})");
-        if ({has_comments}) {{
-            if ({has_commentmeta}) {{
-                $deleted += $pdo->exec("DELETE cm FROM `{{$prefix}}commentmeta` cm JOIN `{{$prefix}}comments` c ON c.comment_ID = cm.comment_id WHERE c.comment_post_ID IN ({{$in}})");
-            }}
-            $deleted += $pdo->exec("DELETE FROM `{{$prefix}}comments` WHERE comment_post_ID IN ({{$in}})");
-        }}
-        if ({has_order_items}) {{
-            if ({has_order_itemmeta}) {{
-                $deleted += $pdo->exec("DELETE oim FROM `{{$prefix}}woocommerce_order_itemmeta` oim JOIN `{{$prefix}}woocommerce_order_items` oi ON oi.order_item_id = oim.order_item_id WHERE oi.order_id IN ({{$in}})");
-            }}
-            $deleted += $pdo->exec("DELETE FROM `{{$prefix}}woocommerce_order_items` WHERE order_id IN ({{$in}})");
-        }}
-        if ({has_order_stats}) $deleted += $pdo->exec("DELETE FROM `{{$prefix}}wc_order_stats` WHERE order_id IN ({{$in}})");
-        if ({has_prod_lookup}) $deleted += $pdo->exec("DELETE FROM `{{$prefix}}wc_order_product_lookup` WHERE order_id IN ({{$in}})");
-        if ({has_tax_lookup}) $deleted += $pdo->exec("DELETE FROM `{{$prefix}}wc_order_tax_lookup` WHERE order_id IN ({{$in}})");
-        if ({has_coupon_lookup}) $deleted += $pdo->exec("DELETE FROM `{{$prefix}}wc_order_coupon_lookup` WHERE order_id IN ({{$in}})");
-        $deleted += $pdo->exec("DELETE FROM `{{$prefix}}posts` WHERE ID IN ({{$in}})");
-    }}
-    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => true, 'deleted' => $deleted]);
-}} catch (Throwable $e) {{
-    echo "\n__DOCKPANEL_JSON__" . json_encode(['ok' => false, 'error' => $e->getMessage()]);
-}}
-"#,
-        has_comments = if has_comments { "true" } else { "false" },
-        has_commentmeta = if has_commentmeta { "true" } else { "false" },
-        has_order_items = if has_order_items { "true" } else { "false" },
-        has_order_itemmeta = if has_order_itemmeta { "true" } else { "false" },
-        has_order_stats = if has_order_stats { "true" } else { "false" },
-        has_prod_lookup = if has_prod_lookup { "true" } else { "false" },
-        has_tax_lookup = if has_tax_lookup { "true" } else { "false" },
-        has_coupon_lookup = if has_coupon_lookup { "true" } else { "false" },
-    );
-    let tmp = std::env::temp_dir().join(format!("dockpanel_wc_prune_{}.php", uuid::Uuid::new_v4()));
-    fs::write(&tmp, script).map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new(&php_exe);
-    cmd.arg(&tmp)
-        .arg(port.to_string())
-        .arg(&db.name)
-        .arg(prefix)
-        .arg(&status_list)
-        .arg(cutoff_id.unwrap_or(0).to_string());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let out = cmd.output();
-    let _ = fs::remove_file(&tmp);
-    let output = out.map_err(|e| e.to_string())?;
-    let parsed = parse_php_json_output(&String::from_utf8_lossy(&output.stdout))?;
-    if parsed["ok"].as_bool() == Some(true) {
-        Ok(parsed["deleted"].as_u64().unwrap_or(order_count))
-    } else {
-        Err(parsed["error"]
-            .as_str()
-            .unwrap_or("WooCommerce order cleanup failed")
-            .to_string())
-    }
+    let id_cond = cutoff_id
+        .filter(|&cid| cid > 0)
+        .map(|cid| format!(" AND ID < {cid}"))
+        .unwrap_or_default();
+
+    let deleted = crate::mariadb::with_mysql_conn(port, Some(&db.name), |conn| {
+        let mut total = 0u64;
+        let select_sql = format!(
+            "SELECT ID FROM `{prefix}posts` WHERE post_type IN ('shop_order','shop_order_refund') AND post_status IN ({status_list}){id_cond} ORDER BY ID ASC LIMIT 2000"
+        );
+        loop {
+            let ids: Vec<u64> = conn.query(&select_sql)?;
+            if ids.is_empty() {
+                break;
+            }
+            let in_list = ids
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+
+            let mut run_del = |sql: String| -> Result<(), mysql::Error> {
+                conn.query_drop(sql)?;
+                total = total.saturating_add(conn.affected_rows());
+                Ok(())
+            };
+
+            run_del(format!("DELETE FROM `{prefix}postmeta` WHERE post_id IN ({in_list})"))?;
+            if has_comments {
+                if has_commentmeta {
+                    run_del(format!(
+                        "DELETE cm FROM `{prefix}commentmeta` cm JOIN `{prefix}comments` c ON c.comment_ID = cm.comment_id WHERE c.comment_post_ID IN ({in_list})"
+                    ))?;
+                }
+                run_del(format!(
+                    "DELETE FROM `{prefix}comments` WHERE comment_post_ID IN ({in_list})"
+                ))?;
+            }
+            if has_order_items {
+                if has_order_itemmeta {
+                    run_del(format!(
+                        "DELETE oim FROM `{prefix}woocommerce_order_itemmeta` oim JOIN `{prefix}woocommerce_order_items` oi ON oi.order_item_id = oim.order_item_id WHERE oi.order_id IN ({in_list})"
+                    ))?;
+                }
+                run_del(format!(
+                    "DELETE FROM `{prefix}woocommerce_order_items` WHERE order_id IN ({in_list})"
+                ))?;
+            }
+            if has_order_stats {
+                run_del(format!(
+                    "DELETE FROM `{prefix}wc_order_stats` WHERE order_id IN ({in_list})"
+                ))?;
+            }
+            if has_prod_lookup {
+                run_del(format!(
+                    "DELETE FROM `{prefix}wc_order_product_lookup` WHERE order_id IN ({in_list})"
+                ))?;
+            }
+            if has_tax_lookup {
+                run_del(format!(
+                    "DELETE FROM `{prefix}wc_order_tax_lookup` WHERE order_id IN ({in_list})"
+                ))?;
+            }
+            if has_coupon_lookup {
+                run_del(format!(
+                    "DELETE FROM `{prefix}wc_order_coupon_lookup` WHERE order_id IN ({in_list})"
+                ))?;
+            }
+            run_del(format!("DELETE FROM `{prefix}posts` WHERE ID IN ({in_list})"))?;
+        }
+        Ok(total)
+    })?;
+    Ok(if deleted > 0 { deleted } else { order_count })
 }
 
 pub fn analyze_database_deep_bloat(
@@ -2155,9 +2225,6 @@ mod tests {
 
     #[test]
     fn test_sqlite_query_null_update_delete_lifecycle() {
-        if crate::state::find_php_binary(None).is_none() {
-            return;
-        }
         let temp_dir = std::env::temp_dir().join(format!("dockpanel_sqlite_crud_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&temp_dir).unwrap();
         let db_path = temp_dir.join("test.sqlite");
@@ -2169,9 +2236,57 @@ mod tests {
         let res = run_sqlite_query(&db_path, "-- test comment\nSELECT id, k, v FROM opts").unwrap();
         assert_eq!(res["rows"][0][2], "\\N");
 
-        run_sqlite_query(&db_path, "UPDATE \"opts\" SET \"v\" = 'https://example.test' WHERE \"id\" = '1'").unwrap();
+        let upd = run_sqlite_query(&db_path, "UPDATE \"opts\" SET \"v\" = 'https://example.test' WHERE \"id\" = '1'").unwrap();
+        assert_eq!(upd["affected_rows"], 1);
         let after = run_sqlite_query(&db_path, "SELECT v FROM opts WHERE id = 1").unwrap();
         assert_eq!(after["rows"][0][0], "https://example.test");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_native_sqlite_truncation_and_sql_dump_roundtrip() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_sqlite_dump_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("src.sqlite");
+        let dst_path = temp_dir.join("dst.sqlite");
+
+        // Multi-statement batch + >500 rows to verify truncation flag
+        let mut batch = String::from("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, raw BLOB);");
+        for i in 1..=510 {
+            batch.push_str(&format!("INSERT INTO items (id, label, raw) VALUES ({i}, 'it''s #{i}', X'DEADBEEF');"));
+        }
+        run_sqlite_query(&db_path, &batch).unwrap();
+
+        let sel = run_sqlite_query(&db_path, "SELECT id, label FROM items ORDER BY id").unwrap();
+        assert_eq!(sel["row_count"], 500);
+        assert_eq!(sel["truncated"], true);
+        assert_eq!(sel["rows"][0][1], "it's #1");
+
+        let src_db = LocalDatabase {
+            id: "local:src.sqlite".to_string(),
+            site_id: None,
+            stack_id: None,
+            name: "src".to_string(),
+            engine: "sqlite".to_string(),
+            db_user: "local".to_string(),
+            container_id: None,
+            port: None,
+            created_at: "2026-12-16T00:00:00Z".to_string(),
+            file_path: db_path,
+        };
+        let dump_file = export_sqlite_dump(&src_db).unwrap();
+        assert!(dump_file.ends_with(".sql"));
+
+        let dst_db = LocalDatabase {
+            id: "local:src.sqlite".to_string(),
+            file_path: dst_path.clone(),
+            ..src_db.clone()
+        };
+        import_dump(&dst_db, &dump_file).unwrap();
+
+        let count_res = run_sqlite_query(&dst_path, "SELECT COUNT(*), MIN(label) FROM items").unwrap();
+        assert_eq!(count_res["rows"][0][0], "510");
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
@@ -2190,9 +2305,6 @@ mod tests {
 
     #[test]
     fn test_deep_bloat_analysis_and_wc_order_prune() {
-        if crate::state::find_php_binary(None).is_none() {
-            return;
-        }
         let temp_dir = std::env::temp_dir().join(format!("dockpanel_deep_bloat_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&temp_dir).unwrap();
         let db_path = temp_dir.join("wc_test.sqlite");
