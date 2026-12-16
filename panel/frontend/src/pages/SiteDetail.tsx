@@ -93,6 +93,7 @@ export default function SiteDetail() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteFilesOnDisk, setDeleteFilesOnDisk] = useState(true);
   const [showInstallWpModal, setShowInstallWpModal] = useState(false);
+  const [wpDetected, setWpDetected] = useState(false);
 
   // App Process management
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
@@ -446,6 +447,30 @@ export default function SiteDetail() {
       appLogsAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!id || !site) return;
+    if (site.php_preset === "wordpress") {
+      setWpDetected(true);
+      return;
+    }
+    if (site.runtime !== "php" && site.runtime !== "static") {
+      setWpDetected(false);
+      return;
+    }
+    let cancelled = false;
+    api
+      .get<{ installed?: boolean }>(`/sites/${id}/wordpress`)
+      .then((res) => {
+        if (!cancelled) setWpDetected(Boolean(res?.installed));
+      })
+      .catch(() => {
+        if (!cancelled) setWpDetected(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, site?.id, site?.php_preset, site?.runtime]);
 
   // Desktop live-tail via SSE (pauses cleanly while tab is hidden).
   useEffect(() => {
@@ -1187,7 +1212,7 @@ export default function SiteDetail() {
 
       <SiteSubNav
         siteId={id!}
-        isWordPress={site.php_preset === "wordpress"}
+        isWordPress={site.php_preset === "wordpress" || wpDetected}
         activeSection={activeSiteTab}
         onSelectTab={(tab) => setSearchParams(tab === "wordpress" ? { tab: "wordpress" } : {})}
       />
@@ -3651,7 +3676,7 @@ export default function SiteDetail() {
           <DatabaseImportPanel
             siteId={id!}
             domain={site.domain}
-            isWordPress={site.php_preset === "wordpress"}
+            isWordPress={site.php_preset === "wordpress" || wpDetected}
             targetUrl={buildSiteExternalUrl(site.domain, sslPort || activePort, Boolean(sslPort || site.ssl_enabled))}
             onImported={fetchSite}
             compact={true}

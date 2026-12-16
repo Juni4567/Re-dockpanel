@@ -67,12 +67,12 @@
 ---
 
 ## Milestone 4: WordPress Manager Overhaul (Cloud + Desktop)
-**Status:** Pending
+**Status:** Completed
 
-- [ ] Fix `WordPressToolkit.tsx` broken API contracts (`name` vs `slug`, `update === "available"` vs `update_available`, Cloud `SecurityCheck[]` vs `{ checks }`, Search & Replace output/error display, `bulk_update("all")` 422, `isDesktopApp()` Visit URLs & actions, wire `handleScan`/`scanResults` UI, load Maintenance Mode state).
-- [ ] Fix `WordPress.tsx` broken/placebo controls: delete hardcoded fake substring vulnerability flags and wire real `vuln-scan`; fix inverted Hotlink toggle, `yoast-seo` → `wordpress-seo`, `mitigate_vulns` fix ID (`disable-file-editing`), `Change DB Password` (`ALTER USER` + hide on SQLite), Desktop `file_editing` polarity, broken WP-CLI pills, and `ProvisionLog` error toast handling.
-- [ ] Unify WordPress-in-Sites UX: redirect `/sites/:id/wordpress` → `/sites/:id?tab=wordpress`, update all 5 stale links, auto-detect WP on disk (not only `php_preset === "wordpress"`), and surface Security Audit, Optimize DB, Search & Replace, and live `wp-content/debug.log` viewer inside `WordPressPanel`.
-- [ ] Desktop & Cloud WP Reliability: pin `site.php_version` across all Desktop WP helpers; propagate real install errors (remove fake 6.7.1 fallback); generate 8 distinct CSPRNG salts; fix SQLite `LIKE '\_transient\_%' ESCAPE '\'` & `wp-content/db.php` on `.sqlite` import; read real `$table_prefix`; query wordpress.org API for updates & activate on Install; unify tokenized `wp-config.php` parser; replace stale 2023 CVE table & `.htaccess` checks with real feed + Nginx/router rules; fix Smart Update (`update-safe`) to snapshot files+DB and verify HTTP 200; add 1-click signed-token WP-Admin SSO & live WordPress.org search/rollback.
+- [x] Fix `WordPressToolkit.tsx` broken API contracts (`name` vs `slug`, `update === "available"` vs `update_available`, Cloud `SecurityCheck[]` vs `{ checks }`, Search & Replace output/error display, `bulk_update("all")` 422, `isDesktopApp()` Visit URLs & actions, wire `handleScan`/`scanResults` UI, load Maintenance Mode state).
+- [x] Fix `WordPress.tsx` broken/placebo controls: delete hardcoded fake substring vulnerability flags and wire real `vuln-scan`; fix inverted Hotlink toggle, `yoast-seo` → `wordpress-seo`, `mitigate_vulns` fix ID (`disable-file-editing`), `Change DB Password` (`ALTER USER` + hide on SQLite), Desktop `file_editing` polarity, broken WP-CLI pills, and `ProvisionLog` error toast handling.
+- [x] Unify WordPress-in-Sites UX: redirect `/sites/:id/wordpress` → `/sites/:id?tab=wordpress`, update all 5 stale links, auto-detect WP on disk (not only `php_preset === "wordpress"`), and surface Security Audit, Optimize DB, Search & Replace, and live `wp-content/debug.log` viewer inside `WordPressPanel`.
+- [x] Desktop & Cloud WP Reliability: pin `site.php_version` across all Desktop WP helpers; propagate real install errors (remove fake 6.7.1 fallback); generate 8 distinct CSPRNG salts; fix SQLite `LIKE '\_transient\_%' ESCAPE '\'` & `wp-content/db.php` on `.sqlite` import; read real `$table_prefix`; query wordpress.org API for updates & activate on Install; unify tokenized `wp-config.php` parser; replace stale 2023 CVE table & `.htaccess` checks with real feed + Nginx/router rules; fix Smart Update (`update-safe`) to snapshot files+DB and verify HTTP 200; add 1-click signed-token WP-Admin SSO & live WordPress.org search/rollback.
 
 ---
 

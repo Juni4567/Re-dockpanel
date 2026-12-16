@@ -2070,7 +2070,7 @@ export default function Sites() {
                               {(!site.runtime || site.runtime === "php" || site.runtime === "static") && (
                                 site.php_preset === "wordpress" ? (
                                   <Link
-                                    to={`/sites/${site.id}/wordpress`}
+                                    to={`/sites/${site.id}?tab=wordpress`}
                                     className="p-1.5 rounded hover:bg-dark-700 text-[#38bdf8] transition-colors"
                                     title="Manage WordPress"
                                   >
@@ -2264,7 +2264,7 @@ export default function Sites() {
                               {(!site.runtime || site.runtime === "php" || site.runtime === "static") && (
                                 site.php_preset === "wordpress" ? (
                                   <Link
-                                    to={`/sites/${site.id}/wordpress`}
+                                    to={`/sites/${site.id}?tab=wordpress`}
                                     className="p-1.5 rounded hover:bg-dark-700 text-[#38bdf8] transition-colors"
                                     title="Manage WordPress"
                                   >

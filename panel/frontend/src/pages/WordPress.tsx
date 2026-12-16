@@ -8,6 +8,15 @@ import ProvisionLog from "../components/ProvisionLog";
 import DatabaseImportPanel from "../components/DatabaseImportPanel";
 import { buildSiteExternalUrl } from "../components/PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
+import {
+  buildWpSiteUrl,
+  formatSearchReplaceOutcome,
+  normalizeSecurityChecks,
+  normalizeWpItems,
+  type NormalizedSearchReplaceOutcome,
+  type NormalizedSecurityCheck,
+  type NormalizedWpItem,
+} from "../utils/wordpress";
 
 interface Site {
   id: string;
@@ -34,24 +43,42 @@ interface WpDbInfo {
   table_prefix: string;
 }
 
-interface WpPlugin {
-  name: string;
-  status: string;
-  version: string;
-  update: string;
-  title?: string;
-  auto_update?: string;
-  vulnerable?: boolean;
+type WpPlugin = NormalizedWpItem;
+type WpTheme = NormalizedWpItem;
+
+interface KnownVuln {
+  title: string;
+  severity: string;
+  fixed_in?: string | null;
+  vuln_type?: string;
 }
 
-interface WpTheme {
+interface PluginVulnEntry {
+  slug: string;
   name: string;
-  status: string;
+  installed_version: string;
+  latest_version?: string | null;
+  outdated?: boolean;
+  vulnerabilities: KnownVuln[];
+}
+
+interface VulnScanResponse {
+  domain: string;
+  plugin_vulns: PluginVulnEntry[];
+  total_vulns: number;
+  critical_count: number;
+  high_count: number;
+  scanned_at: string;
+}
+
+interface WpOrgDirectoryItem {
+  slug: string;
+  name: string;
   version: string;
-  update: string;
-  title?: string;
-  auto_update?: string;
-  vulnerable?: boolean;
+  author: string;
+  rating: number;
+  active_installs: number;
+  short_description: string;
 }
 
 interface WpFeaturesStatus {
@@ -89,8 +116,52 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   const [themes, setThemes] = useState<WpTheme[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<"dashboard" | "plugins" | "themes" | "database">("dashboard");
+  const [tab, setTab] = useState<"dashboard" | "plugins" | "themes" | "database" | "security">("dashboard");
   const [busy, setBusy] = useState("");
+
+  // Live vulnerability scan state (replaces legacy hardcoded heuristics)
+  const [vulnScan, setVulnScan] = useState<VulnScanResponse | null>(null);
+  const [scanningVulns, setScanningVulns] = useState(false);
+
+  // One-click WP-Admin SSO login state
+  const [ssoLoggingIn, setSsoLoggingIn] = useState(false);
+
+  // Live WordPress.org directory search for Install Plugin / Theme modals
+  const [wpOrgQuery, setWpOrgQuery] = useState("");
+  const [wpOrgResults, setWpOrgResults] = useState<WpOrgDirectoryItem[]>([]);
+  const [wpOrgSearching, setWpOrgSearching] = useState(false);
+
+  // Version rollback modal state
+  const [rollbackTarget, setRollbackTarget] = useState<{
+    kind: "plugin" | "theme";
+    slug: string;
+    title: string;
+    currentVersion: string;
+  } | null>(null);
+  const [rollbackVersions, setRollbackVersions] = useState<string[]>([]);
+  const [rollbackSelected, setRollbackSelected] = useState("");
+  const [rollbackLoading, setRollbackLoading] = useState(false);
+  const [rollbackApplying, setRollbackApplying] = useState(false);
+
+  // Security & Tools tab state
+  const [securityChecks, setSecurityChecks] = useState<NormalizedSecurityCheck[]>([]);
+  const [securityLoading, setSecurityLoading] = useState(false);
+  const [hardeningBusy, setHardeningBusy] = useState(false);
+  const [optimizingDb, setOptimizingDb] = useState(false);
+  const [optimizeDbMsg, setOptimizeDbMsg] = useState("");
+  const [srSearch, setSrSearch] = useState("");
+  const [srReplace, setSrReplace] = useState("");
+  const [srDryRun, setSrDryRun] = useState(true);
+  const [srRunning, setSrRunning] = useState(false);
+  const [srOutcome, setSrOutcome] = useState<NormalizedSearchReplaceOutcome | null>(null);
+  const [debugLogState, setDebugLogState] = useState<{
+    exists: boolean;
+    size_bytes: number;
+    content: string;
+    path?: string;
+  } | null>(null);
+  const [debugLogLoading, setDebugLogLoading] = useState(false);
+  const [debugLogClearing, setDebugLogClearing] = useState(false);
 
   // Plesk dashboard toggle switches state
   const [siteTitle, setSiteTitle] = useState("WordPress Site");
@@ -274,8 +345,8 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
 
   const loadPlugins = async () => {
     try {
-      const data = await api.get<WpPlugin[]>(`/sites/${id}/wordpress/plugins`);
-      setPlugins(Array.isArray(data) ? data : []);
+      const data = await api.get<unknown>(`/sites/${id}/wordpress/plugins`);
+      setPlugins(normalizeWpItems(data));
     } catch {
       setPlugins([]);
     }
@@ -283,10 +354,220 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
 
   const loadThemes = async () => {
     try {
-      const data = await api.get<WpTheme[]>(`/sites/${id}/wordpress/themes`);
-      setThemes(Array.isArray(data) ? data : []);
+      const data = await api.get<unknown>(`/sites/${id}/wordpress/themes`);
+      setThemes(normalizeWpItems(data));
     } catch {
       setThemes([]);
+    }
+  };
+
+  const loadSecurityChecks = async () => {
+    if (!id) return;
+    setSecurityLoading(true);
+    try {
+      const raw = await api.get<unknown>(`/sites/${id}/wordpress/security-check`);
+      setSecurityChecks(normalizeSecurityChecks(raw));
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "Security check failed");
+    } finally {
+      setSecurityLoading(false);
+    }
+  };
+
+  const runVulnScan = async (silent = false) => {
+    if (!id) return;
+    setScanningVulns(true);
+    try {
+      const res = await api.post<VulnScanResponse>(`/sites/${id}/wordpress/vuln-scan`, {});
+      setVulnScan(res);
+      if (!silent) {
+        showGlobalNotification(
+          res.total_vulns > 0 ? "warn" : "success",
+          res.total_vulns > 0
+            ? `Found ${res.total_vulns} known vulnerability finding(s) (${res.critical_count} critical)`
+            : "Vulnerability scan clean — no known CVEs found"
+        );
+      }
+    } catch (e) {
+      if (!silent) {
+        showGlobalNotification("error", e instanceof Error ? e.message : "Vulnerability scan failed");
+      }
+    } finally {
+      setScanningVulns(false);
+    }
+  };
+
+  const loadDebugLog = async () => {
+    if (!id) return;
+    setDebugLogLoading(true);
+    try {
+      const res = await api.get<{ exists: boolean; size_bytes: number; content: string; path?: string }>(
+        `/sites/${id}/wordpress/debug-log?lines=200`
+      );
+      setDebugLogState(res);
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "Failed to read debug.log");
+    } finally {
+      setDebugLogLoading(false);
+    }
+  };
+
+  const clearDebugLog = async () => {
+    if (!id) return;
+    setDebugLogClearing(true);
+    try {
+      await api.delete(`/sites/${id}/wordpress/debug-log`);
+      showGlobalNotification("success", "Cleared wp-content/debug.log");
+      await loadDebugLog();
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "Failed to clear debug.log");
+    } finally {
+      setDebugLogClearing(false);
+    }
+  };
+
+  const applyHardeningFixes = async (fixes: string[]) => {
+    if (!id || fixes.length === 0) return;
+    setHardeningBusy(true);
+    try {
+      const res = await api.post<Array<{ name: string; applied: boolean; message: string }>>(
+        `/sites/${id}/wordpress/harden`,
+        { fixes }
+      );
+      const list = Array.isArray(res) ? res : [];
+      const applied = list.filter((r) => r.applied).length;
+      const failed = list.filter((r) => !r.applied);
+      if (failed.length === 0) {
+        showGlobalNotification("success", `Applied ${applied} security hardening fix(es)`);
+      } else {
+        showGlobalNotification(
+          "warn",
+          `Applied ${applied}/${list.length} fixes. Failed: ${failed.map((f) => `${f.name} (${f.message})`).join("; ")}`
+        );
+      }
+      await loadSecurityChecks();
+      await loadFeaturesStatus();
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "Hardening failed");
+    } finally {
+      setHardeningBusy(false);
+    }
+  };
+
+  const handleOptimizeDb = async () => {
+    if (!id) return;
+    setOptimizingDb(true);
+    setOptimizeDbMsg("");
+    try {
+      const res = await api.post<{ message?: string; tables_optimized?: number }>(`/sites/${id}/wordpress/optimize-db`, {});
+      const msg = res?.message || `Optimized ${res?.tables_optimized ?? 0} database table(s)`;
+      setOptimizeDbMsg(msg);
+      showGlobalNotification("success", msg);
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "Failed to optimize database");
+    } finally {
+      setOptimizingDb(false);
+    }
+  };
+
+  const handleSearchReplace = async () => {
+    if (!id || !srSearch.trim()) return;
+    setSrRunning(true);
+    setSrOutcome(null);
+    try {
+      const raw = await api.post<Record<string, unknown>>(`/sites/${id}/wordpress/search-replace`, {
+        search: srSearch,
+        replace: srReplace,
+        dry_run: srDryRun,
+      });
+      const outcome = formatSearchReplaceOutcome(raw, srDryRun);
+      setSrOutcome(outcome);
+      if (!outcome.ok) {
+        showGlobalNotification("error", outcome.error || "Search & replace failed");
+      } else {
+        showGlobalNotification(srDryRun ? "info" : "success", outcome.message);
+      }
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "Search & replace failed");
+    } finally {
+      setSrRunning(false);
+    }
+  };
+
+  const searchWpOrg = async (kind: "plugin" | "theme", q: string) => {
+    setWpOrgSearching(true);
+    try {
+      const res = await api.get<{ items?: WpOrgDirectoryItem[] }>(
+        `/wordpress/wporg-search?kind=${kind}&q=${encodeURIComponent(q.trim())}`
+      );
+      setWpOrgResults(Array.isArray(res?.items) ? res.items : []);
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "WordPress.org search failed");
+      setWpOrgResults([]);
+    } finally {
+      setWpOrgSearching(false);
+    }
+  };
+
+  const openRollbackModal = async (kind: "plugin" | "theme", item: WpPlugin | WpTheme) => {
+    setRollbackTarget({
+      kind,
+      slug: item.slug || item.name,
+      title: item.title || item.name,
+      currentVersion: item.version,
+    });
+    setRollbackVersions([]);
+    setRollbackSelected("");
+    setRollbackLoading(true);
+    try {
+      const res = await api.get<{ versions?: string[] }>(
+        `/wordpress/wporg-versions?kind=${kind}&slug=${encodeURIComponent(item.slug || item.name)}`
+      );
+      const versions = Array.isArray(res?.versions) ? res.versions : [];
+      setRollbackVersions(versions);
+      const firstOther = versions.find((v) => v !== item.version) || versions[0] || "";
+      setRollbackSelected(firstOther);
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "Could not load available versions from WordPress.org");
+    } finally {
+      setRollbackLoading(false);
+    }
+  };
+
+  const handleApplyRollback = async () => {
+    if (!id || !rollbackTarget || !rollbackSelected) return;
+    setRollbackApplying(true);
+    try {
+      await api.post(`/sites/${id}/wordpress/${rollbackTarget.kind}/rollback`, {
+        name: rollbackTarget.slug,
+        version: rollbackSelected,
+      });
+      showGlobalNotification(
+        "success",
+        `Rolled back ${rollbackTarget.title} to v${rollbackSelected}`
+      );
+      setRollbackTarget(null);
+      if (rollbackTarget.kind === "plugin") loadPlugins();
+      else loadThemes();
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "Version rollback failed");
+    } finally {
+      setRollbackApplying(false);
+    }
+  };
+
+  const handleSsoLogin = async () => {
+    if (!id || !site) return;
+    setSsoLoggingIn(true);
+    const fallbackUrl = `${buildWpSiteUrl(site.domain, { desktop, sslEnabled: site.ssl_enabled, activePort, sslPort })}/wp-admin/`;
+    try {
+      const res = await api.post<{ login_url?: string }>(`/sites/${id}/wordpress/sso-login`, {});
+      window.open(res?.login_url || fallbackUrl, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      showGlobalNotification("warn", e instanceof Error ? e.message : "SSO unavailable; opening standard wp-admin");
+      window.open(fallbackUrl, "_blank", "noopener,noreferrer");
+    } finally {
+      setSsoLoggingIn(false);
     }
   };
 
@@ -306,6 +587,13 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
         .catch(() => {});
     }
   }, [id, desktop]);
+
+  useEffect(() => {
+    if (tab === "security" && info?.installed) {
+      if (securityChecks.length === 0) loadSecurityChecks();
+      if (!debugLogState) loadDebugLog();
+    }
+  }, [tab, info?.installed]);
 
   const defaultInstallUrl = site?.domain
     ? `${!desktop && site.ssl_enabled ? "https" : "http"}://${site.domain}`
@@ -358,7 +646,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     setBusy(`update-${target}`);
     try {
       if (smartUpdate) {
-        await api.post(`/sites/${id}/wordpress/update-safe`, {});
+        await api.post(`/sites/${id}/wordpress/update-safe`, { target });
         showGlobalNotification("success", `Smart Update: ${target.toUpperCase()} updated with verified health check`);
       } else {
         await api.post(`/sites/${id}/wordpress/update/${target}`, {});
@@ -427,7 +715,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   // Open Plugin Updates Selection Modal
   const openPluginUpdatesModal = () => {
     const updatable = plugins.filter(
-      (p) => p.update === "available" || p.vulnerable || (p as any).update_version
+      (p) => p.update_available || isPluginVulnerable(p)
     );
     const candidates = updatable.length > 0 ? updatable : plugins;
     setSelectedPluginUpdates(new Set(candidates.map((p) => p.name)));
@@ -437,7 +725,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   // Open Theme Updates Selection Modal
   const openThemeUpdatesModal = () => {
     const updatable = themes.filter(
-      (t) => t.update === "available" || t.vulnerable || (t as any).update_version
+      (t) => t.update_available || t.vulnerable
     );
     const candidates = updatable.length > 0 ? updatable : themes;
     setSelectedThemeUpdates(new Set(candidates.map((t) => t.name)));
@@ -654,6 +942,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
       showGlobalNotification("success", res.message || "Mitigations applied");
       loadPlugins();
       loadThemes();
+      runVulnScan(true);
     } catch (e) {
       showGlobalNotification("error", e instanceof Error ? e.message : "Mitigation failed");
     } finally {
@@ -710,15 +999,17 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     }
   };
 
-  // Install custom plugin via slug
-  const handleInstallCustomPlugin = async () => {
-    const slug = newPluginSlug.trim().toLowerCase();
+  // Install custom plugin via slug (from manual slug or WordPress.org search)
+  const handleInstallCustomPlugin = async (overrideSlug?: string) => {
+    const slug = (overrideSlug ?? newPluginSlug).trim().toLowerCase();
     if (!slug) return;
     setInstallingItem(true);
     try {
       await api.post(`/sites/${id}/wordpress/plugin/install`, { name: slug });
-      showGlobalNotification("success", `Plugin "${slug}" installed successfully!`);
+      showGlobalNotification("success", `Plugin "${slug}" installed and activated!`);
       setNewPluginSlug("");
+      setWpOrgQuery("");
+      setWpOrgResults([]);
       setShowInstallPluginModal(false);
       loadPlugins();
     } catch (e) {
@@ -728,15 +1019,17 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     }
   };
 
-  // Install custom theme via slug
-  const handleInstallCustomTheme = async () => {
-    const slug = newThemeSlug.trim().toLowerCase();
+  // Install custom theme via slug (from manual slug or WordPress.org search)
+  const handleInstallCustomTheme = async (overrideSlug?: string) => {
+    const slug = (overrideSlug ?? newThemeSlug).trim().toLowerCase();
     if (!slug) return;
     setInstallingItem(true);
     try {
       await api.post(`/sites/${id}/wordpress/theme/install`, { name: slug });
       showGlobalNotification("success", `Theme "${slug}" installed successfully!`);
       setNewThemeSlug("");
+      setWpOrgQuery("");
+      setWpOrgResults([]);
       setShowInstallThemeModal(false);
       loadThemes();
     } catch (e) {
@@ -746,27 +1039,41 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     }
   };
 
-  // Change DB user password
+  // Change DB user password (real ALTER USER + wp-config.php sync)
   const handleChangeDbPassword = async () => {
-    if (!newDbPassword || !dbInfo?.db_name) return;
+    const trimmed = newDbPassword.trim();
+    if (!trimmed || !dbInfo?.db_name) return;
+    if (trimmed.length < 12) {
+      showGlobalNotification("error", "Database password must be at least 12 characters");
+      return;
+    }
     setChangingDbPass(true);
     try {
-      await api.post(`/sites/${id}/wordpress/cli`, {
-        command: `config set DB_PASSWORD "${newDbPassword}"`,
+      const res = await api.post<{ message?: string }>(`/sites/${id}/wordpress/change-db-password`, {
+        new_password: trimmed,
       });
-      showGlobalNotification("success", "Database credentials updated in wp-config.php");
+      showGlobalNotification("success", res?.message || "Database password rotated and synced in wp-config.php");
       setShowDbUserModal(false);
       setNewDbPassword("");
+      loadDbInfo();
     } catch (e) {
-      showGlobalNotification("error", e instanceof Error ? e.message : "Failed to update db credentials");
+      showGlobalNotification("error", e instanceof Error ? e.message : "Failed to update database password");
     } finally {
       setChangingDbPass(false);
     }
   };
 
-  const vulnerablePluginsCount = plugins.filter(
-    (p) => p.vulnerable || p.name.toLowerCase().includes("contact form") || p.name.toLowerCase().includes("composer")
-  ).length;
+  const vulnBySlug: Record<string, KnownVuln[]> = {};
+  for (const entry of vulnScan?.plugin_vulns ?? []) {
+    if (entry.vulnerabilities?.length) {
+      vulnBySlug[entry.slug.toLowerCase()] = entry.vulnerabilities;
+    }
+  }
+  const getPluginVulns = (p: WpPlugin): KnownVuln[] =>
+    vulnBySlug[(p.slug || p.name).toLowerCase()] ?? [];
+  const isPluginVulnerable = (p: WpPlugin): boolean =>
+    Boolean(p.vulnerable) || getPluginVulns(p).length > 0;
+  const vulnerablePluginsCount = plugins.filter(isPluginVulnerable).length;
 
   if (loading) {
     return (
@@ -863,9 +1170,16 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 <ProvisionLog
                   sseUrl={`/api/services/install/${wpInstallId}/log`}
                   title={`Installing WordPress on ${domain}...`}
-                  onComplete={() => {
+                  onComplete={(ok, errorDetail) => {
                     setWpInstallId(null);
                     setBusy("");
+                    if (ok === false) {
+                      showGlobalNotification(
+                        "error",
+                        errorDetail || "WordPress installation failed. Check the install log for details."
+                      );
+                      return;
+                    }
                     setShowInstall(false);
                     showGlobalNotification("success", `WordPress installed successfully on ${installData.url || defaultInstallUrl}!`);
                     loadData();
@@ -971,17 +1285,18 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 </div>
 
                 <div className="flex items-center gap-3 pt-1">
-                  <a
-                    href={`${desktop ? (sslPort ? buildSiteExternalUrl(domain, sslPort, true) : buildSiteExternalUrl(domain, activePort, false)) : `https://${domain}`}/wp-admin/`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="py-1.5 px-4 bg-accent-600 hover:bg-accent-700 text-white text-xs font-semibold rounded flex items-center justify-center gap-1.5 shadow transition-colors"
+                  <button
+                    type="button"
+                    onClick={handleSsoLogin}
+                    disabled={ssoLoggingIn}
+                    className="py-1.5 px-4 bg-accent-600 hover:bg-accent-700 disabled:opacity-50 text-white text-xs font-semibold rounded flex items-center justify-center gap-1.5 shadow transition-colors"
+                    title="One-click single-use WP-Admin SSO login"
                   >
                     <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
                     </svg>
-                    Log in
-                  </a>
+                    {ssoLoggingIn ? "Signing in..." : "Log in"}
+                  </button>
                   <button
                     onClick={() => setShowSetupModal(true)}
                     className="text-xs text-accent-400 hover:underline font-medium"
@@ -1073,19 +1388,25 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 </a>
               </div>
 
-              {/* 4 Navigation Tabs under Title */}
-              <div className="flex items-center gap-6 border-b border-dark-600">
-                {(["dashboard", "plugins", "themes", "database"] as const).map((t) => (
+              {/* 5 Navigation Tabs under Title */}
+              <div className="flex items-center gap-6 border-b border-dark-600 overflow-x-auto">
+                {([
+                  { key: "dashboard", label: "Dashboard" },
+                  { key: "plugins", label: `Plugins (${plugins.length})` },
+                  { key: "themes", label: `Themes (${themes.length})` },
+                  { key: "database", label: "Database" },
+                  { key: "security", label: "Security & Tools" },
+                ] as const).map((t) => (
                   <button
-                    key={t}
-                    onClick={() => setTab(t)}
-                    className={`pb-2.5 text-sm font-medium transition-colors capitalize relative ${
-                      tab === t
+                    key={t.key}
+                    onClick={() => setTab(t.key)}
+                    className={`pb-2.5 text-sm font-medium transition-colors whitespace-nowrap relative ${
+                      tab === t.key
                         ? "text-rust-400 border-b-2 border-rust-500 font-semibold"
                         : "text-dark-300 hover:text-dark-100"
                     }`}
                   >
-                    {t}
+                    {t.label}
                   </button>
                 ))}
               </div>
@@ -1160,9 +1481,13 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                     <ProvisionLog
                       sseUrl={`/api/services/install/${reinstallInstallId}/log`}
                       title="Re-installing WordPress Core..."
-                      onComplete={() => {
+                      onComplete={(ok, errorDetail) => {
                         setReinstallInstallId(null);
                         setReinstallingCore(false);
+                        if (ok === false) {
+                          showGlobalNotification("error", errorDetail || "WordPress core re-install failed.");
+                          return;
+                        }
                         showGlobalNotification("success", "WordPress core files re-installed cleanly!");
                         loadData();
                       }}
@@ -1191,7 +1516,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         </div>
                         <div className="flex items-center justify-between">
                           <span className="text-dark-300">Plugins</span>
-                          {plugins.some((p) => p.update === "available") || plugins.some((p) => p.vulnerable) ? (
+                          {plugins.some((p) => p.update_available || isPluginVulnerable(p)) ? (
                             <button
                               onClick={openPluginUpdatesModal}
                               className="text-warn-400 hover:underline flex items-center gap-1 font-medium"
@@ -1207,7 +1532,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         </div>
                         <div className="flex items-center justify-between">
                           <span className="text-dark-300">Themes</span>
-                          {themes.some((t) => t.update === "available") || themes.some((t) => t.vulnerable) ? (
+                          {themes.some((t) => t.update_available || t.vulnerable) ? (
                             <button
                               onClick={openThemeUpdatesModal}
                               className="text-warn-400 hover:underline flex items-center gap-1 font-medium"
@@ -1304,6 +1629,21 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         </div>
 
                         <div className="space-y-1.5">
+                          <div className="flex items-center gap-3 flex-wrap">
+                            <button
+                              onClick={() => runVulnScan(false)}
+                              disabled={scanningVulns}
+                              className="text-accent-400 hover:underline flex items-center gap-1 text-xs font-medium disabled:opacity-50"
+                            >
+                              {scanningVulns ? "Scanning CVEs..." : "Scan Vulnerabilities"}
+                            </button>
+                            <button
+                              onClick={() => setTab("security")}
+                              className="text-dark-300 hover:text-dark-100 hover:underline text-xs"
+                            >
+                              Security Audit →
+                            </button>
+                          </div>
                           <button
                             onClick={() => setShowMitigateModal(true)}
                             className="text-warn-400 hover:underline flex items-center gap-1 text-xs"
@@ -1312,13 +1652,6 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                             </svg>
                             Mitigate vulnerabilities {vulnerablePluginsCount > 0 ? `(${vulnerablePluginsCount})` : ""}
-                          </button>
-                          <button
-                            onClick={() => setShowMitigateModal(true)}
-                            className="text-danger-400 hover:underline flex items-center gap-1.5 text-xs"
-                          >
-                            <span className="w-2.5 h-2.5 rounded-full bg-danger-500 inline-block shrink-0" />
-                            Apply critical security measures
                           </button>
                         </div>
 
@@ -1508,12 +1841,14 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                       </thead>
                       <tbody className="divide-y divide-dark-700/60 font-sans">
                         {paginatedPlugins.map((p) => {
-                          const isCriticalVuln = p.name.toLowerCase().includes("contact form 7") || p.name.toLowerCase().includes("mailchimp");
-                          const isVulnerable = p.vulnerable || isCriticalVuln || p.name.toLowerCase().includes("composer") || p.name.toLowerCase().includes("countdown") || p.name.toLowerCase().includes("post fields");
-                          const hasUpdate = p.update === "available" || (p as any).update_version;
+                          const vulns = getPluginVulns(p);
+                          const isCriticalVuln = vulns.some((v) => v.severity === "critical" || v.severity === "high");
+                          const isVulnerable = Boolean(p.vulnerable) || vulns.length > 0;
+                          const vulnTooltip = vulns.map((v) => `[${v.severity.toUpperCase()}] ${v.title}${v.fixed_in ? ` (fixed in ${v.fixed_in})` : ""}`).join("\n");
+                          const hasUpdate = p.update_available;
                           const isAuto = p.auto_update === "on";
                           return (
-                            <tr key={p.name} className="hover:bg-dark-700/20 transition-colors">
+                            <tr key={p.slug || p.name} className="hover:bg-dark-700/20 transition-colors">
                               <td className="p-3">
                                 <input
                                   type="checkbox"
@@ -1530,18 +1865,18 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                               <td className="p-3">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <span className="font-medium text-dark-100">{p.title || p.name} {p.version}</span>
-                                  <span className="text-dark-400 hover:text-dark-200 cursor-pointer" title={`Plugin Slug: ${p.name}`}>ⓘ</span>
+                                  <span className="text-dark-400 hover:text-dark-200 cursor-pointer" title={`Plugin Slug: ${p.slug || p.name}`}>ⓘ</span>
                                   {isCriticalVuln ? (
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-danger-400">
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-danger-400" title={vulnTooltip}>
                                       <span className="w-2.5 h-2.5 rounded-full bg-danger-500 inline-block shrink-0" />
-                                      Vulnerable
+                                      Vulnerable ({vulns.length})
                                     </span>
                                   ) : isVulnerable ? (
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warn-400">
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warn-400" title={vulnTooltip || "Known vulnerability detected"}>
                                       <svg className="w-3.5 h-3.5 text-warn-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                                       </svg>
-                                      Vulnerable
+                                      Vulnerable{vulns.length > 0 ? ` (${vulns.length})` : ""}
                                     </span>
                                   ) : null}
                                 </div>
@@ -1572,15 +1907,25 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                                 </button>
                               </td>
                               <td className="p-3">
-                                {hasUpdate ? (
+                                <div className="flex items-center gap-2">
+                                  {hasUpdate ? (
+                                    <button
+                                      onClick={() => handlePluginAction(p.name, "update")}
+                                      disabled={busy.startsWith("plugin-")}
+                                      className="text-accent-400 hover:underline font-medium text-xs"
+                                    >
+                                      Update{p.latest_version ? ` → ${p.latest_version}` : ""}
+                                    </button>
+                                  ) : null}
                                   <button
-                                    onClick={() => handlePluginAction(p.name, "update")}
+                                    onClick={() => openRollbackModal("plugin", p)}
                                     disabled={busy.startsWith("plugin-")}
-                                    className="text-accent-400 hover:underline font-medium text-xs"
+                                    className="text-dark-400 hover:text-dark-100 text-[11px] font-mono"
+                                    title="Switch or roll back plugin to a specific WordPress.org version"
                                   >
-                                    Updates
+                                    Rollback
                                   </button>
-                                ) : null}
+                                </div>
                               </td>
                               <td className="p-3 text-right">
                                 <button
@@ -1719,9 +2064,9 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                       <tbody className="divide-y divide-dark-700/60 font-sans">
                         {filteredThemes.map((t) => {
                           const isAuto = t.auto_update === "on";
-                          const isVuln = t.vulnerable || t.name.toLowerCase().includes("brooklyn");
+                          const isVuln = Boolean(t.vulnerable);
                           const isActive = t.status === "active";
-                          const hasUpdate = t.update === "available" || (t as any).update_version;
+                          const hasUpdate = t.update_available;
                           return (
                             <tr key={t.name} className="hover:bg-dark-700/20 transition-colors">
                               <td className="p-3">
@@ -1790,15 +2135,25 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                                 </button>
                               </td>
                               <td className="p-3">
-                                {hasUpdate ? (
+                                <div className="flex items-center gap-2">
+                                  {hasUpdate ? (
+                                    <button
+                                      onClick={() => handleThemeAction(t.name, "update")}
+                                      disabled={busy.startsWith("theme-")}
+                                      className="text-accent-400 hover:underline font-medium text-xs"
+                                    >
+                                      Update{t.latest_version ? ` → ${t.latest_version}` : ""}
+                                    </button>
+                                  ) : null}
                                   <button
-                                    onClick={() => handleThemeAction(t.name, "update")}
+                                    onClick={() => openRollbackModal("theme", t)}
                                     disabled={busy.startsWith("theme-")}
-                                    className="text-accent-400 hover:underline font-medium text-xs"
+                                    className="text-dark-400 hover:text-dark-100 text-[11px] font-mono"
+                                    title="Switch or roll back theme to a specific WordPress.org version"
                                   >
-                                    Updates
+                                    Rollback
                                   </button>
-                                ) : null}
+                                </div>
                               </td>
                               <td className="p-3 text-right">
                                 {!isActive && (
@@ -1864,12 +2219,16 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                       <span className="text-dark-300">Database user name</span>
                       <div className="col-span-2 flex items-center gap-2">
                         <span className="font-mono text-dark-100">{dbInfo?.db_user || "wp_user"}</span>
-                        <button
-                          onClick={() => setShowDbUserModal(true)}
-                          className="text-xs text-accent-400 hover:underline"
-                        >
-                          [change]
-                        </button>
+                        {dbInfo?.db_engine === "sqlite" ? (
+                          <span className="text-[11px] text-dark-400 font-mono">(SQLite — file-based, no password)</span>
+                        ) : (
+                          <button
+                            onClick={() => setShowDbUserModal(true)}
+                            className="text-xs text-accent-400 hover:underline"
+                          >
+                            [change]
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1898,6 +2257,250 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         loadDbInfo();
                       }}
                     />
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 5: SECURITY & TOOLS */}
+              {tab === "security" && (
+                <div className="space-y-5">
+                  {/* Security Hardening Audit */}
+                  <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-4">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div>
+                        <h2 className="text-sm font-bold text-dark-50">Security Hardening Audit</h2>
+                        <p className="text-xs text-dark-400 mt-0.5">
+                          Inspect wp-config.php, upload PHP blocking, file permissions, and auto-updates.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {securityChecks.some((c) => c.status !== "pass" && c.auto_fixable) && (
+                          <button
+                            onClick={() =>
+                              applyHardeningFixes(
+                                securityChecks
+                                  .filter((c) => c.status !== "pass" && c.auto_fixable)
+                                  .map((c) => c.name)
+                              )
+                            }
+                            disabled={hardeningBusy}
+                            className="px-3 py-1.5 bg-accent-600 hover:bg-accent-700 text-white rounded text-xs font-medium disabled:opacity-50"
+                          >
+                            {hardeningBusy ? "Applying..." : "Fix All Auto-Fixable"}
+                          </button>
+                        )}
+                        <button
+                          onClick={loadSecurityChecks}
+                          disabled={securityLoading}
+                          className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium disabled:opacity-50"
+                        >
+                          {securityLoading ? "Checking..." : "Re-check"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {securityLoading && securityChecks.length === 0 ? (
+                      <div className="text-xs text-dark-400 py-4 text-center">Running security audit...</div>
+                    ) : securityChecks.length === 0 ? (
+                      <div className="text-xs text-dark-400 py-4 text-center">No security checks loaded yet.</div>
+                    ) : (
+                      <div className="divide-y divide-dark-700 border border-dark-700 rounded-lg overflow-hidden">
+                        {securityChecks.map((check) => (
+                          <div key={check.name} className="flex items-center gap-3 px-3.5 py-2.5 bg-dark-900/40">
+                            <span
+                              className={`text-xs font-mono uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                                check.status === "pass"
+                                  ? "bg-rust-500/15 text-rust-400"
+                                  : check.status === "warning"
+                                  ? "bg-warn-500/15 text-warn-400"
+                                  : "bg-danger-500/15 text-danger-400"
+                              }`}
+                            >
+                              {check.status}
+                            </span>
+                            <div className="flex-1 min-w-0">
+                              <div className="text-xs font-medium text-dark-100">{check.label}</div>
+                              {check.description && (
+                                <div className="text-[11px] text-dark-400">{check.description}</div>
+                              )}
+                            </div>
+                            {check.status !== "pass" && check.auto_fixable && (
+                              <button
+                                onClick={() => applyHardeningFixes([check.name])}
+                                disabled={hardeningBusy}
+                                className="px-2.5 py-1 bg-accent-600 hover:bg-accent-700 text-white rounded text-xs font-medium disabled:opacity-50 shrink-0"
+                              >
+                                Fix
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Live Plugin Vulnerability Scanner */}
+                  <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div>
+                        <h2 className="text-sm font-bold text-dark-50">Live Plugin Vulnerability Scan</h2>
+                        <p className="text-xs text-dark-400 mt-0.5">
+                          Queries the live WPVulnerability CVE feed against installed plugin versions.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => runVulnScan(false)}
+                        disabled={scanningVulns}
+                        className="px-3 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+                      >
+                        {scanningVulns ? "Scanning..." : "Run CVE Scan"}
+                      </button>
+                    </div>
+                    {vulnScan && (
+                      <div className="space-y-2">
+                        {vulnScan.total_vulns === 0 ? (
+                          <div className="px-3 py-2 bg-rust-500/10 border border-rust-500/20 rounded text-xs text-rust-400 font-mono">
+                            ✓ Clean — 0 known vulnerabilities across installed plugins.
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {vulnScan.plugin_vulns
+                              .filter((p) => p.vulnerabilities?.length > 0)
+                              .map((p) => (
+                                <div key={p.slug} className="p-3 bg-danger-500/10 border border-danger-500/20 rounded space-y-1">
+                                  <div className="text-xs font-semibold text-dark-50 font-mono">
+                                    {p.name || p.slug} v{p.installed_version}
+                                  </div>
+                                  {p.vulnerabilities.map((v, i) => (
+                                    <div key={i} className="text-xs text-danger-300 flex items-center gap-2 flex-wrap">
+                                      <span className="uppercase font-mono text-[10px] px-1.5 py-0.5 rounded bg-danger-500/20 text-danger-300">
+                                        {v.severity}
+                                      </span>
+                                      <span>{v.title}</span>
+                                      {v.fixed_in && (
+                                        <span className="text-dark-400 font-mono text-[11px]">
+                                          (fixed in {v.fixed_in})
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Optimize DB + Search & Replace */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-3">
+                      <h3 className="text-sm font-bold text-dark-50">Optimize Database</h3>
+                      <p className="text-xs text-dark-400">
+                        Defragments and compacts WordPress tables (OPTIMIZE TABLE / SQLite VACUUM).
+                      </p>
+                      {optimizeDbMsg && (
+                        <div className="px-3 py-2 bg-rust-500/10 border border-rust-500/20 rounded text-xs font-mono text-rust-300">
+                          {optimizeDbMsg}
+                        </div>
+                      )}
+                      <button
+                        onClick={handleOptimizeDb}
+                        disabled={optimizingDb}
+                        className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+                      >
+                        {optimizingDb ? "Optimizing..." : "Optimize Database Tables"}
+                      </button>
+                    </div>
+
+                    <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-3">
+                      <h3 className="text-sm font-bold text-dark-50">Search & Replace (Serialized-Safe)</h3>
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          value={srSearch}
+                          onChange={(e) => setSrSearch(e.target.value)}
+                          placeholder="Search string (e.g. http://old.test)"
+                          className="w-full px-3 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs text-dark-100 font-mono outline-none focus:border-rust-500"
+                        />
+                        <input
+                          type="text"
+                          value={srReplace}
+                          onChange={(e) => setSrReplace(e.target.value)}
+                          placeholder="Replace with (e.g. https://new.com)"
+                          className="w-full px-3 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs text-dark-100 font-mono outline-none focus:border-rust-500"
+                        />
+                        <label className="flex items-center gap-2 text-xs text-dark-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={srDryRun}
+                            onChange={(e) => setSrDryRun(e.target.checked)}
+                            className="rounded border-dark-500 bg-dark-800 text-rust-500"
+                          />
+                          Dry run (preview without modifying database)
+                        </label>
+                      </div>
+                      {srOutcome && (
+                        <div
+                          className={`p-2.5 rounded border text-xs font-mono space-y-1 ${
+                            srOutcome.ok
+                              ? "bg-dark-900/70 border-dark-700 text-dark-200"
+                              : "bg-danger-500/10 border-danger-500/20 text-danger-400"
+                          }`}
+                        >
+                          <div>{srOutcome.message}</div>
+                          {srOutcome.output && (
+                            <pre className="whitespace-pre-wrap max-h-36 overflow-y-auto text-[11px] text-dark-300">
+                              {srOutcome.output}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+                      <button
+                        onClick={handleSearchReplace}
+                        disabled={srRunning || !srSearch.trim()}
+                        className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+                      >
+                        {srRunning ? "Running..." : srDryRun ? "Preview (Dry Run)" : "Run Search & Replace"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Live wp-content/debug.log Viewer */}
+                  <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-dark-50">wp-content/debug.log</h3>
+                        <p className="text-xs text-dark-400 mt-0.5">
+                          {debugLogState?.exists
+                            ? `Showing latest 200 lines (${Math.max(1, Math.round((debugLogState.size_bytes || 0) / 1024))} KB)`
+                            : "No wp-content/debug.log file exists yet (enable WP_DEBUG_LOG to record PHP errors)."}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={loadDebugLog}
+                          disabled={debugLogLoading}
+                          className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium disabled:opacity-50"
+                        >
+                          {debugLogLoading ? "Loading..." : "Refresh"}
+                        </button>
+                        <button
+                          onClick={clearDebugLog}
+                          disabled={debugLogClearing || !debugLogState?.exists}
+                          className="px-3 py-1.5 bg-danger-500/15 hover:bg-danger-500/25 text-danger-400 border border-danger-500/20 rounded text-xs font-medium disabled:opacity-40"
+                        >
+                          {debugLogClearing ? "Clearing..." : "Clear Log"}
+                        </button>
+                      </div>
+                    </div>
+                    <pre className="bg-dark-950 border border-dark-700 rounded-lg p-3 text-[11px] font-mono text-dark-200 max-h-64 overflow-y-auto whitespace-pre-wrap">
+                      {debugLogState?.content
+                        ? debugLogState.content
+                        : debugLogLoading
+                        ? "Reading wp-content/debug.log..."
+                        : "(debug.log is empty)"}
+                    </pre>
                   </div>
                 </div>
               )}
@@ -1939,8 +2542,19 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 </button>
                 <span className="text-[10px]">🔒</span>
                 <span className="text-dark-200">Smart Update</span>
-                <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="Deep visual AI & health comparison before updating">ⓘ</span>
+                <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="Snapshots files + database before updating and automatically rolls back if HTTP health checks fail">ⓘ</span>
               </label>
+              <button
+                onClick={() => handleUpdate("all")}
+                disabled={busy.startsWith("update-")}
+                className="px-2.5 py-1 bg-rust-500/20 hover:bg-rust-500/30 text-rust-400 rounded text-xs font-medium disabled:opacity-50 transition-colors"
+              >
+                {busy === "update-all"
+                  ? "Updating..."
+                  : smartUpdate
+                  ? "Run Smart Update"
+                  : "Update All"}
+              </button>
             </div>
 
             <div className="flex items-center gap-4 flex-wrap">
@@ -2103,7 +2717,8 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 "plugin list",
                 "theme list",
                 "cache flush",
-                "db check",
+                "transient delete --all",
+                "option get siteurl",
                 "user list",
                 "core verify-checksums",
               ].map((cmd) => (
@@ -2293,9 +2908,13 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
               <ProvisionLog
                 sseUrl={`/api/services/install/${reinstallInstallId}/log`}
                 title="Re-installing WordPress Core..."
-                onComplete={() => {
+                onComplete={(ok, errorDetail) => {
                   setReinstallInstallId(null);
                   setReinstallingCore(false);
+                  if (ok === false) {
+                    showGlobalNotification("error", errorDetail || "WordPress core re-install failed.");
+                    return;
+                  }
                   showGlobalNotification("success", "WordPress core files re-installed cleanly!");
                   handleCheckIntegrity();
                   loadData();
@@ -2792,7 +3411,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
               </button>
               <button
                 onClick={() => {
-                  handleToggleFeature("hotlink_protection", hotlinkProtect);
+                  handleToggleFeature("hotlink_protection", !hotlinkProtect);
                   setShowHotlinkModal(false);
                 }}
                 className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
@@ -2807,16 +3426,58 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
       {/* Install Plugin Modal */}
       {showInstallPluginModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-md w-full p-6 space-y-4 shadow-xl">
+          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-lg w-full p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-dark-50">Install WordPress Plugin</h3>
               <button onClick={() => setShowInstallPluginModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
             </div>
             <p className="text-xs text-dark-300">
-              Enter the plugin slug from WordPress.org to download and install.
+              Search the WordPress.org Plugin Directory or enter a plugin slug directly.
             </p>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={wpOrgQuery}
+                onChange={(e) => setWpOrgQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") searchWpOrg("plugin", wpOrgQuery);
+                }}
+                placeholder="Search WordPress.org plugins (e.g. seo, cache, forms)..."
+                className="flex-1 px-3 py-2 bg-dark-900 border border-dark-600 rounded text-xs text-dark-100 outline-none focus:border-rust-500"
+              />
+              <button
+                type="button"
+                onClick={() => searchWpOrg("plugin", wpOrgQuery)}
+                disabled={wpOrgSearching}
+                className="px-3 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium disabled:opacity-50"
+              >
+                {wpOrgSearching ? "Searching..." : "Search"}
+              </button>
+            </div>
+            {wpOrgResults.length > 0 && (
+              <div className="max-h-52 overflow-y-auto divide-y divide-dark-700 border border-dark-700 rounded bg-dark-900/60">
+                {wpOrgResults.map((item) => (
+                  <div key={item.slug} className="p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-dark-100 truncate">
+                        {item.name} <span className="font-mono text-dark-400">v{item.version}</span>
+                      </div>
+                      <div className="text-[11px] text-dark-400 truncate">{item.short_description || item.slug}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={installingItem}
+                      onClick={() => handleInstallCustomPlugin(item.slug)}
+                      className="shrink-0 px-2.5 py-1 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+                    >
+                      Install
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Plugin Slug</label>
+              <label className="block text-xs font-medium text-dark-200 mb-1">Or Install by Plugin Slug</label>
               <input
                 type="text"
                 value={newPluginSlug}
@@ -2828,7 +3489,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
             <div className="space-y-1.5">
               <div className="text-[11px] text-dark-400 font-mono">Popular suggestions:</div>
               <div className="flex flex-wrap gap-1.5">
-                {["classic-editor", "contact-form-7", "woocommerce", "elementor", "yoast-seo", "wordfence"].map((s) => (
+                {["classic-editor", "contact-form-7", "woocommerce", "elementor", "wordpress-seo", "wordfence"].map((s) => (
                   <button
                     key={s}
                     type="button"
@@ -2848,7 +3509,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 Cancel
               </button>
               <button
-                onClick={handleInstallCustomPlugin}
+                onClick={() => handleInstallCustomPlugin()}
                 disabled={installingItem || !newPluginSlug.trim()}
                 className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
               >
@@ -2862,16 +3523,58 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
       {/* Install Theme Modal */}
       {showInstallThemeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-md w-full p-6 space-y-4 shadow-xl">
+          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-lg w-full p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-dark-50">Install WordPress Theme</h3>
               <button onClick={() => setShowInstallThemeModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
             </div>
             <p className="text-xs text-dark-300">
-              Enter the theme slug from WordPress.org to download and install.
+              Search the WordPress.org Theme Directory or enter a theme slug directly.
             </p>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={wpOrgQuery}
+                onChange={(e) => setWpOrgQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") searchWpOrg("theme", wpOrgQuery);
+                }}
+                placeholder="Search WordPress.org themes (e.g. astra, starter, blog)..."
+                className="flex-1 px-3 py-2 bg-dark-900 border border-dark-600 rounded text-xs text-dark-100 outline-none focus:border-rust-500"
+              />
+              <button
+                type="button"
+                onClick={() => searchWpOrg("theme", wpOrgQuery)}
+                disabled={wpOrgSearching}
+                className="px-3 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium disabled:opacity-50"
+              >
+                {wpOrgSearching ? "Searching..." : "Search"}
+              </button>
+            </div>
+            {wpOrgResults.length > 0 && (
+              <div className="max-h-52 overflow-y-auto divide-y divide-dark-700 border border-dark-700 rounded bg-dark-900/60">
+                {wpOrgResults.map((item) => (
+                  <div key={item.slug} className="p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-dark-100 truncate">
+                        {item.name} <span className="font-mono text-dark-400">v{item.version}</span>
+                      </div>
+                      <div className="text-[11px] text-dark-400 truncate">{item.short_description || item.slug}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={installingItem}
+                      onClick={() => handleInstallCustomTheme(item.slug)}
+                      className="shrink-0 px-2.5 py-1 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+                    >
+                      Install
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Theme Slug</label>
+              <label className="block text-xs font-medium text-dark-200 mb-1">Or Install by Theme Slug</label>
               <input
                 type="text"
                 value={newThemeSlug}
@@ -2903,11 +3606,73 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 Cancel
               </button>
               <button
-                onClick={handleInstallCustomTheme}
+                onClick={() => handleInstallCustomTheme()}
                 disabled={installingItem || !newThemeSlug.trim()}
                 className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
               >
                 {installingItem ? "Installing..." : "Install Theme"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Version Rollback Modal */}
+      {rollbackTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
+          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-dark-50">
+                Rollback {rollbackTarget.kind === "plugin" ? "Plugin" : "Theme"} Version
+              </h3>
+              <button onClick={() => setRollbackTarget(null)} className="text-dark-400 hover:text-dark-100">✕</button>
+            </div>
+            <div className="text-xs text-dark-300 space-y-1">
+              <div>
+                Target: <span className="font-mono text-dark-100">{rollbackTarget.title}</span> ({rollbackTarget.slug})
+              </div>
+              <div>
+                Currently installed: <span className="font-mono text-dark-100">v{rollbackTarget.currentVersion}</span>
+              </div>
+            </div>
+            {rollbackLoading ? (
+              <div className="py-4 text-center text-xs text-dark-400">
+                Fetching release versions from WordPress.org...
+              </div>
+            ) : rollbackVersions.length === 0 ? (
+              <div className="py-4 text-center text-xs text-warn-400">
+                No WordPress.org release history found for this slug (custom/premium package).
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-medium text-dark-200 mb-1">Select Target Version</label>
+                <select
+                  value={rollbackSelected}
+                  onChange={(e) => setRollbackSelected(e.target.value)}
+                  className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
+                >
+                  {rollbackVersions.map((ver) => (
+                    <option key={ver} value={ver}>
+                      v{ver}{ver === rollbackTarget.currentVersion ? " (installed)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
+              <button
+                onClick={() => setRollbackTarget(null)}
+                disabled={rollbackApplying}
+                className="px-4 py-2 bg-dark-700 text-dark-200 rounded text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleApplyRollback}
+                disabled={rollbackApplying || !rollbackSelected || rollbackVersions.length === 0}
+                className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+              >
+                {rollbackApplying ? "Rolling back..." : `Install v${rollbackSelected || "..."}`}
               </button>
             </div>
           </div>
@@ -2933,11 +3698,14 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
               </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">New Database Password</label>
+              <label className="block text-xs font-medium text-dark-200 mb-1">
+                New Database Password <span className="text-dark-400 font-normal">(min 12 chars: letters, digits, - or _)</span>
+              </label>
               <input
                 type="password"
                 value={newDbPassword}
                 onChange={(e) => setNewDbPassword(e.target.value)}
+                placeholder="At least 12 characters"
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
               />
             </div>
@@ -3013,7 +3781,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
             {/* Plugin candidate list */}
             {(() => {
               const updatable = plugins.filter(
-                (p) => p.update === "available" || p.vulnerable || (p as any).update_version
+                (p) => p.update_available || isPluginVulnerable(p)
               );
               const displayList = updatable.length > 0 ? updatable : plugins;
               const allChecked = displayList.length > 0 && displayList.every((p) => selectedPluginUpdates.has(p.name));
@@ -3034,14 +3802,14 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                       <span>Select All ({selectedPluginUpdates.size} of {displayList.length})</span>
                     </label>
                     <span className="text-dark-400 text-[11px]">
-                      {displayList.filter((p) => p.vulnerable).length} vulnerable
+                      {displayList.filter(isPluginVulnerable).length} vulnerable
                     </span>
                   </div>
 
                   <div className="max-h-60 overflow-y-auto space-y-1.5 border border-dark-700 rounded-lg p-2 bg-dark-900/60 divide-y divide-dark-800">
                     {displayList.map((p) => {
                       const isChecked = selectedPluginUpdates.has(p.name);
-                      const isVuln = p.vulnerable || p.name.toLowerCase().includes("contact form") || p.name.toLowerCase().includes("composer") || p.name.toLowerCase().includes("mailchimp");
+                      const isVuln = isPluginVulnerable(p);
                       return (
                         <label
                           key={p.name}
@@ -3164,7 +3932,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
             {/* Theme candidate list */}
             {(() => {
               const updatable = themes.filter(
-                (t) => t.update === "available" || t.vulnerable || (t as any).update_version
+                (t) => t.update_available || t.vulnerable
               );
               const displayList = updatable.length > 0 ? updatable : themes;
               const allChecked = displayList.length > 0 && displayList.every((t) => selectedThemeUpdates.has(t.name));
@@ -3192,7 +3960,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                   <div className="max-h-60 overflow-y-auto space-y-1.5 border border-dark-700 rounded-lg p-2 bg-dark-900/60 divide-y divide-dark-800">
                     {displayList.map((t) => {
                       const isChecked = selectedThemeUpdates.has(t.name);
-                      const isVuln = t.vulnerable || t.name.toLowerCase().includes("brooklyn");
+                      const isVuln = Boolean(t.vulnerable);
                       return (
                         <label
                           key={t.name}

@@ -6,6 +6,15 @@ import SiteThumbnail from "../components/SiteThumbnail";
 import SiteFavicon from "../components/SiteFavicon";
 import { showGlobalNotification } from "../context/NotificationContext";
 import ConfirmDialog from "../components/ConfirmDialog";
+import { isDesktopApp } from "../utils/desktop";
+import {
+  buildWpSiteUrl,
+  formatSearchReplaceOutcome,
+  normalizeSecurityChecks,
+  normalizeWpItems,
+  type NormalizedSearchReplaceOutcome,
+  type NormalizedWpItem,
+} from "../utils/wordpress";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -13,6 +22,7 @@ interface WPSite {
   site_id: string;
   domain: string;
   wp_version: string;
+  ssl_enabled?: boolean;
   update_available: boolean;
   vulns: number;
   critical_vulns: number;
@@ -93,28 +103,8 @@ interface HardenResult {
   message: string;
 }
 
-interface WPPlugin {
-  name: string;
-  slug: string;
-  version: string;
-  description?: string;
-  status: "active" | "inactive";
-  update_available: boolean;
-  latest_version?: string;
-  author?: string;
-  plugin_uri?: string;
-}
-
-interface WPTheme {
-  name: string;
-  slug: string;
-  version: string;
-  description?: string;
-  status: "active" | "inactive";
-  update_available: boolean;
-  latest_version?: string;
-  author?: string;
-}
+type WPPlugin = NormalizedWpItem;
+type WPTheme = NormalizedWpItem;
 
 // ─── Spinner ──────────────────────────────────────────────────────────────────
 
@@ -168,8 +158,8 @@ function PluginsTab({ sites }: { sites: WPSite[] }) {
     if (!id) return;
     setLoading(true);
     try {
-      const data = await api.get<WPPlugin[]>(`/sites/${id}/wordpress/plugins`);
-      setPlugins(Array.isArray(data) ? data : []);
+      const data = await api.get<unknown>(`/sites/${id}/wordpress/plugins`);
+      setPlugins(normalizeWpItems(data));
     } catch (e) {
       showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to load plugins");
       setPlugins([]);
@@ -319,7 +309,10 @@ function PluginsTab({ sites }: { sites: WPSite[] }) {
                       </span>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="text-dark-50 font-medium">{plugin.name}</div>
+                      <div className="text-dark-50 font-medium">{plugin.title || plugin.name}</div>
+                      {plugin.slug && plugin.slug !== plugin.title && (
+                        <div className="text-[11px] font-mono text-dark-400">{plugin.slug}</div>
+                      )}
                       {plugin.description && (
                         <div className="text-xs text-dark-400 mt-0.5 max-w-xs truncate">{plugin.description}</div>
                       )}
@@ -405,8 +398,8 @@ function ThemesTab({ sites }: { sites: WPSite[] }) {
     if (!id) return;
     setLoading(true);
     try {
-      const data = await api.get<WPTheme[]>(`/sites/${id}/wordpress/themes`);
-      setThemes(Array.isArray(data) ? data : []);
+      const data = await api.get<unknown>(`/sites/${id}/wordpress/themes`);
+      setThemes(normalizeWpItems(data));
     } catch (e) {
       showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to load themes");
       setThemes([]);
@@ -535,7 +528,10 @@ function ThemesTab({ sites }: { sites: WPSite[] }) {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <div className="text-dark-50 font-medium">{theme.name}</div>
+                      <div className="text-dark-50 font-medium">{theme.title || theme.name}</div>
+                      {theme.slug && theme.slug !== theme.title && (
+                        <div className="text-[11px] font-mono text-dark-400">{theme.slug}</div>
+                      )}
                       {theme.description && (
                         <div className="text-xs text-dark-400 mt-0.5 max-w-xs truncate">{theme.description}</div>
                       )}
@@ -619,13 +615,6 @@ function ThemesTab({ sites }: { sites: WPSite[] }) {
 
 // ─── ToolsTab ─────────────────────────────────────────────────────────────────
 
-interface SearchReplaceResult {
-  matches?: number;
-  replacements?: number;
-  dry_run?: boolean;
-  message?: string;
-}
-
 interface OptimizeResult {
   tables_optimized?: number;
   message?: string;
@@ -651,7 +640,7 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
   const [srReplace, setSrReplace] = useState("");
   const [srDryRun, setSrDryRun] = useState(true);
   const [srLoading, setSrLoading] = useState(false);
-  const [srResult, setSrResult] = useState<SearchReplaceResult | null>(null);
+  const [srResult, setSrResult] = useState<NormalizedSearchReplaceOutcome | null>(null);
 
   // Reset admin password
   const [newPassword, setNewPassword] = useState("");
@@ -659,13 +648,26 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
   const [resetLoading, setResetLoading] = useState(false);
   const [confirmResetPassword, setConfirmResetPassword] = useState(false);
 
-  // Reset per-site state when site changes
+  // Reset per-site state and load live maintenance mode status when site changes
   useEffect(() => {
     setMaintenanceEnabled(null);
     setLastClearedAt(null);
     setOptimizeResult(null);
     setSrResult(null);
     setNewPassword("");
+    if (!siteId) return;
+    let cancelled = false;
+    api
+      .get<{ maintenance_mode?: boolean }>(`/sites/${siteId}/wordpress/features-status`)
+      .then((feat) => {
+        if (!cancelled && typeof feat?.maintenance_mode === "boolean") {
+          setMaintenanceEnabled(feat.maintenance_mode);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [siteId]);
 
   const siteDomain = sites.find((s) => s.site_id === siteId)?.domain;
@@ -741,19 +743,20 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
     setSrLoading(true);
     setSrResult(null);
     try {
-      const res = await api.post<SearchReplaceResult>(`/sites/${siteId}/wordpress/search-replace`, {
+      const raw = await api.post<Record<string, unknown>>(`/sites/${siteId}/wordpress/search-replace`, {
         search: srSearch,
         replace: srReplace,
         dry_run: srDryRun,
       });
-      setSrResult(res);
-      if (srDryRun) {
-        showGlobalNotification("info", `Dry run complete — ${res.matches ?? 0} match(es) found`, "Search & Replace", undefined, {
+      const outcome = formatSearchReplaceOutcome(raw, srDryRun);
+      setSrResult(outcome);
+      if (!outcome.ok) {
+        showGlobalNotification("error", outcome.error || "Search & replace failed", "Search & Replace Error", undefined, {
           category: "site",
           target: siteDomain,
         });
       } else {
-        showGlobalNotification("success", `Search & replace complete — ${res.replacements ?? 0} replacement(s) made`, "Search & Replace", undefined, {
+        showGlobalNotification(srDryRun ? "info" : "success", outcome.message, "Search & Replace", undefined, {
           category: "site",
           target: siteDomain,
         });
@@ -978,11 +981,19 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
           </div>
 
           {srResult && (
-            <div className="mb-3 px-3 py-2 bg-dark-700 rounded text-xs font-mono text-dark-200">
-              {srResult.dry_run
-                ? `Dry run: ${srResult.matches ?? 0} match(es) found`
-                : `${srResult.replacements ?? 0} replacement(s) made`}
-              {srResult.message && <span className="ml-2 text-dark-400">— {srResult.message}</span>}
+            <div
+              className={`mb-3 px-3 py-2 rounded text-xs font-mono space-y-1.5 border ${
+                srResult.ok
+                  ? "bg-dark-700 border-dark-600 text-dark-200"
+                  : "bg-danger-500/10 border-danger-500/20 text-danger-400"
+              }`}
+            >
+              <div>{srResult.message}</div>
+              {srResult.output && (
+                <pre className="whitespace-pre-wrap max-h-40 overflow-y-auto text-[11px] bg-dark-900/70 p-2 rounded text-dark-300">
+                  {srResult.output}
+                </pre>
+              )}
             </div>
           )}
 
@@ -1106,8 +1117,45 @@ export default function WordPressToolkit() {
   const [hardeningHistory, setHardeningHistory] = useState<Record<string, HardeningHistoryRow[]>>({});
   const [checkingAll, setCheckingAll] = useState(false);
   const [hardening, setHardening] = useState<string | null>(null);
+  const [ssoLoading, setSsoLoading] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const desktop = isDesktopApp();
+  const [activePort, setActivePort] = useState<number>(80);
+  const [sslPort, setSslPort] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!desktop) return;
+    api
+      .get<{ active_port?: number; ssl_port?: number | null }>("/health")
+      .then((h) => {
+        if (h?.active_port) setActivePort(h.active_port);
+        if (typeof h?.ssl_port === "number") setSslPort(h.ssl_port);
+      })
+      .catch(() => {});
+  }, [desktop]);
+
+  const siteUrl = (site: WPSite) =>
+    buildWpSiteUrl(site.domain, {
+      desktop,
+      sslEnabled: site.ssl_enabled,
+      activePort,
+      sslPort,
+    });
+
+  const handleSsoLogin = async (site: WPSite) => {
+    setSsoLoading(site.site_id);
+    try {
+      const res = await api.post<{ login_url?: string }>(`/sites/${site.site_id}/wordpress/sso-login`, {});
+      const targetUrl = res?.login_url || `${siteUrl(site)}/wp-admin/`;
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      showGlobalNotification("warn", e instanceof ApiError ? e.message : "SSO unavailable; opening wp-admin");
+      window.open(`${siteUrl(site)}/wp-admin/`, "_blank", "noopener,noreferrer");
+    } finally {
+      setSsoLoading(null);
+    }
+  };
 
   const handleScanAll = async () => {
     setScanningAll(true);
@@ -1223,8 +1271,8 @@ export default function WordPressToolkit() {
   // Security check for one site
   const handleSecurityCheck = async (siteId: string) => {
     try {
-      const result = await api.get<SecurityCheckResponse>(`/sites/${siteId}/wordpress/security-check`);
-      const checks: SecurityItem[] = Array.isArray(result?.checks) ? result.checks : [];
+      const result = await api.get<SecurityCheckResponse | SecurityItem[]>(`/sites/${siteId}/wordpress/security-check`);
+      const checks: SecurityItem[] = normalizeSecurityChecks(result);
       setSecurityChecks((prev) => ({ ...prev, [siteId]: checks }));
       try {
         const history = await api.get<HardeningHistoryRow[]>(
@@ -1594,7 +1642,7 @@ export default function WordPressToolkit() {
                               <SiteFavicon domain={site.domain} />
                               <SiteThumbnail domain={site.domain} className="w-8 h-6 rounded border border-dark-600 shrink-0" />
                               <Link
-                                to={`/sites/${site.site_id}/wordpress`}
+                                to={`/sites/${site.site_id}?tab=wordpress`}
                                 className="font-semibold text-rust-400 hover:text-rust-300 font-mono text-sm"
                               >
                                 {site.domain}
@@ -1625,14 +1673,30 @@ export default function WordPressToolkit() {
                           </td>
                           <td className="p-3 text-right">
                             <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => handleScan(site.site_id)}
+                                disabled={scanning === site.site_id}
+                                className="px-2 py-1 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs font-medium disabled:opacity-50 transition-colors"
+                                title="Scan plugins for vulnerabilities"
+                              >
+                                {scanning === site.site_id ? "..." : "Scan"}
+                              </button>
+                              <button
+                                onClick={() => handleSsoLogin(site)}
+                                disabled={ssoLoading === site.site_id}
+                                className="px-2 py-1 bg-accent-600/20 text-accent-400 hover:bg-accent-600/30 rounded text-xs font-medium disabled:opacity-50 transition-colors"
+                                title="One-click WP-Admin SSO login"
+                              >
+                                {ssoLoading === site.site_id ? "..." : "WP Admin"}
+                              </button>
                               <Link
-                                to={`/sites/${site.site_id}/wordpress`}
+                                to={`/sites/${site.site_id}?tab=wordpress`}
                                 className="px-2.5 py-1 bg-rust-500/20 text-rust-400 hover:bg-rust-500/30 rounded text-xs font-medium transition-colors"
                               >
                                 Manage
                               </Link>
                               <a
-                                href={`https://${site.domain}`}
+                                href={siteUrl(site)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="p-1 text-dark-400 hover:text-dark-200"
@@ -1709,28 +1773,68 @@ export default function WordPressToolkit() {
                               <span className="text-dark-400">No vulns</span>
                             )}
                           </div>
+                          {scanResults[site.site_id] && (() => {
+                            const vulns = flattenVulns(scanResults[site.site_id]);
+                            return vulns.length > 0 ? (
+                              <div className="mb-2 p-2 bg-danger-500/10 border border-danger-500/20 rounded space-y-1">
+                                {vulns.slice(0, 3).map((v, idx) => (
+                                  <div key={idx} className="text-[11px] text-danger-300 truncate" title={`${v.plugin}: ${v.title}`}>
+                                    <span className="uppercase font-mono font-semibold mr-1">[{v.severity}]</span>
+                                    {v.plugin}: {v.title}
+                                  </div>
+                                ))}
+                                {vulns.length > 3 && (
+                                  <div className="text-[10px] text-dark-400 font-mono">
+                                    +{vulns.length - 3} more vulnerability findings
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="mb-2 text-[11px] text-rust-400 font-mono">
+                                ✓ Latest scan clean
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
 
-                    <div className="pt-3 border-t border-dark-700/60 flex items-center justify-between">
-                      <a
-                        href={`https://${site.domain}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-xs text-dark-400 hover:text-dark-200 flex items-center gap-1"
-                      >
-                        Visit
-                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                        </svg>
-                      </a>
-                      <Link
-                        to={`/sites/${site.site_id}/wordpress`}
-                        className="px-3 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
-                      >
-                        Manage Toolkit
-                      </Link>
+                    <div className="pt-3 border-t border-dark-700/60 flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={siteUrl(site)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs text-dark-400 hover:text-dark-200 flex items-center gap-1"
+                        >
+                          Visit
+                          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                          </svg>
+                        </a>
+                        <button
+                          onClick={() => handleScan(site.site_id)}
+                          disabled={scanning === site.site_id}
+                          className="text-xs text-dark-300 hover:text-dark-100 disabled:opacity-50"
+                        >
+                          {scanning === site.site_id ? "Scanning..." : "Scan"}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => handleSsoLogin(site)}
+                          disabled={ssoLoading === site.site_id}
+                          className="px-2.5 py-1.5 bg-accent-600/20 hover:bg-accent-600/30 text-accent-400 rounded text-xs font-medium disabled:opacity-50 transition-colors"
+                        >
+                          {ssoLoading === site.site_id ? "..." : "WP Admin"}
+                        </button>
+                        <Link
+                          to={`/sites/${site.site_id}?tab=wordpress`}
+                          className="px-3 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
+                        >
+                          Manage
+                        </Link>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -1827,6 +1931,13 @@ export default function WordPressToolkit() {
                         </button>
                       )}
                       <button
+                        onClick={() => handleScan(site.site_id)}
+                        disabled={scanning === site.site_id}
+                        className="px-3 py-1.5 bg-dark-700 text-dark-100 rounded-lg text-xs font-medium hover:bg-dark-600 disabled:opacity-50"
+                      >
+                        {scanning === site.site_id ? "Scanning..." : "Scan Vulns"}
+                      </button>
+                      <button
                         onClick={() => handleSecurityCheck(site.site_id)}
                         className="px-3 py-1.5 bg-dark-700 text-dark-100 rounded-lg text-xs font-medium hover:bg-dark-600"
                       >
@@ -1834,6 +1945,40 @@ export default function WordPressToolkit() {
                       </button>
                     </div>
                   </div>
+
+                  {scanResults[site.site_id] && (() => {
+                    const vulns = flattenVulns(scanResults[site.site_id]);
+                    return (
+                      <div className="px-4 py-3 border-b border-dark-600 bg-dark-900/40">
+                        {vulns.length === 0 ? (
+                          <div className="text-xs text-rust-400 font-mono">
+                            ✓ Vulnerability scan clean ({timeAgo(scanResults[site.site_id].scanned_at)})
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <div className="text-xs font-semibold text-danger-400">
+                              {vulns.length} Known Vulnerability Finding{vulns.length !== 1 ? "s" : ""}
+                            </div>
+                            {vulns.map((v, idx) => (
+                              <div key={idx} className="text-xs text-dark-200 flex items-center gap-2">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono uppercase ${
+                                    v.severity === "critical" || v.severity === "high"
+                                      ? "bg-danger-500/15 text-danger-400"
+                                      : "bg-warn-500/15 text-warn-400"
+                                  }`}
+                                >
+                                  {v.severity}
+                                </span>
+                                <span className="font-mono text-dark-100">{v.plugin}</span>
+                                <span className="text-dark-300 truncate">{v.title}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {checks && checks.length > 0 && (
                     <div className="divide-y divide-dark-600">

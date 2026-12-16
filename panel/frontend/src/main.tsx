@@ -103,7 +103,6 @@ const Deploy = lazyRetry(() => import("./pages/Deploy"));
 const GitDeploys = lazyRetry(() => import("./pages/GitDeploys"));
 const Cdn = lazyRetry(() => import("./pages/Cdn"));
 const Dns = lazyRetry(() => import("./pages/Dns"));
-const WordPress = lazyRetry(() => import("./pages/WordPress"));
 const WordPressToolkit = lazyRetry(() => import("./pages/WordPressToolkit"));
 const Logs = lazyRetry(() => import("./pages/Logs"));
 const Apps = lazyRetry(() => import("./pages/Apps"));
@@ -125,6 +124,12 @@ const Users = lazyRetry(() => import("./pages/Users"));
 const ContainerPolicies = lazyRetry(() => import("./pages/ContainerPolicies"));
 const System = lazyRetry(() => import("./pages/System"));
 const Telemetry = lazyRetry(() => import("./pages/Telemetry"));
+
+function WordPressSiteRedirect() {
+  const { id } = useParams<{ id: string }>();
+  if (!id) return <Navigate to="/wordpress-toolkit" replace />;
+  return <Navigate to={`/sites/${id}?tab=wordpress`} replace />;
+}
 
 function FilesRedirect() {
   const { domainOrId } = useParams<{ domainOrId: string }>();
@@ -210,7 +215,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/backups" element={<BackupsRedirect />} />
               <Route path="/sites/:id/crons" element={<Crons />} />
               <Route path="/sites/:id/deploy" element={<Deploy />} />
-              <Route path="/sites/:id/wordpress" element={<WordPress />} />
+              <Route path="/sites/:id/wordpress" element={<WordPressSiteRedirect />} />
               <Route path="/wordpress" element={<Navigate to="/wordpress-toolkit" replace />} />
               <Route path="/wordpress-toolkit" element={<WordPressToolkit />} />
               <Route path="/cdn" element={<Cdn />} />
