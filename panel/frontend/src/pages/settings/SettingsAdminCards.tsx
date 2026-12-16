@@ -596,7 +596,7 @@ export function SSHKeys() {
               <span className="text-xs text-dark-50 font-mono block truncate">{k.comment || k.key}</span>
               <span className="text-[10px] text-dark-300 font-mono">{k.fingerprint}</span>
             </div>
-            <button onClick={async () => {
+            <button type="button" aria-label={`Remove SSH key ${k.comment || k.fingerprint}`} onClick={async () => {
               try { await api.delete(`/ssh-keys/${encodeURIComponent(k.fingerprint)}`); setKeys(keys.filter(x => x.fingerprint !== k.fingerprint)); setMsg({ text: "Key removed", type: "success" }); }
               catch (e) { setMsg({ text: e instanceof Error ? e.message : "Failed to remove key", type: "error" }); }
             }} className="p-1 text-dark-300 hover:text-danger-400 shrink-0 ml-2">
@@ -662,7 +662,7 @@ export function AutoUpdates() {
             <p className="text-sm text-dark-100">Automatic security updates</p>
             <p className="text-xs text-dark-300 mt-0.5">Uses unattended-upgrades to apply security patches automatically</p>
           </div>
-          <button onClick={toggle} disabled={toggling} className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0 ${status?.enabled ? "bg-rust-500" : "bg-dark-600"}`}>
+          <button type="button" role="switch" aria-checked={Boolean(status?.enabled)} aria-label="Automatic security updates" onClick={toggle} disabled={toggling} className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0 ${status?.enabled ? "bg-rust-500" : "bg-dark-600"}`}>
             <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${status?.enabled ? "translate-x-6" : "translate-x-1"}`} />
           </button>
         </div>
@@ -862,8 +862,8 @@ export function ImageScanSettings({ setMessage }: { setMessage: (m: { text: stri
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="border border-dark-600 bg-dark-900/50 rounded p-4">
-            <label className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-2">Deploy gate threshold</label>
-            <select
+            <label htmlFor="dp-settingsadmincards-1" className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-2">Deploy gate threshold</label>
+            <select id="dp-settingsadmincards-1"
               value={s.deploy_gate}
               disabled={saving}
               onChange={e => update({ deploy_gate: e.target.value })}
@@ -878,8 +878,8 @@ export function ImageScanSettings({ setMessage }: { setMessage: (m: { text: stri
           </div>
 
           <div className="border border-dark-600 bg-dark-900/50 rounded p-4">
-            <label className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-2">Rescan interval (hours)</label>
-            <input
+            <label htmlFor="dp-settingsadmincards-2" className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-2">Rescan interval (hours)</label>
+            <input id="dp-settingsadmincards-2"
               type="number"
               min={1}
               max={720}
@@ -986,8 +986,8 @@ export function WpVulnScanSettings({ setMessage }: { setMessage: (m: { text: str
         </label>
 
         <div className="border border-dark-600 bg-dark-900/50 rounded p-4 max-w-xs">
-          <label className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-2">Rescan interval (hours)</label>
-          <input
+          <label htmlFor="dp-settingsadmincards-3" className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-2">Rescan interval (hours)</label>
+          <input id="dp-settingsadmincards-3"
             type="number"
             min={1}
             max={720}
@@ -1660,6 +1660,7 @@ export function CredentialEncryptionCard({ setMessage }: { setMessage: (m: { tex
 
         {result && (
           <div className="mt-2 border border-dark-600 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-dark-900 text-dark-400">
                 <tr>
@@ -1688,6 +1689,7 @@ export function CredentialEncryptionCard({ setMessage }: { setMessage: (m: { tex
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         )}
       </div>

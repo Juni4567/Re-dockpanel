@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Modal from "../components/Modal";
@@ -105,7 +106,7 @@ export default function Resellers() {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [servers, setServers] = useState<ServerRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("resellers");
 
   // Create / edit form
   const [showForm, setShowForm] = useState(false);
@@ -374,6 +375,7 @@ export default function Resellers() {
               </p>
             </div>
           ) : (
+            <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
                 <tr className="bg-dark-900 border-b border-dark-500 text-left text-xs font-mono text-dark-400 uppercase">
@@ -472,6 +474,7 @@ export default function Resellers() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
       </div>

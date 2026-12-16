@@ -340,10 +340,10 @@ export default function SiteGitRepoPanel({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-[11px] font-medium text-dark-300 mb-1">
+                <label htmlFor="dp-sitegitrepopanel-1" className="block text-[11px] font-medium text-dark-300 mb-1">
                   Default Branch
                 </label>
-                <input
+                <input id="dp-sitegitrepopanel-1"
                   type="text"
                   value={initBranch}
                   onChange={(e) => setInitBranch(e.target.value)}
@@ -351,10 +351,10 @@ export default function SiteGitRepoPanel({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-dark-300 mb-1">
+                <label htmlFor="dp-sitegitrepopanel-2" className="block text-[11px] font-medium text-dark-300 mb-1">
                   .gitignore Preset
                 </label>
-                <select
+                <select id="dp-sitegitrepopanel-2"
                   value={gitignorePreset}
                   onChange={(e) => setGitignorePreset(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-dark-950 border border-dark-600 rounded text-xs text-dark-100"
@@ -367,10 +367,10 @@ export default function SiteGitRepoPanel({
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-dark-300 mb-1">
+                <label htmlFor="dp-sitegitrepopanel-3" className="block text-[11px] font-medium text-dark-300 mb-1">
                   Initial Commit Message
                 </label>
-                <input
+                <input id="dp-sitegitrepopanel-3"
                   type="text"
                   value={initCommitMsg}
                   disabled={!initialCommit}
@@ -431,10 +431,10 @@ export default function SiteGitRepoPanel({
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
               <div className="md:col-span-6">
-                <label className="block text-[11px] font-medium text-dark-300 mb-1">
+                <label htmlFor="dp-sitegitrepopanel-4" className="block text-[11px] font-medium text-dark-300 mb-1">
                   Repository URL
                 </label>
-                <input
+                <input id="dp-sitegitrepopanel-4"
                   type="text"
                   value={repoUrl}
                   onChange={(e) => setRepoUrl(e.target.value)}
@@ -443,10 +443,10 @@ export default function SiteGitRepoPanel({
                 />
               </div>
               <div className="md:col-span-3">
-                <label className="block text-[11px] font-medium text-dark-300 mb-1">
+                <label htmlFor="dp-sitegitrepopanel-5" className="block text-[11px] font-medium text-dark-300 mb-1">
                   Branch
                 </label>
-                <input
+                <input id="dp-sitegitrepopanel-5"
                   type="text"
                   value={remoteBranch}
                   onChange={(e) => setRemoteBranch(e.target.value)}
@@ -455,10 +455,10 @@ export default function SiteGitRepoPanel({
                 />
               </div>
               <div className="md:col-span-3">
-                <label className="block text-[11px] font-medium text-dark-300 mb-1">
+                <label htmlFor="dp-sitegitrepopanel-6" className="block text-[11px] font-medium text-dark-300 mb-1">
                   Mode
                 </label>
-                <select
+                <select id="dp-sitegitrepopanel-6"
                   value={connectMode}
                   onChange={(e) => setConnectMode(e.target.value as "link" | "link_and_pull" | "clone")}
                   className="w-full px-2.5 py-1.5 bg-dark-950 border border-dark-600 rounded text-xs text-dark-100"

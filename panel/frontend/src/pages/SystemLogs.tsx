@@ -247,6 +247,7 @@ export default function SystemLogsContent() {
         ) : (
           <>
             {/* Desktop Table */}
+            <div className="overflow-x-auto">
             <table className="w-full hidden sm:table">
               <thead>
                 <tr className="bg-dark-900 border-b border-dark-500">
@@ -287,6 +288,7 @@ export default function SystemLogsContent() {
                 })}
               </tbody>
             </table>
+            </div>
 
             {/* Mobile Cards */}
             <div className="sm:hidden divide-y divide-dark-600">

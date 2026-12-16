@@ -376,8 +376,8 @@ export default function Migration() {
 
             {inputMode === "path" ? (
               <>
-                <label className="block text-sm text-dark-200 mb-1">Backup File Path</label>
-                <input
+                <label htmlFor="dp-migration-1" className="block text-sm text-dark-200 mb-1">Backup File Path</label>
+                <input id="dp-migration-1"
                   value={backupPath}
                   onChange={(e) => setBackupPath(e.target.value)}
                   placeholder="/var/backups/backup-1.2.2026_12-00-00_username.tar.gz"
@@ -392,8 +392,8 @@ export default function Migration() {
               </>
             ) : (
               <>
-                <label className="block text-sm text-dark-200 mb-1">Backup URL</label>
-                <input
+                <label htmlFor="dp-migration-2" className="block text-sm text-dark-200 mb-1">Backup URL</label>
+                <input id="dp-migration-2"
                   value={backupUrl}
                   onChange={(e) => setBackupUrl(e.target.value)}
                   placeholder="https://example.com/backup-1.2.2026_12-00-00_username.tar.gz"

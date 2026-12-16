@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import { useAuth } from "../context/AuthContext";
 import RegisteredCertificates from "../components/RegisteredCertificates";
@@ -61,7 +62,7 @@ export default function Certificates() {
   const [hostScan, setHostScan] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("ssl");
   const [renewingId, setRenewingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -210,6 +211,7 @@ export default function Certificates() {
         </div>
       ) : (
         <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
+          <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-dark-600">
@@ -341,7 +343,7 @@ export default function Certificates() {
                             {renewingId === rowId(cert) && <span className="w-3 h-3 border-2 border-dark-400/30 border-t-dark-200 rounded-full animate-spin" />}
                             {renewingId === rowId(cert) ? "Renewing..." : "Renew"}
                           </button>
-                          <button
+                          <button aria-label="Delete certificate"
                             onClick={() => setDeleteTarget(cert.site_id)}
                             className="text-dark-300 hover:text-danger-500 transition-colors p-1"
                             title="Delete certificate"
@@ -359,6 +361,7 @@ export default function Certificates() {
               })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

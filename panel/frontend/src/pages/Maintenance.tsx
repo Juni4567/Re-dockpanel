@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, FormEvent } from "react";
+import { useNullableActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
@@ -16,7 +17,7 @@ export default function Maintenance() {
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [message, setMessage] = useState<{ text: string; type: string } | null>(null);
+  const [message, setMessage] = useNullableActionFeedback("maintenance");
   const [silenced, setSilenced] = useState(false);
 
   // Form state
@@ -165,16 +166,16 @@ export default function Maintenance() {
           <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-3">New Maintenance Window</h3>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Name</label>
-              <input type="text" value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="Server update" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+              <label htmlFor="dp-maintenance-1" className="block text-xs font-medium text-dark-200 mb-1">Name</label>
+              <input id="dp-maintenance-1" type="text" value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="Server update" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Start</label>
-              <input type="datetime-local" value={formStartsAt} onChange={(e) => setFormStartsAt(e.target.value)} required className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+              <label htmlFor="dp-maintenance-2" className="block text-xs font-medium text-dark-200 mb-1">Start</label>
+              <input id="dp-maintenance-2" type="datetime-local" value={formStartsAt} onChange={(e) => setFormStartsAt(e.target.value)} required className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">End</label>
-              <input type="datetime-local" value={formEndsAt} onChange={(e) => setFormEndsAt(e.target.value)} required className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+              <label htmlFor="dp-maintenance-3" className="block text-xs font-medium text-dark-200 mb-1">End</label>
+              <input id="dp-maintenance-3" type="datetime-local" value={formEndsAt} onChange={(e) => setFormEndsAt(e.target.value)} required className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
             </div>
           </div>
           <div className="flex gap-3">
@@ -226,7 +227,7 @@ export default function Maintenance() {
                     {new Date(w.starts_at).toLocaleString()} — {new Date(w.ends_at).toLocaleString()}
                   </p>
                 </div>
-                <button
+                <button aria-label="Delete"
                   onClick={() => handleDelete(w.id)}
                   className="p-1 text-dark-300 hover:text-danger-500 transition-colors"
                   title="Delete"

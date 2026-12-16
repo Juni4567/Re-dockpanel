@@ -1128,6 +1128,8 @@ export default function Terminal() {
                 ↓
               </button>
               <button
+                type="button"
+                aria-label="Close terminal search"
                 onClick={() => {
                   setShowSearch(false);
                   xtermRef.current?.focus();

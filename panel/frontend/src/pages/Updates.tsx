@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api, withDesktopToken } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
 
@@ -41,7 +42,7 @@ export default function Updates() {
   const [applying, setApplying] = useState(false);
   const [checked, setChecked] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("system");
   const [rebootRequired, setRebootRequired] = useState(false);
   const [aptOutput, setAptOutput] = useState<string[] | null>(null);
   const [updateDone, setUpdateDone] = useState<"success" | "error" | null>(null);
@@ -528,6 +529,7 @@ export default function Updates() {
                 <th className="text-left text-xs font-medium text-dark-200 uppercase font-mono tracking-widest px-5 py-2 w-10">
                   <input
                     type="checkbox"
+                    aria-label="Select all packages"
                     checked={selected.size === packages.length && packages.length > 0}
                     onChange={toggleAll}
                     className="w-3.5 h-3.5 accent-rust-500"
@@ -550,6 +552,7 @@ export default function Updates() {
                   <td className="px-5 py-2.5">
                     <input
                       type="checkbox"
+                      aria-label={`Select package ${pkg.name}`}
                       checked={selected.has(pkg.name)}
                       onChange={() => toggleSelect(pkg.name)}
                       className="w-3.5 h-3.5 accent-rust-500"

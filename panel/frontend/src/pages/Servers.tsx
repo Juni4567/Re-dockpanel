@@ -187,8 +187,8 @@ export default function Servers() {
           <h2 className="text-lg font-bold text-dark-50 font-mono">Add Remote Server</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-dark-200 mb-1">Server Name</label>
-              <input
+              <label htmlFor="dp-servers-1" className="block text-sm text-dark-200 mb-1">Server Name</label>
+              <input id="dp-servers-1"
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                 placeholder="Production Server"
@@ -196,8 +196,8 @@ export default function Servers() {
               />
             </div>
             <div>
-              <label className="block text-sm text-dark-200 mb-1">IP Address</label>
-              <input
+              <label htmlFor="dp-servers-2" className="block text-sm text-dark-200 mb-1">IP Address</label>
+              <input id="dp-servers-2"
                 value={form.ip_address}
                 onChange={(e) => setForm((f) => ({ ...f, ip_address: e.target.value }))}
                 placeholder="192.168.1.100"
@@ -290,16 +290,16 @@ export default function Servers() {
               <div className="mt-3 p-3 bg-dark-900/50 rounded-lg space-y-3">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs text-dark-300 mb-1">Name</label>
-                    <input value={editForm.name} onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))} className="w-full px-2 py-1.5 bg-dark-900 border border-dark-600 rounded text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
+                    <label htmlFor="dp-servers-3" className="block text-xs text-dark-300 mb-1">Name</label>
+                    <input id="dp-servers-3" value={editForm.name} onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))} className="w-full px-2 py-1.5 bg-dark-900 border border-dark-600 rounded text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
                   </div>
                   <div>
-                    <label className="block text-xs text-dark-300 mb-1">IP Address</label>
-                    <input value={editForm.ip_address} onChange={(e) => setEditForm((f) => ({ ...f, ip_address: e.target.value }))} className="w-full px-2 py-1.5 bg-dark-900 border border-dark-600 rounded text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
+                    <label htmlFor="dp-servers-4" className="block text-xs text-dark-300 mb-1">IP Address</label>
+                    <input id="dp-servers-4" value={editForm.ip_address} onChange={(e) => setEditForm((f) => ({ ...f, ip_address: e.target.value }))} className="w-full px-2 py-1.5 bg-dark-900 border border-dark-600 rounded text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
                   </div>
                   <div>
-                    <label className="block text-xs text-dark-300 mb-1">Agent URL</label>
-                    <input value={editForm.agent_url} onChange={(e) => setEditForm((f) => ({ ...f, agent_url: e.target.value }))} placeholder="https://ip:9443" className="w-full px-2 py-1.5 bg-dark-900 border border-dark-600 rounded text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
+                    <label htmlFor="dp-servers-5" className="block text-xs text-dark-300 mb-1">Agent URL</label>
+                    <input id="dp-servers-5" value={editForm.agent_url} onChange={(e) => setEditForm((f) => ({ ...f, agent_url: e.target.value }))} placeholder="https://ip:9443" className="w-full px-2 py-1.5 bg-dark-900 border border-dark-600 rounded text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
                   </div>
                 </div>
                 <div className="flex gap-2">

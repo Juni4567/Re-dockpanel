@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
 
@@ -48,7 +49,7 @@ export default function SecretsManager() {
   const [versions, setVersions] = useState<SecretVersion[]>([]);
   const [viewingVersions, setViewingVersions] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("secrets");
   const [reveal, setReveal] = useState(false);
 
   // Vault form
@@ -225,20 +226,20 @@ export default function SecretsManager() {
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 mb-4 space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Vault Name</label>
-              <input type="text" value={vaultForm.name} onChange={e => setVaultForm({ ...vaultForm, name: e.target.value })}
+              <label htmlFor="dp-secretsmanager-1" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Vault Name</label>
+              <input id="dp-secretsmanager-1" type="text" value={vaultForm.name} onChange={e => setVaultForm({ ...vaultForm, name: e.target.value })}
                 placeholder="e.g., Production API Keys"
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
-              <input type="text" value={vaultForm.description} onChange={e => setVaultForm({ ...vaultForm, description: e.target.value })}
+              <label htmlFor="dp-secretsmanager-2" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
+              <input id="dp-secretsmanager-2" type="text" value={vaultForm.description} onChange={e => setVaultForm({ ...vaultForm, description: e.target.value })}
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
             </div>
           </div>
           <div>
-            <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Linked site</label>
-            <select value={vaultForm.site_id} onChange={e => setVaultForm({ ...vaultForm, site_id: e.target.value })}
+            <label htmlFor="dp-secretsmanager-3" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Linked site</label>
+            <select id="dp-secretsmanager-3" value={vaultForm.site_id} onChange={e => setVaultForm({ ...vaultForm, site_id: e.target.value })}
               className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none">
               <option value="">(not linked)</option>
               {siteOptions.map(s => <option key={s.id} value={s.id}>{s.domain}</option>)}
@@ -261,18 +262,18 @@ export default function SecretsManager() {
               {editingVault === v.id ? (
                 <div className="px-3 py-2 rounded-lg bg-dark-700 border border-accent-500/30 space-y-2">
                   <div>
-                    <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Name</label>
-                    <input type="text" value={editVaultForm.name} onChange={e => setEditVaultForm({ ...editVaultForm, name: e.target.value })}
+                    <label htmlFor="dp-secretsmanager-4" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Name</label>
+                    <input id="dp-secretsmanager-4" type="text" value={editVaultForm.name} onChange={e => setEditVaultForm({ ...editVaultForm, name: e.target.value })}
                       className="w-full px-2 py-1 bg-dark-900 border border-dark-500 rounded text-sm font-mono text-dark-50 outline-none" />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
-                    <input type="text" value={editVaultForm.description} onChange={e => setEditVaultForm({ ...editVaultForm, description: e.target.value })}
+                    <label htmlFor="dp-secretsmanager-5" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
+                    <input id="dp-secretsmanager-5" type="text" value={editVaultForm.description} onChange={e => setEditVaultForm({ ...editVaultForm, description: e.target.value })}
                       className="w-full px-2 py-1 bg-dark-900 border border-dark-500 rounded text-sm font-mono text-dark-50 outline-none" />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Linked site</label>
-                    <select value={editVaultForm.site_id} onChange={e => setEditVaultForm({ ...editVaultForm, site_id: e.target.value })}
+                    <label htmlFor="dp-secretsmanager-6" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Linked site</label>
+                    <select id="dp-secretsmanager-6" value={editVaultForm.site_id} onChange={e => setEditVaultForm({ ...editVaultForm, site_id: e.target.value })}
                       className="w-full px-2 py-1 bg-dark-900 border border-dark-500 rounded text-sm font-mono text-dark-50 outline-none">
                       <option value="">(not linked)</option>
                       {siteOptions.map(s => <option key={s.id} value={s.id}>{s.domain}</option>)}
@@ -337,19 +338,19 @@ export default function SecretsManager() {
                 <div className="bg-dark-800 rounded-lg border border-dark-500 p-4 space-y-3">
                   <div className="grid grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Key</label>
-                      <input type="text" value={secretForm.key} onChange={e => setSecretForm({ ...secretForm, key: e.target.value })}
+                      <label htmlFor="dp-secretsmanager-7" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Key</label>
+                      <input id="dp-secretsmanager-7" type="text" value={secretForm.key} onChange={e => setSecretForm({ ...secretForm, key: e.target.value })}
                         placeholder="API_KEY"
                         className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Value</label>
-                      <input type="password" value={secretForm.value} onChange={e => setSecretForm({ ...secretForm, value: e.target.value })}
+                      <label htmlFor="dp-secretsmanager-8" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Value</label>
+                      <input id="dp-secretsmanager-8" type="password" value={secretForm.value} onChange={e => setSecretForm({ ...secretForm, value: e.target.value })}
                         className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Type</label>
-                      <select value={secretForm.secret_type} onChange={e => setSecretForm({ ...secretForm, secret_type: e.target.value })}
+                      <label htmlFor="dp-secretsmanager-9" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Type</label>
+                      <select id="dp-secretsmanager-9" value={secretForm.secret_type} onChange={e => setSecretForm({ ...secretForm, secret_type: e.target.value })}
                         className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none">
                         {SECRET_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
                       </select>
@@ -371,13 +372,13 @@ export default function SecretsManager() {
                   <h3 className="text-xs font-medium text-accent-400 uppercase font-mono tracking-widest">Update Secret</h3>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">New Value (leave empty to keep current)</label>
-                      <input type="password" value={editForm.value} onChange={e => setEditForm({ ...editForm, value: e.target.value })}
+                      <label htmlFor="dp-secretsmanager-10" className="block text-xs font-medium text-dark-100 mb-1 font-mono">New Value (leave empty to keep current)</label>
+                      <input id="dp-secretsmanager-10" type="password" value={editForm.value} onChange={e => setEditForm({ ...editForm, value: e.target.value })}
                         className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
-                      <input type="text" value={editForm.description} onChange={e => setEditForm({ ...editForm, description: e.target.value })}
+                      <label htmlFor="dp-secretsmanager-11" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
+                      <input id="dp-secretsmanager-11" type="text" value={editForm.description} onChange={e => setEditForm({ ...editForm, description: e.target.value })}
                         className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                     </div>
                   </div>

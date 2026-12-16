@@ -98,13 +98,18 @@ export default function CommandPalette() {
     setSelectedIndex(0);
   }, [query]);
 
-  // Scroll selected item into view
+  // Scroll selected option into view (query the active option directly instead of
+  // indexing `listRef.current.children`, which are category wrapper divs).
   useEffect(() => {
     if (listRef.current) {
-      const el = listRef.current.children[selectedIndex] as HTMLElement;
-      if (el) el.scrollIntoView({ block: "nearest" });
+      const el = listRef.current.querySelector<HTMLElement>(
+        '[role="option"][aria-selected="true"]',
+      );
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest" });
+      }
     }
-  }, [selectedIndex]);
+  }, [selectedIndex, query, open]);
 
   // Keyboard shortcut to open
   useEffect(() => {

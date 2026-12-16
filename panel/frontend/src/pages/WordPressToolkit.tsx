@@ -470,8 +470,8 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
 
           <div className="space-y-3 mb-4">
             <div>
-              <label className="block text-xs text-dark-300 mb-1">Search for</label>
-              <input
+              <label htmlFor="dp-wordpresstoolkit-1" className="block text-xs text-dark-300 mb-1">Search for</label>
+              <input id="dp-wordpresstoolkit-1"
                 type="text"
                 value={srSearch}
                 onChange={(e) => setSrSearch(e.target.value)}
@@ -480,8 +480,8 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
               />
             </div>
             <div>
-              <label className="block text-xs text-dark-300 mb-1">Replace with</label>
-              <input
+              <label htmlFor="dp-wordpresstoolkit-2" className="block text-xs text-dark-300 mb-1">Replace with</label>
+              <input id="dp-wordpresstoolkit-2"
                 type="text"
                 value={srReplace}
                 onChange={(e) => setSrReplace(e.target.value)}
@@ -548,9 +548,9 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
 
           <div className="flex flex-col sm:flex-row gap-3 items-end">
             <div className="flex-1">
-              <label className="block text-xs text-dark-300 mb-1">New Password</label>
+              <label htmlFor="dp-wordpresstoolkit-3" className="block text-xs text-dark-300 mb-1">New Password</label>
               <div className="relative">
-                <input
+                <input id="dp-wordpresstoolkit-3"
                   type={showPassword ? "text" : "password"}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -941,7 +941,7 @@ export default function WordPressToolkit() {
           </button>
 
           <div className="flex items-center bg-dark-800 border border-dark-600 rounded-lg p-0.5">
-            <button
+            <button aria-label="Grid / Card view"
               onClick={() => setViewMode("grid")}
               className={`p-1.5 rounded ${viewMode === "grid" ? "bg-dark-700 text-dark-50" : "text-dark-400 hover:text-dark-200"}`}
               title="Grid / Card view"
@@ -950,7 +950,7 @@ export default function WordPressToolkit() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
               </svg>
             </button>
-            <button
+            <button aria-label="Table / List view"
               onClick={() => setViewMode("table")}
               className={`p-1.5 rounded ${viewMode === "table" ? "bg-dark-700 text-dark-50" : "text-dark-400 hover:text-dark-200"}`}
               title="Table / List view"
@@ -967,7 +967,7 @@ export default function WordPressToolkit() {
       {success && (
         <div className="mb-4 px-4 py-3 rounded-lg text-sm border bg-rust-500/10 text-rust-400 border-rust-500/20 flex items-center justify-between">
           <span>{success}</span>
-          <button onClick={() => setSuccess("")} className="text-rust-400 hover:text-rust-300 ml-4">
+          <button type="button" aria-label="Dismiss success message" onClick={() => setSuccess("")} className="text-rust-400 hover:text-rust-300 ml-4">
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
             </svg>
@@ -978,7 +978,7 @@ export default function WordPressToolkit() {
       {error && (
         <div className="mb-4 px-4 py-3 rounded-lg text-sm border bg-danger-500/10 text-danger-400 border-danger-500/20 flex items-center justify-between">
           <span>{error}</span>
-          <button onClick={() => setError("")} className="text-danger-400 hover:text-danger-300 ml-4">
+          <button type="button" aria-label="Dismiss error message" onClick={() => setError("")} className="text-danger-400 hover:text-danger-300 ml-4">
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
             </svg>
@@ -1116,6 +1116,7 @@ export default function WordPressToolkit() {
                         <th className="p-3 w-8">
                           <input
                             type="checkbox"
+                            aria-label="Select all WordPress sites"
                             checked={selected.size === filteredSites.length && filteredSites.length > 0}
                             onChange={toggleSelectAll}
                             className="rounded border-dark-500 bg-dark-800"
@@ -1134,6 +1135,7 @@ export default function WordPressToolkit() {
                           <td className="p-3">
                             <input
                               type="checkbox"
+                              aria-label={`Select WordPress site ${site.domain}`}
                               checked={selected.has(site.site_id)}
                               onChange={() => toggleSelect(site.site_id)}
                               className="rounded border-dark-500 bg-dark-800"
@@ -1246,6 +1248,7 @@ export default function WordPressToolkit() {
                       <div className="flex items-start gap-3">
                         <input
                           type="checkbox"
+                          aria-label={`Select WordPress site ${site.domain}`}
                           checked={selected.has(site.site_id)}
                           onChange={() => toggleSelect(site.site_id)}
                           className="mt-1 w-4 h-4 rounded border-dark-500 bg-dark-700 text-rust-500 focus:ring-rust-500 focus:ring-offset-0"

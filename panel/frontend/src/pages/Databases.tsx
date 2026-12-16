@@ -1127,10 +1127,10 @@ function AdvancedDatabaseManager({
       </div>
 
       {/* Main Container */}
-      <div className="flex gap-4" style={{ minHeight: "calc(100vh - 240px)" }}>
+      <div className="flex flex-col lg:flex-row gap-4" style={{ minHeight: "calc(100vh - 240px)" }}>
         {/* Left Sidebar (Only for Browse & Structure) */}
         {(activeTab === "browse" || activeTab === "structure") && (
-          <div className="w-64 shrink-0 bg-dark-800 rounded-lg border border-dark-600 overflow-hidden flex flex-col">
+          <div className="w-full lg:w-64 shrink-0 max-h-72 lg:max-h-none bg-dark-800 rounded-lg border border-dark-600 overflow-hidden flex flex-col">
             <div className="px-3.5 py-3 border-b border-dark-600 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-dark-300 uppercase font-mono tracking-wider">
@@ -1138,20 +1138,24 @@ function AdvancedDatabaseManager({
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
+                    type="button"
                     onClick={() => setShowCreateTableModal(true)}
+                    aria-label="Create new table"
                     className="p-1 rounded hover:bg-dark-700 text-rust-400 hover:text-rust-300 transition-colors"
                     title="Create new table"
                   >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
                     </svg>
                   </button>
                   <button
+                    type="button"
                     onClick={loadTables}
+                    aria-label="Refresh tables"
                     className="p-1 rounded hover:bg-dark-700 text-dark-400 hover:text-dark-200 transition-colors"
                     title="Refresh tables"
                   >
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182" />
                     </svg>
                   </button>
@@ -1162,6 +1166,7 @@ function AdvancedDatabaseManager({
               {tables.length > 5 && (
                 <div className="relative">
                   <input
+                    aria-label="Filter database tables"
                     type="text"
                     value={tableSearch}
                     onChange={(e) => setTableSearch(e.target.value)}
@@ -1170,6 +1175,8 @@ function AdvancedDatabaseManager({
                   />
                   {tableSearch && (
                     <button
+                      type="button"
+                      aria-label="Clear table filter"
                       onClick={() => setTableSearch("")}
                       className="absolute right-2 top-1 text-dark-400 hover:text-dark-200 text-xs"
                     >
@@ -1254,6 +1261,7 @@ function AdvancedDatabaseManager({
                     >
                       <input
                         type="checkbox"
+                        aria-label={`Select table ${t}`}
                         checked={isChecked}
                         onChange={(e) => {
                           e.stopPropagation();
@@ -1445,6 +1453,7 @@ function AdvancedDatabaseManager({
                         No rows found matching current query or table is empty.
                       </div>
                     ) : (
+                      <div className="overflow-x-auto">
                       <table className="w-full text-left">
                         <thead>
                           <tr className="border-b border-dark-600 bg-dark-900/80 sticky top-0">
@@ -1517,7 +1526,7 @@ function AdvancedDatabaseManager({
                                           >
                                             ✓
                                           </button>
-                                          <button
+                                          <button aria-label="Cancel (Esc)"
                                             type="button"
                                             onClick={() => setEditingCell(null)}
                                             className="p-1 text-dark-400 hover:text-dark-200 transition-colors"
@@ -1564,6 +1573,7 @@ function AdvancedDatabaseManager({
                             ))}
                           </tbody>
                       </table>
+                      </div>
                     )}
 
                     {/* Pagination Bar */}
@@ -1648,6 +1658,7 @@ function AdvancedDatabaseManager({
                     ) : !structureCols || structureCols.rows.length === 0 ? (
                       <div className="p-6 text-center text-xs text-dark-400">No columns found.</div>
                     ) : (
+                      <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs font-mono">
                         <thead>
                           <tr className="border-b border-dark-600 bg-dark-700/40 text-dark-300">
@@ -1687,6 +1698,7 @@ function AdvancedDatabaseManager({
                           })}
                         </tbody>
                       </table>
+                      </div>
                     )}
                   </div>
 
@@ -1698,6 +1710,7 @@ function AdvancedDatabaseManager({
                           Indexes
                         </span>
                       </div>
+                      <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs font-mono">
                         <thead>
                           <tr className="border-b border-dark-600 bg-dark-700/40 text-dark-300">
@@ -1716,6 +1729,7 @@ function AdvancedDatabaseManager({
                           ))}
                         </tbody>
                       </table>
+                      </div>
                     </div>
                   )}
 
@@ -1948,8 +1962,8 @@ function AdvancedDatabaseManager({
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-medium text-dark-300 mb-1">Current Domain (in dump)</label>
-                    <input
+                    <label htmlFor="dp-databases-1" className="block text-[11px] font-medium text-dark-300 mb-1">Current Domain (in dump)</label>
+                    <input id="dp-databases-1"
                       type="text"
                       value={importSourceDomain}
                       onChange={(e) => setImportSourceDomain(e.target.value)}
@@ -1958,8 +1972,8 @@ function AdvancedDatabaseManager({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-dark-300 mb-1">New / Target Domain</label>
-                    <input
+                    <label htmlFor="dp-databases-2" className="block text-[11px] font-medium text-dark-300 mb-1">New / Target Domain</label>
+                    <input id="dp-databases-2"
                       type="text"
                       value={importTargetDomain}
                       onChange={(e) => handleImportTargetDomainChange(e.target.value)}
@@ -2054,7 +2068,7 @@ function AdvancedDatabaseManager({
                           >
                             {importingDump === d.filename ? "Restoring..." : "Restore"}
                           </button>
-                          <button
+                          <button aria-label="Delete dump from disk"
                             onClick={() => handleDeleteDump(d.filename)}
                             disabled={deletingDump === d.filename}
                             className="p-1.5 rounded text-dark-400 hover:text-danger-400 hover:bg-danger-500/10 transition-colors"
@@ -2099,8 +2113,8 @@ function AdvancedDatabaseManager({
                 <div className="border-t border-dark-700 pt-4 space-y-3">
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-[11px] font-medium text-dark-300 mb-1">Target DB Server / Compatibility</label>
-                      <select
+                      <label htmlFor="dp-databases-3" className="block text-[11px] font-medium text-dark-300 mb-1">Target DB Server / Compatibility</label>
+                      <select id="dp-databases-3"
                         value={exportTargetServer}
                         onChange={(e) => setExportTargetServer(e.target.value)}
                         className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
@@ -2113,8 +2127,8 @@ function AdvancedDatabaseManager({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-dark-300 mb-1">Current Domain</label>
-                      <input
+                      <label htmlFor="dp-databases-4" className="block text-[11px] font-medium text-dark-300 mb-1">Current Domain</label>
+                      <input id="dp-databases-4"
                         type="text"
                         value={exportSourceDomain}
                         onChange={(e) => setExportSourceDomain(e.target.value)}
@@ -2123,8 +2137,8 @@ function AdvancedDatabaseManager({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-dark-300 mb-1">New / Target Domain (Optional)</label>
-                      <input
+                      <label htmlFor="dp-databases-5" className="block text-[11px] font-medium text-dark-300 mb-1">New / Target Domain (Optional)</label>
+                      <input id="dp-databases-5"
                         type="text"
                         value={exportTargetDomain}
                         onChange={(e) => handleExportTargetDomainChange(e.target.value)}
@@ -2195,7 +2209,7 @@ function AdvancedDatabaseManager({
                             </svg>
                             Download (.sql.gz)
                           </a>
-                          <button
+                          <button aria-label="Delete dump from disk"
                             onClick={() => handleDeleteDump(d.filename)}
                             disabled={deletingDump === d.filename}
                             className="p-1.5 rounded text-dark-400 hover:text-danger-400 hover:bg-danger-500/10 transition-colors"
@@ -2227,8 +2241,8 @@ function AdvancedDatabaseManager({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-medium text-dark-200 mb-1">Target Table</label>
-                    <select
+                    <label htmlFor="dp-databases-6" className="block text-xs font-medium text-dark-200 mb-1">Target Table</label>
+                    <select id="dp-databases-6"
                       value={findTable}
                       onChange={(e) => setFindTable(e.target.value)}
                       className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-2 text-xs font-mono text-dark-100 focus:outline-none"
@@ -2240,8 +2254,8 @@ function AdvancedDatabaseManager({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-dark-200 mb-1">Target Column</label>
-                    <select
+                    <label htmlFor="dp-databases-7" className="block text-xs font-medium text-dark-200 mb-1">Target Column</label>
+                    <select id="dp-databases-7"
                       value={findColumn}
                       onChange={(e) => setFindColumn(e.target.value)}
                       className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-2 text-xs font-mono text-dark-100 focus:outline-none"
@@ -2253,8 +2267,8 @@ function AdvancedDatabaseManager({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-dark-200 mb-1">Find String</label>
-                    <input
+                    <label htmlFor="dp-databases-8" className="block text-xs font-medium text-dark-200 mb-1">Find String</label>
+                    <input id="dp-databases-8"
                       type="text"
                       value={findText}
                       onChange={(e) => setFindText(e.target.value)}
@@ -2264,8 +2278,8 @@ function AdvancedDatabaseManager({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-dark-200 mb-1">Replace With</label>
-                    <input
+                    <label htmlFor="dp-databases-9" className="block text-xs font-medium text-dark-200 mb-1">Replace With</label>
+                    <input id="dp-databases-9"
                       type="text"
                       value={replaceText}
                       onChange={(e) => setReplaceText(e.target.value)}
@@ -3218,7 +3232,7 @@ export default function Databases() {
                           >
                             {credentialsId === db.id ? "Hide" : "Connect"}
                           </button>
-                          <button
+                          <button aria-label="Delete database"
                             onClick={() => setDeleteTargetDb(db)}
                             className="p-1.5 text-dark-400 hover:text-danger-400 transition-colors"
                             title="Delete database"
@@ -3340,7 +3354,7 @@ export default function Databases() {
 
                             {/* Secondary Action: More Menu */}
                             <div className="relative">
-                              <button
+                              <button aria-label="More options"
                                 onClick={() => setActiveMenuDbId(activeMenuDbId === db.id ? null : db.id)}
                                 className="p-1.5 rounded-lg bg-dark-700 hover:bg-dark-600 text-dark-200 hover:text-dark-50 transition-colors"
                                 title="More options"

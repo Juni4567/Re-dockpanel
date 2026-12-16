@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useParams, Link } from "react-router-dom";
 import { api, withDesktopToken } from "../api";
 import { useAuth } from "../context/AuthContext";
@@ -104,7 +105,7 @@ export default function Backups() {
   // guide documents a "Confirm the restore" step. Its own row already arms the
   // strictly smaller Delete; this is the same two-step, on the bigger control.
   const [restoreTarget, setRestoreTarget] = useState<string | null>(null);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("backups");
   const [backupSseId, setBackupSseId] = useState<string | null>(null);
   const [restoreSseId, setRestoreSseId] = useState<string | null>(null);
 
@@ -331,8 +332,8 @@ export default function Backups() {
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">Schedule</label>
-                  <select
+                  <label htmlFor="dp-backups-1" className="block text-xs font-medium text-dark-100 mb-1">Schedule</label>
+                  <select id="dp-backups-1"
                     value={isCustomSched ? "custom" : schedCron}
                     onChange={(e) => {
                       if (e.target.value === "custom") {
@@ -354,8 +355,8 @@ export default function Backups() {
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">Destination</label>
-                  <select value={schedDestId} onChange={(e) => setSchedDestId(e.target.value)} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm bg-dark-800 focus:ring-2 focus:ring-accent-500 outline-none">
+                  <label htmlFor="dp-backups-2" className="block text-xs font-medium text-dark-100 mb-1">Destination</label>
+                  <select id="dp-backups-2" value={schedDestId} onChange={(e) => setSchedDestId(e.target.value)} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm bg-dark-800 focus:ring-2 focus:ring-accent-500 outline-none">
                     <option value="">Select destination...</option>
                     {destinations.map((d) => (
                       <option key={d.id} value={d.id}>{d.name} ({d.dtype})</option>
@@ -383,8 +384,8 @@ export default function Backups() {
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-dark-100 mb-1">Keep last N backups</label>
-                <input type="number" value={schedRetention} onChange={(e) => setSchedRetention(e.target.value)} min="1" max="365" className="w-32 px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                <label htmlFor="dp-backups-3" className="block text-xs font-medium text-dark-100 mb-1">Keep last N backups</label>
+                <input id="dp-backups-3" type="number" value={schedRetention} onChange={(e) => setSchedRetention(e.target.value)} min="1" max="365" className="w-32 px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
               </div>
               <div className="flex justify-end gap-2">
                 <button onClick={() => setShowScheduleForm(false)} className="px-3 py-1.5 text-sm text-dark-100 bg-dark-700 rounded-lg hover:bg-dark-600">Cancel</button>
@@ -477,6 +478,7 @@ export default function Backups() {
             </p>
           </div>
         ) : (
+          <div className="overflow-x-auto">
           <table className="w-full">
             <thead>
               <tr className="bg-dark-900 border-b border-dark-500">
@@ -609,6 +611,7 @@ export default function Backups() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     </div>

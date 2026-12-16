@@ -1748,7 +1748,7 @@ export default function Dashboard() {
                 {bookmarks.map((bm, i) => (
                   <div key={i} className="bg-dark-800 px-3 py-2.5 flex items-center justify-between group">
                     <a href={(() => { const u = String(bm.url || ''); return /^https?:\/\//i.test(u) ? u : /^\/[^/]/.test(u) ? u : '#'; })()} target="_blank" rel="noopener noreferrer" className="text-xs text-dark-100 hover:text-rust-400 truncate">{String(bm.label || '')}</a>
-                    <button onClick={() => {
+                    <button type="button" aria-label={`Remove bookmark ${String(bm.label || "")}`} onClick={() => {
                       const next = bookmarks.filter((_, j) => j !== i);
                       setBookmarks(next);
                       localStorage.setItem('dp-dashboard-bookmarks', JSON.stringify(next));

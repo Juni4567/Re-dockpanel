@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useSearchParams } from "react-router-dom";
 import { api, withDesktopToken } from "../api";
 import PanicReport, { serverList, unreachableNames, type PanicResult, type UnreachableServer } from "../components/PanicReport";
@@ -295,7 +296,7 @@ export default function Security() {
   const [ruleAction, setRuleAction] = useState("allow");
   const [ruleFrom, setRuleFrom] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("security");
   const [searchParams, setSearchParams] = useSearchParams();
   const SEC_TABS = ["overview", "scans", "diagnostics", "audit", "lockdown", "recordings", "approvals"] as const;
   type SecTab = typeof SEC_TABS[number];
@@ -1018,6 +1019,7 @@ export default function Security() {
                 </button>
               </div>
               {firewall && firewall.rules.length > 0 ? (
+                <div className="overflow-x-auto">
                 <table className="w-full">
                   <thead>
                     <tr className="bg-dark-900">
@@ -1057,6 +1059,7 @@ export default function Security() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               ) : (
                 <div className="p-6 text-center text-sm text-dark-300">
                   {firewall ? "No firewall rules" : "Could not load firewall status"}
@@ -1071,6 +1074,7 @@ export default function Security() {
               </div>
               {fail2ban && fail2ban.jails.length > 0 ? (
                 <>
+                  <div className="overflow-x-auto">
                   <table className="w-full">
                     <thead>
                       <tr className="bg-dark-900">
@@ -1100,6 +1104,7 @@ export default function Security() {
                       ))}
                     </tbody>
                   </table>
+                  </div>
 
                   {/* Banned IPs for selected jail */}
                   {selectedJail && (
@@ -1741,6 +1746,7 @@ export default function Security() {
             <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Terminal Session Recordings</h3>
             <p className="text-xs text-dark-200 mt-0.5">Asciicast v2 recordings of all terminal sessions</p>
           </div>
+          <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead><tr className="border-b border-dark-600 text-left text-xs font-mono text-dark-400 uppercase">
               <th className="px-4 py-2">Filename</th><th className="px-4 py-2">Size</th><th className="px-4 py-2">Created</th>
@@ -1756,6 +1762,7 @@ export default function Security() {
               {recordings.length === 0 && <tr><td colSpan={3} className="px-4 py-8 text-center text-dark-400">No recordings yet</td></tr>}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -1764,6 +1771,7 @@ export default function Security() {
         <div className="space-y-4">
           <p className="text-sm text-dark-400">Users awaiting admin approval. Enable approval mode in Settings &rarr; Security.</p>
           <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="border-b border-dark-600 text-left text-xs font-mono text-dark-400 uppercase">
                 <th className="px-4 py-2">Email</th><th className="px-4 py-2">Registered</th><th className="px-4 py-2">Actions</th>
@@ -1782,6 +1790,7 @@ export default function Security() {
                 {pendingUsers.length === 0 && <tr><td colSpan={3} className="px-4 py-8 text-center text-dark-400">No pending approvals</td></tr>}
               </tbody>
             </table>
+            </div>
           </div>
 
           {/* Email verification — the recovery door for a verification that can never
@@ -1795,6 +1804,7 @@ export default function Security() {
             button is the only way in besides editing the database.
           </p>
           <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="border-b border-dark-600 text-left text-xs font-mono text-dark-400 uppercase">
                 <th className="px-4 py-2">Email</th><th className="px-4 py-2">Role</th><th className="px-4 py-2">Status</th><th className="px-4 py-2">Actions</th>
@@ -1818,6 +1828,7 @@ export default function Security() {
                 {unverifiedUsers.length === 0 && <tr><td colSpan={4} className="px-4 py-8 text-center text-dark-400">No accounts blocked by email verification</td></tr>}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}

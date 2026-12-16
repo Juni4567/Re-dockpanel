@@ -4,6 +4,7 @@ import { renderToString } from "react-dom/server";
 import Modal from "../components/Modal";
 import Tabs, { TabPanel, resolveNextTabIndex } from "../components/Tabs";
 import ConfirmDialog from "../components/ConfirmDialog";
+import { normalizeFeedbackType } from "../hooks/useActionFeedback";
 
 describe("Accessible Modal primitive", () => {
   it("renders nothing when closed", () => {
@@ -148,5 +149,18 @@ describe("WAI-ARIA Tabs primitive & keyboard resolver", () => {
     expect(resolveNextTabIndex(0, "End", items)).toBe(3);
     expect(resolveNextTabIndex(0, "Enter", items)).toBeNull();
     expect(resolveNextTabIndex(0, "ArrowRight", [])).toBeNull();
+  });
+});
+
+describe("useActionFeedback normalization", () => {
+  it("maps legacy banner types to canonical NotificationContext types", () => {
+    expect(normalizeFeedbackType("success")).toBe("success");
+    expect(normalizeFeedbackType("ok")).toBe("success");
+    expect(normalizeFeedbackType("error")).toBe("error");
+    expect(normalizeFeedbackType("danger")).toBe("error");
+    expect(normalizeFeedbackType("warning")).toBe("warn");
+    expect(normalizeFeedbackType("warn")).toBe("warn");
+    expect(normalizeFeedbackType("info")).toBe("info");
+    expect(normalizeFeedbackType("")).toBe("info");
   });
 });

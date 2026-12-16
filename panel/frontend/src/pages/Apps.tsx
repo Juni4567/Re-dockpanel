@@ -1,4 +1,5 @@
 import { useServer } from "../context/ServerContext";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useState, useEffect, useRef, useCallback, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
@@ -409,7 +410,7 @@ export default function Apps() {
   const [gpuMode, setGpuMode] = useState<GpuMode>("none");
   const [gpuSelectedIndices, setGpuSelectedIndices] = useState<number[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("apps");
   /** Deploy refusals, rendered INSIDE the deploy dialog. */
   const [deployError, setDeployError] = useState("");
 
@@ -1705,6 +1706,7 @@ volumes:
                 </div>
                 {expandedStack === stack.id && stack.services.length > 0 && (
                   <div className="border-t border-dark-600 px-5 py-3">
+                    <div className="overflow-x-auto">
                     <table className="w-full">
                       <thead>
                         <tr className="text-left">
@@ -1742,6 +1744,7 @@ volumes:
                         ))}
                       </tbody>
                     </table>
+                    </div>
                   </div>
                 )}
               </div>
@@ -2067,7 +2070,7 @@ volumes:
                 </h3>
                 <div className="flex items-center gap-2">
                   <button onClick={() => handleStats(statsTarget)} className="text-xs text-dark-300 hover:text-dark-100">Refresh</button>
-                  <button onClick={() => { setStatsTarget(null); setStatsData(null); }} className="text-dark-300 hover:text-dark-50">
+                  <button type="button" aria-label="Close container stats" onClick={() => { setStatsTarget(null); setStatsData(null); }} className="text-dark-300 hover:text-dark-50">
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
                   </button>
                 </div>
@@ -2163,7 +2166,7 @@ volumes:
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] text-dark-300">{filtered.length} lines</span>
-                      <button onClick={closeLogs} className="text-dark-300 hover:text-dark-50 p-1">
+                      <button type="button" aria-label="Close container logs" onClick={closeLogs} className="text-dark-300 hover:text-dark-50 p-1">
                         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
                       </button>
                     </div>
@@ -2333,8 +2336,8 @@ volumes:
 
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Container Name</label>
-                <input
+                <label htmlFor="dp-apps-1" className="block text-sm font-medium text-dark-100 mb-1">Container Name</label>
+                <input id="dp-apps-1"
                   type="text"
                   value={appName}
                   onChange={(e) => setAppName(e.target.value)}
@@ -2343,8 +2346,8 @@ volumes:
                 <FieldHelp id="apps.deploy.name" />
               </div>
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Host Port</label>
-                <input
+                <label htmlFor="dp-apps-2" className="block text-sm font-medium text-dark-100 mb-1">Host Port</label>
+                <input id="dp-apps-2"
                   type="number"
                   value={appPort}
                   onChange={(e) => setAppPort(Number(e.target.value))}
@@ -2354,10 +2357,10 @@ volumes:
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">
+                <label htmlFor="dp-apps-3" className="block text-sm font-medium text-dark-100 mb-1">
                   Domain <span className="text-dark-300 font-normal">(optional — auto reverse proxy)</span>
                 </label>
-                <input
+                <input id="dp-apps-3"
                   type="text"
                   value={appDomain}
                   onChange={(e) => setAppDomain(e.target.value)}
@@ -2379,10 +2382,10 @@ volumes:
                   </p>
                   {!externalTls && (
                     <div className="mt-3">
-                      <label className="block text-sm font-medium text-dark-100 mb-1">
+                      <label htmlFor="dp-apps-4" className="block text-sm font-medium text-dark-100 mb-1">
                         SSL Email <span className="text-dark-300 font-normal">(optional — Let's Encrypt)</span>
                       </label>
-                      <input
+                      <input id="dp-apps-4"
                         type="email"
                         value={sslEmail}
                         onChange={(e) => setSslEmail(e.target.value)}
@@ -2400,8 +2403,8 @@ volumes:
                 <p className="text-sm font-medium text-dark-100 mb-2">Resource Limits <span className="text-dark-300 font-normal">(optional)</span></p>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs text-dark-200 mb-0.5">Memory (MB)</label>
-                    <input
+                    <label htmlFor="dp-apps-5" className="block text-xs text-dark-200 mb-0.5">Memory (MB)</label>
+                    <input id="dp-apps-5"
                       type="number"
                       value={memoryMb}
                       onChange={(e) => setMemoryMb(e.target.value)}
@@ -2412,8 +2415,8 @@ volumes:
                     <FieldHelp id="apps.deploy.memory" />
                   </div>
                   <div>
-                    <label className="block text-xs text-dark-200 mb-0.5">CPU (%)</label>
-                    <input
+                    <label htmlFor="dp-apps-6" className="block text-xs text-dark-200 mb-0.5">CPU (%)</label>
+                    <input id="dp-apps-6"
                       type="number"
                       value={cpuPercent}
                       onChange={(e) => setCpuPercent(e.target.value)}
@@ -2558,11 +2561,11 @@ volumes:
                   <div className="space-y-2">
                     {selected.env_vars.map((v) => (
                       <div key={v.name}>
-                        <label className="block text-xs text-dark-200 mb-0.5">
+                        <label htmlFor="dp-apps-7" className="block text-xs text-dark-200 mb-0.5">
                           {v.label} {v.required && <span className="text-danger-500">*</span>}
                         </label>
                         <div className="flex gap-2">
-                          <input
+                          <input id="dp-apps-7"
                             type={v.secret ? "password" : "text"}
                             list={selected.id === "vllm" && v.name === "MODEL" ? "vllm-models" : undefined}
                             value={envValues[v.name] || ""}
@@ -2683,7 +2686,7 @@ volumes:
                     Edit
                   </button>
                 )}
-                <button onClick={() => { setEnvTarget(null); setEnvEditing(false); }} className="text-dark-300 hover:text-dark-50">
+                <button type="button" aria-label="Close environment editor" onClick={() => { setEnvTarget(null); setEnvEditing(false); }} className="text-dark-300 hover:text-dark-50">
                   <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
                 </button>
               </div>
@@ -2830,7 +2833,7 @@ volumes:
                 <h3 className="text-sm font-medium text-dark-100 font-mono">{shellContainer.name}</h3>
                 <span className="text-[10px] text-dark-300">30s timeout per command</span>
               </div>
-              <button onClick={() => setShellContainer(null)} className="text-dark-300 hover:text-dark-100">
+              <button type="button" aria-label="Close container shell" onClick={() => setShellContainer(null)} className="text-dark-300 hover:text-dark-100">
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
               </button>
             </div>
@@ -2881,7 +2884,7 @@ volumes:
               <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
                 Volume Browser: {apps.find(a => a.container_id === volumeTarget)?.name}
               </h3>
-              <button onClick={() => setVolumeTarget(null)} className="text-dark-300 hover:text-dark-50">
+              <button type="button" aria-label="Close volumes dialog" onClick={() => setVolumeTarget(null)} className="text-dark-300 hover:text-dark-50">
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
               </button>
             </div>
@@ -2933,7 +2936,7 @@ volumes:
               <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
                 Private Registries
               </h3>
-              <button onClick={() => setShowRegistries(false)} className="text-dark-300 hover:text-dark-50">
+              <button type="button" aria-label="Close registries dialog" onClick={() => setShowRegistries(false)} className="text-dark-300 hover:text-dark-50">
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
               </button>
             </div>
@@ -3045,7 +3048,7 @@ volumes:
                 >
                   Refresh
                 </button>
-                <button onClick={() => setShowImages(false)} className="text-dark-300 hover:text-dark-50">
+                <button type="button" aria-label="Close images dialog" onClick={() => setShowImages(false)} className="text-dark-300 hover:text-dark-50">
                   <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
                 </button>
               </div>
@@ -3679,6 +3682,7 @@ volumes:
                   )}
                   {finding.vulnerabilities.length > 0 ? (
                     <div className="border border-dark-600 rounded overflow-hidden">
+                      <div className="overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead>
                           <tr className="bg-dark-900 text-dark-300 uppercase font-mono tracking-widest">
@@ -3724,6 +3728,7 @@ volumes:
                           })}
                         </tbody>
                       </table>
+                      </div>
                       {finding.vulnerabilities.length > 200 && (
                         <div className="px-3 py-2 text-[10px] text-dark-300 bg-dark-900 text-center">
                           Showing first 200 of {finding.vulnerabilities.length} findings
@@ -3851,7 +3856,7 @@ function OllamaModels({ containerId, onClose }: { containerId: string; onClose: 
               <h2 className="text-sm font-medium text-dark-50 font-mono uppercase tracking-widest">Ollama Model Library</h2>
               <p className="text-xs text-dark-400 mt-1">{models.length} model{models.length !== 1 ? "s" : ""} installed</p>
             </div>
-            <button onClick={onClose} className="text-dark-300 hover:text-dark-50 text-2xl leading-none">&times;</button>
+            <button type="button" aria-label="Close panel" onClick={onClose} className="text-dark-300 hover:text-dark-50 text-2xl leading-none">&times;</button>
           </div>
 
           {pullResult.msg && (

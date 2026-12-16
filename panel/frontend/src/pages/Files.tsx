@@ -86,8 +86,10 @@ export default function Files() {
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [editorFullscreen, setEditorFullscreen] = useState(false);
+  const [editorTabTrapped, setEditorTabTrapped] = useState(true);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const treeContainerRef = useRef<HTMLDivElement>(null);
   const isDirty = editing !== null && editorContent !== savedContent;
 
   useEffect(() => {
@@ -595,13 +597,51 @@ export default function Files() {
 
   const breadcrumbs = currentPath === "." ? [] : currentPath.split("/");
 
+  const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLElement>, node?: TreeNode) => {
+    const container = treeContainerRef.current;
+    if (!container) return;
+    const items = Array.from(
+      container.querySelectorAll<HTMLElement>('[role="treeitem"]'),
+    );
+    const currentIdx = items.indexOf(e.currentTarget as HTMLElement);
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[Math.min(currentIdx + 1, items.length - 1)]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[Math.max(currentIdx - 1, 0)]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (e.key === "ArrowRight" && node && node.has_subdirs && !node.is_expanded) {
+      e.preventDefault();
+      toggleTreeNode(node);
+    } else if (e.key === "ArrowLeft" && node && node.is_expanded) {
+      e.preventDefault();
+      toggleTreeNode(node);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      loadDir(node ? node.path : ".");
+    }
+  };
+
   // Recursive Tree Node Renderer
   const renderTreeItem = (node: TreeNode, depth: number = 0) => {
     const isCurrent = currentPath === node.path;
     return (
-      <div key={node.path} className="select-none">
+      <div key={node.path} className="select-none" role="none">
         <div
-          className={`flex items-center gap-1.5 py-1 px-2 rounded-md text-xs font-mono transition-colors cursor-pointer ${
+          role="treeitem"
+          tabIndex={0}
+          aria-selected={isCurrent}
+          aria-expanded={node.has_subdirs ? node.is_expanded : undefined}
+          onKeyDown={(e) => handleTreeKeyDown(e, node)}
+          onClick={() => loadDir(node.path)}
+          className={`flex items-center gap-1.5 py-1 px-2 rounded-md text-xs font-mono transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-rust-500 ${
             isCurrent
               ? "bg-rust-500/20 text-rust-300 font-semibold"
               : "text-dark-200 hover:bg-dark-700/50 hover:text-dark-50"
@@ -610,6 +650,9 @@ export default function Files() {
         >
           {node.has_subdirs ? (
             <button
+              type="button"
+              tabIndex={-1}
+              aria-label={`${node.is_expanded ? "Collapse" : "Expand"} ${node.name}`}
               onClick={(e) => {
                 e.stopPropagation();
                 toggleTreeNode(node);
@@ -627,6 +670,7 @@ export default function Files() {
                   viewBox="0 0 24 24"
                   stroke="currentColor"
                   strokeWidth={2.5}
+                  aria-hidden="true"
                 >
                   <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
                 </svg>
@@ -636,16 +680,14 @@ export default function Files() {
             <span className="w-4" />
           )}
 
-          <div
-            onClick={() => loadDir(node.path)}
-            className="flex items-center gap-1.5 flex-1 truncate"
-          >
+          <div className="flex items-center gap-1.5 flex-1 truncate">
             <svg
               className={`w-3.5 h-3.5 shrink-0 ${
                 isCurrent || node.is_expanded ? "text-warn-400" : "text-dark-400"
               }`}
               fill="currentColor"
               viewBox="0 0 20 20"
+              aria-hidden="true"
             >
               <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" />
             </svg>
@@ -654,7 +696,7 @@ export default function Files() {
         </div>
 
         {node.is_expanded && node.children && (
-          <div className="flex flex-col">
+          <div className="flex flex-col" role="group">
             {node.children.length === 0 ? (
               <div
                 className="text-[11px] text-dark-400 italic py-0.5"
@@ -901,7 +943,7 @@ export default function Files() {
           <span className="text-dark-400 text-[11px]">
             {entries.length} items
           </span>
-          <button
+          <button aria-label="Refresh current folder"
             onClick={() => loadDir(currentPath)}
             className="p-1 text-dark-300 hover:text-dark-100 transition-colors"
             title="Refresh current folder"
@@ -1063,37 +1105,48 @@ export default function Files() {
       )}
 
       {/* Main Workspace Layout */}
-      <div className="flex gap-4 flex-1 items-start">
+      <div className="flex flex-col lg:flex-row gap-4 flex-1 items-start">
         {/* Left Directory Tree Sidebar */}
         {sidebarOpen && (
-          <div className="w-64 shrink-0 bg-dark-800 rounded-lg border border-dark-600 p-3 flex flex-col h-[650px] overflow-hidden">
+          <div className="w-full lg:w-64 shrink-0 bg-dark-800 rounded-lg border border-dark-600 p-3 flex flex-col max-h-64 lg:max-h-none lg:h-[650px] overflow-hidden">
             <div className="flex items-center justify-between pb-2 mb-2 border-b border-dark-600">
               <span className="text-[11px] font-mono uppercase tracking-wider text-dark-400 font-semibold">
                 Directories
               </span>
               <button
+                type="button"
                 onClick={loadTreeRoot}
                 disabled={treeLoading}
+                aria-label="Refresh directory tree"
                 className="p-1 text-dark-400 hover:text-dark-200 transition-colors"
                 title="Refresh Directory Tree"
               >
-                <svg className={`w-3.5 h-3.5 ${treeLoading ? "animate-spin" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <svg className={`w-3.5 h-3.5 ${treeLoading ? "animate-spin" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
                 </svg>
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-1 pr-1 custom-scrollbar">
+            <div
+              ref={treeContainerRef}
+              role="tree"
+              aria-label="Site directory tree"
+              className="flex-1 overflow-y-auto space-y-1 pr-1 custom-scrollbar"
+            >
               {/* Site Root Node */}
               <div
+                role="treeitem"
+                tabIndex={0}
+                aria-selected={currentPath === "."}
+                onKeyDown={(e) => handleTreeKeyDown(e)}
                 onClick={() => loadDir(".")}
-                className={`flex items-center gap-2 py-1 px-2 rounded-md text-xs font-mono cursor-pointer transition-colors ${
+                className={`flex items-center gap-2 py-1 px-2 rounded-md text-xs font-mono cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-rust-500 ${
                   currentPath === "."
                     ? "bg-rust-500/20 text-rust-300 font-semibold"
                     : "text-dark-200 hover:bg-dark-700/50 hover:text-dark-50"
                 }`}
               >
-                <svg className="w-4 h-4 text-warn-400 shrink-0" fill="currentColor" viewBox="0 0 20 20">
+                <svg className="w-4 h-4 text-warn-400 shrink-0" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
                   <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" />
                 </svg>
                 <span className="truncate">{site?.domain || "Root"}</span>
@@ -1113,8 +1166,8 @@ export default function Files() {
 
         {/* Center: File Listing Table */}
         <div
-          className={`bg-dark-800 rounded-lg border border-dark-600 overflow-hidden flex flex-col ${
-            editing && !editorFullscreen ? "w-1/2" : "flex-1"
+          className={`w-full bg-dark-800 rounded-lg border border-dark-600 overflow-hidden flex flex-col ${
+            editing && !editorFullscreen ? "lg:w-1/2" : "flex-1"
           } ${editing && editorFullscreen ? "hidden" : ""}`}
         >
           {loading ? (
@@ -1129,6 +1182,7 @@ export default function Files() {
                     <th scope="col" className="p-3 w-8">
                       <input
                         type="checkbox"
+                        aria-label="Select all files in current folder"
                         checked={entries.length > 0 && selected.size === entries.length}
                         onChange={toggleSelectAll}
                         className="rounded border-dark-500 bg-dark-700 text-rust-500 focus:ring-0 cursor-pointer"
@@ -1182,6 +1236,7 @@ export default function Files() {
                         <td className="p-3" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
+                            aria-label={`Select ${entry.name}`}
                             checked={isSelected}
                             onChange={() => toggleSelect(entry.name)}
                             className="rounded border-dark-500 bg-dark-700 text-rust-500 focus:ring-0 cursor-pointer"
@@ -1272,7 +1327,7 @@ export default function Files() {
                           <div className="flex items-center justify-end gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
                             {/* Extract Button for Archives */}
                             {isArch && (
-                              <button
+                              <button aria-label="Extract archive"
                                 onClick={() => {
                                   setExtractArchiveTarget(entry.name);
                                   setExtractDestination(currentPath);
@@ -1288,7 +1343,7 @@ export default function Files() {
 
                             {/* Edit Button for Editable Files */}
                             {!entry.is_dir && isEdit && (
-                              <button
+                              <button aria-label="Edit file"
                                 onClick={() => openFile(entry.name)}
                                 className="p-1 text-dark-300 hover:text-accent-400 hover:bg-dark-700 rounded transition-colors"
                                 title="Edit file"
@@ -1318,7 +1373,7 @@ export default function Files() {
                             )}
 
                             {/* Rename Button */}
-                            <button
+                            <button aria-label="Rename"
                               onClick={() => {
                                 setRenaming(entry.name);
                                 setRenameTo(entry.name);
@@ -1332,7 +1387,7 @@ export default function Files() {
                             </button>
 
                             {/* Delete Button */}
-                            <button
+                            <button aria-label="Delete"
                               onClick={() => setDeleteTargets([entry.name])}
                               className="p-1 text-dark-300 hover:text-danger-500 hover:bg-dark-700 rounded transition-colors"
                               title="Delete"
@@ -1358,7 +1413,7 @@ export default function Files() {
             className={`bg-dark-800 rounded-lg border border-dark-600 flex flex-col overflow-hidden shadow-2xl ${
               editorFullscreen
                 ? "fixed inset-4 z-50 bg-dark-900 border-rust-500/50"
-                : "w-1/2 h-[650px]"
+                : "w-full lg:w-1/2 h-[520px] lg:h-[650px]"
             }`}
           >
             {/* Editor Top Bar */}
@@ -1383,7 +1438,11 @@ export default function Files() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                <span className="hidden xl:inline text-[10px] text-dark-400">
+                  {editorTabTrapped ? "Esc then Tab to leave" : "Tab moves focus"}
+                </span>
                 <button
+                  type="button"
                   onClick={saveFile}
                   disabled={saving}
                   className="px-3 py-1 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-50"
@@ -1396,7 +1455,9 @@ export default function Files() {
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setEditorFullscreen((v) => !v)}
+                  aria-label={editorFullscreen ? "Exit fullscreen editor" : "Enter fullscreen editor"}
                   className="p-1 text-dark-300 hover:text-dark-100 rounded transition-colors"
                   title={editorFullscreen ? "Exit Fullscreen" : "Fullscreen"}
                 >
@@ -1412,11 +1473,13 @@ export default function Files() {
                 </button>
 
                 <button
+                  type="button"
                   onClick={closeEditor}
+                  aria-label="Close file editor"
                   className="p-1 text-dark-300 hover:text-dark-100 rounded transition-colors"
                   title="Close editor"
                 >
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                   </svg>
                 </button>
@@ -1426,13 +1489,22 @@ export default function Files() {
             {/* Textarea */}
             <textarea
               ref={editorRef}
+              aria-label={`File editor for ${editing}`}
               value={editorContent}
-              onChange={(e) => setEditorContent(e.target.value)}
+              onFocus={() => setEditorTabTrapped(true)}
+              onChange={(e) => {
+                setEditorTabTrapped(true);
+                setEditorContent(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key === "s") {
                   e.preventDefault();
                   saveFile();
-                } else if (e.key === "Tab") {
+                } else if (e.key === "Escape") {
+                  // WCAG 2.1.2 No Keyboard Trap: Esc releases Tab-to-indent so keyboard users can Tab out
+                  e.preventDefault();
+                  setEditorTabTrapped(false);
+                } else if (e.key === "Tab" && editorTabTrapped) {
                   e.preventDefault();
                   const target = e.currentTarget;
                   const start = target.selectionStart;

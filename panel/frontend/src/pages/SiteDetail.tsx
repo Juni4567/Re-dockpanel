@@ -1285,13 +1285,13 @@ export default function SiteDetail() {
       {/* Details */}
       <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
         <dl className="divide-y divide-dark-600">
-          <div className="px-5 py-4 grid grid-cols-3">
+          <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4">
             <dt className="text-sm font-medium text-dark-200">Domain</dt>
-            <dd className="text-sm text-dark-50 col-span-2 font-mono">{site.domain}</dd>
+            <dd className="text-sm text-dark-50 sm:col-span-2 font-mono">{site.domain}</dd>
           </div>
-          <div className="px-5 py-4 grid grid-cols-3">
+          <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4">
             <dt className="text-sm font-medium text-dark-200">Runtime</dt>
-            <dd className="text-sm text-dark-50 col-span-2">
+            <dd className="text-sm text-dark-50 sm:col-span-2">
               <div className="space-y-2">
                 <div className="flex items-center gap-3 flex-wrap">
                   <span>{runtimeLabels[site.runtime] || site.runtime}</span>
@@ -1421,15 +1421,15 @@ export default function SiteDetail() {
             </dd>
           </div>
           {site.proxy_port && (
-            <div className="px-5 py-4 grid grid-cols-3">
+            <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4">
               <dt className="text-sm font-medium text-dark-200">Proxy Port</dt>
-              <dd className="text-sm text-dark-50 col-span-2 font-mono">{site.proxy_port}</dd>
+              <dd className="text-sm text-dark-50 sm:col-span-2 font-mono">{site.proxy_port}</dd>
             </div>
           )}
           {site.runtime === "php" && (
-            <div className="px-5 py-4 grid grid-cols-3">
+            <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4">
               <dt className="text-sm font-medium text-dark-200">PHP Version</dt>
-              <dd className="text-sm col-span-2">
+              <dd className="text-sm sm:col-span-2">
                 <div className="space-y-2">
                   <div className="flex items-center gap-3">
                     {/* Picking a version this server does not have used to fire
@@ -1501,15 +1501,15 @@ export default function SiteDetail() {
             </div>
           )}
           {site.runtime === "php" && site.php_preset && site.php_preset !== "generic" && (
-            <div className="px-5 py-4 grid grid-cols-3">
+            <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4">
               <dt className="text-sm font-medium text-dark-200">Framework</dt>
-              <dd className="text-sm text-dark-50 col-span-2 capitalize">{site.php_preset}</dd>
+              <dd className="text-sm text-dark-50 sm:col-span-2 capitalize">{site.php_preset}</dd>
             </div>
           )}
           {desktop && (
-          <div className="px-5 py-4 grid grid-cols-3 items-center">
+          <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4 items-start sm:items-center">
             <dt className="text-sm font-medium text-dark-200">Local SSL (HTTPS)</dt>
-            <dd className="text-sm col-span-2 flex items-center gap-3 flex-wrap">
+            <dd className="text-sm sm:col-span-2 flex items-center gap-3 flex-wrap">
               {sslPort ? (
                 <a
                   href={buildSiteExternalUrl(site.domain, sslPort, true)}
@@ -1566,9 +1566,9 @@ export default function SiteDetail() {
           </div>
           )}
           {!desktop && (
-          <div className="px-5 py-4 grid grid-cols-3">
+          <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4">
             <dt className="text-sm font-medium text-dark-200">SSL</dt>
-            <dd className="text-sm col-span-2">
+            <dd className="text-sm sm:col-span-2">
               {site.ssl_enabled ? (
                 <div className="space-y-1">
                   <span className="inline-flex items-center gap-1 text-rust-400">
@@ -1833,23 +1833,23 @@ export default function SiteDetail() {
             </dd>
           </div>
           )}
-          <div className="px-5 py-4 grid grid-cols-3">
+          <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4">
             <dt className="text-sm font-medium text-dark-200">Status</dt>
-            <dd className="text-sm col-span-2">
+            <dd className="text-sm sm:col-span-2">
               <span className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium ${statusColors[site.status] || "bg-dark-700 text-dark-200"}`}>
                 {site.status}
               </span>
             </dd>
           </div>
-          <div className="px-5 py-4 grid grid-cols-3">
+          <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4">
             <dt className="text-sm font-medium text-dark-200">Created</dt>
-            <dd className="text-sm text-dark-50 col-span-2">
+            <dd className="text-sm text-dark-50 sm:col-span-2">
               {formatDate(site.created_at)}
             </dd>
           </div>
-          <div className="px-5 py-4 grid grid-cols-3">
+          <div className="px-5 py-4 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-4">
             <dt className="text-sm font-medium text-dark-200">Last Updated</dt>
-            <dd className="text-sm text-dark-50 col-span-2">
+            <dd className="text-sm text-dark-50 sm:col-span-2">
               {formatDate(site.updated_at || site.created_at)}
             </dd>
           </div>
@@ -2147,8 +2147,8 @@ export default function SiteDetail() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               {!desktop && (
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Rate Limit (req/s per IP)</label>
-                <input
+                <label htmlFor="dp-sitedetail-1" className="block text-xs font-medium text-dark-200 mb-1">Rate Limit (req/s per IP)</label>
+                <input id="dp-sitedetail-1"
                   type="number"
                   value={rateLimit}
                   onChange={(e) => setRateLimit(e.target.value)}
@@ -2160,8 +2160,8 @@ export default function SiteDetail() {
               </div>
               )}
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Max Upload (MB)</label>
-                <input
+                <label htmlFor="dp-sitedetail-2" className="block text-xs font-medium text-dark-200 mb-1">Max Upload (MB)</label>
+                <input id="dp-sitedetail-2"
                   type="number"
                   value={maxUpload}
                   onChange={(e) => setMaxUpload(e.target.value)}
@@ -2172,8 +2172,8 @@ export default function SiteDetail() {
               </div>
               {!desktop && (
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Bandwidth Quota (MB/mo)</label>
-                <input
+                <label htmlFor="dp-sitedetail-3" className="block text-xs font-medium text-dark-200 mb-1">Bandwidth Quota (MB/mo)</label>
+                <input id="dp-sitedetail-3"
                   type="number"
                   value={bandwidthQuota}
                   onChange={(e) => setBandwidthQuota(e.target.value)}
@@ -2186,8 +2186,8 @@ export default function SiteDetail() {
               {site.runtime === "php" && (
                 <>
                   <div>
-                    <label className="block text-xs font-medium text-dark-200 mb-1">PHP Memory (MB)</label>
-                    <input
+                    <label htmlFor="dp-sitedetail-4" className="block text-xs font-medium text-dark-200 mb-1">PHP Memory (MB)</label>
+                    <input id="dp-sitedetail-4"
                       type="number"
                       value={phpMemory}
                       onChange={(e) => setPhpMemory(e.target.value)}
@@ -2197,8 +2197,8 @@ export default function SiteDetail() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-dark-200 mb-1">PHP Workers</label>
-                    <input
+                    <label htmlFor="dp-sitedetail-5" className="block text-xs font-medium text-dark-200 mb-1">PHP Workers</label>
+                    <input id="dp-sitedetail-5"
                       type="number"
                       value={phpWorkers}
                       onChange={(e) => setPhpWorkers(e.target.value)}
@@ -2213,10 +2213,10 @@ export default function SiteDetail() {
             {/* Custom Nginx Directives */}
             {!desktop && (
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">
+              <label htmlFor="dp-sitedetail-6" className="block text-xs font-medium text-dark-200 mb-1">
                 Custom Nginx Directives <span className="text-dark-300 font-normal">(injected into server block)</span>
               </label>
-              <textarea
+              <textarea id="dp-sitedetail-6"
                 value={customNginx}
                 onChange={(e) => setCustomNginx(e.target.value)}
                 rows={4}
@@ -2720,8 +2720,8 @@ export default function SiteDetail() {
         </div>
         <div className="p-5 space-y-4">
           <div>
-            <label className="block text-sm font-medium text-dark-100 mb-1">Content-Security-Policy</label>
-            <textarea
+            <label htmlFor="dp-sitedetail-7" className="block text-sm font-medium text-dark-100 mb-1">Content-Security-Policy</label>
+            <textarea id="dp-sitedetail-7"
               value={cspPolicy}
               onChange={(e) => setCspPolicy(e.target.value)}
               placeholder="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:;"
@@ -2742,8 +2742,8 @@ export default function SiteDetail() {
             </div>
           </div>
           <div>
-            <label className="block text-sm font-medium text-dark-100 mb-1">Permissions-Policy</label>
-            <input
+            <label htmlFor="dp-sitedetail-8" className="block text-sm font-medium text-dark-100 mb-1">Permissions-Policy</label>
+            <input id="dp-sitedetail-8"
               type="text"
               value={permsPolicy}
               onChange={(e) => setPermsPolicy(e.target.value)}
@@ -3024,10 +3024,10 @@ export default function SiteDetail() {
                 {showStagingForm ? (
                   <div className="flex items-end gap-3">
                     <div className="flex-1">
-                      <label className="block text-xs font-medium text-dark-200 mb-1">
+                      <label htmlFor="dp-sitedetail-9" className="block text-xs font-medium text-dark-200 mb-1">
                         Staging Domain
                       </label>
-                      <input
+                      <input id="dp-sitedetail-9"
                         type="text"
                         value={stagingDomain}
                         onChange={(e) => setStagingDomain(e.target.value)}
@@ -3153,8 +3153,8 @@ export default function SiteDetail() {
               {/* Add redirect form */}
               <div className="flex items-end gap-3">
                 <div className="flex-1">
-                  <label className="block text-xs font-medium text-dark-200 mb-1">Source Path</label>
-                  <input
+                  <label htmlFor="dp-sitedetail-10" className="block text-xs font-medium text-dark-200 mb-1">Source Path</label>
+                  <input id="dp-sitedetail-10"
                     type="text"
                     value={redirectSource}
                     onChange={(e) => setRedirectSource(e.target.value)}
@@ -3163,8 +3163,8 @@ export default function SiteDetail() {
                   />
                 </div>
                 <div className="flex-1">
-                  <label className="block text-xs font-medium text-dark-200 mb-1">Target URL</label>
-                  <input
+                  <label htmlFor="dp-sitedetail-11" className="block text-xs font-medium text-dark-200 mb-1">Target URL</label>
+                  <input id="dp-sitedetail-11"
                     type="text"
                     value={redirectTarget}
                     onChange={(e) => setRedirectTarget(e.target.value)}
@@ -3173,8 +3173,8 @@ export default function SiteDetail() {
                   />
                 </div>
                 <div className="w-24">
-                  <label className="block text-xs font-medium text-dark-200 mb-1">Type</label>
-                  <select
+                  <label htmlFor="dp-sitedetail-12" className="block text-xs font-medium text-dark-200 mb-1">Type</label>
+                  <select id="dp-sitedetail-12"
                     value={redirectType}
                     onChange={(e) => setRedirectType(e.target.value)}
                     className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm bg-dark-800 focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none"
@@ -3276,8 +3276,8 @@ export default function SiteDetail() {
               {/* Add protection form */}
               <div className="flex items-end gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-dark-200 mb-1">Path</label>
-                  <input
+                  <label htmlFor="dp-sitedetail-13" className="block text-xs font-medium text-dark-200 mb-1">Path</label>
+                  <input id="dp-sitedetail-13"
                     type="text"
                     value={protectPath}
                     onChange={(e) => setProtectPath(e.target.value)}
@@ -3286,8 +3286,8 @@ export default function SiteDetail() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-200 mb-1">Username</label>
-                  <input
+                  <label htmlFor="dp-sitedetail-14" className="block text-xs font-medium text-dark-200 mb-1">Username</label>
+                  <input id="dp-sitedetail-14"
                     type="text"
                     value={protectUser}
                     onChange={(e) => setProtectUser(e.target.value)}
@@ -3296,8 +3296,8 @@ export default function SiteDetail() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-200 mb-1">Password</label>
-                  <input
+                  <label htmlFor="dp-sitedetail-15" className="block text-xs font-medium text-dark-200 mb-1">Password</label>
+                  <input id="dp-sitedetail-15"
                     type="password"
                     value={protectPass}
                     onChange={(e) => setProtectPass(e.target.value)}
@@ -3395,8 +3395,8 @@ export default function SiteDetail() {
               {!isClient && (
               <div className="flex items-end gap-3">
                 <div className="flex-1">
-                  <label className="block text-xs font-medium text-dark-200 mb-1">Domain Alias</label>
-                  <input
+                  <label htmlFor="dp-sitedetail-16" className="block text-xs font-medium text-dark-200 mb-1">Domain Alias</label>
+                  <input id="dp-sitedetail-16"
                     type="text"
                     value={newAlias}
                     onChange={(e) => setNewAlias(e.target.value)}
@@ -3516,7 +3516,7 @@ export default function SiteDetail() {
           {showStats && statsLoading && (
             <div className="border-t border-dark-600 p-5">
               <div className="animate-pulse space-y-3">
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="h-12 bg-dark-700 rounded" />
                   <div className="h-12 bg-dark-700 rounded" />
                   <div className="h-12 bg-dark-700 rounded" />
@@ -3526,7 +3526,7 @@ export default function SiteDetail() {
           )}
           {showStats && !statsLoading && stats && (
             <div className="border-t border-dark-600 p-5">
-              <div className="grid grid-cols-3 gap-4 mb-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
                 <div className="text-center">
                   <p className="text-2xl font-bold text-dark-50">{stats.requests.toLocaleString()}</p>
                   <p className="text-xs text-dark-300">Requests</p>

@@ -111,17 +111,17 @@ function WhmcsContent() {
         <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">WHMCS Configuration</h3>
         <div className="space-y-3">
           <div>
-            <label className="block text-sm text-dark-200 mb-1">API URL</label>
-            <input type="url" value={apiUrl} onChange={e => setApiUrl(e.target.value)} placeholder="https://billing.example.com/includes/api.php" className="w-full px-3 py-2 text-sm border border-dark-500 rounded-lg" />
+            <label htmlFor="dp-integrations-1" className="block text-sm text-dark-200 mb-1">API URL</label>
+            <input id="dp-integrations-1" type="url" value={apiUrl} onChange={e => setApiUrl(e.target.value)} placeholder="https://billing.example.com/includes/api.php" className="w-full px-3 py-2 text-sm border border-dark-500 rounded-lg" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-sm text-dark-200 mb-1">API Identifier</label>
-              <input type="text" value={apiIdent} onChange={e => setApiIdent(e.target.value)} className="w-full px-3 py-2 text-sm border border-dark-500 rounded-lg" />
+              <label htmlFor="dp-integrations-2" className="block text-sm text-dark-200 mb-1">API Identifier</label>
+              <input id="dp-integrations-2" type="text" value={apiIdent} onChange={e => setApiIdent(e.target.value)} className="w-full px-3 py-2 text-sm border border-dark-500 rounded-lg" />
             </div>
             <div>
-              <label className="block text-sm text-dark-200 mb-1">API Secret</label>
-              <input type="password" value={apiSecret} onChange={e => setApiSecret(e.target.value)} placeholder="Enter to update" className="w-full px-3 py-2 text-sm border border-dark-500 rounded-lg" />
+              <label htmlFor="dp-integrations-3" className="block text-sm text-dark-200 mb-1">API Secret</label>
+              <input id="dp-integrations-3" type="password" value={apiSecret} onChange={e => setApiSecret(e.target.value)} placeholder="Enter to update" className="w-full px-3 py-2 text-sm border border-dark-500 rounded-lg" />
             </div>
           </div>
           <div className="space-y-2 pt-1">
@@ -161,6 +161,7 @@ function WhmcsContent() {
           <div className="px-4 py-3 border-b border-dark-600">
             <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Service Mappings ({services.length})</h3>
           </div>
+          <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead><tr className="border-b border-dark-600 bg-dark-700/50">
               <th className="text-left px-4 py-2 text-xs text-dark-300 uppercase">WHMCS ID</th>
@@ -177,6 +178,7 @@ function WhmcsContent() {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
     </div>
@@ -207,6 +209,7 @@ function MigrationsContent() {
         ) : migrations.length === 0 ? (
           <p className="text-dark-400 text-sm">No migrations yet.</p>
         ) : (
+          <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead><tr className="border-b border-dark-600 bg-dark-700/50">
               <th className="text-left px-4 py-2 text-xs text-dark-300 uppercase">Container</th>
@@ -223,6 +226,7 @@ function MigrationsContent() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     </div>

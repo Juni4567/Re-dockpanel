@@ -124,8 +124,8 @@ export default function ResellerUsers() {
           <h2 className="text-lg font-bold text-dark-50 font-mono">Create User</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-dark-200 mb-1">Email</label>
-              <input
+              <label htmlFor="dp-resellerusers-1" className="block text-sm text-dark-200 mb-1">Email</label>
+              <input id="dp-resellerusers-1"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="user@example.com"
@@ -134,8 +134,8 @@ export default function ResellerUsers() {
               />
             </div>
             <div>
-              <label className="block text-sm text-dark-200 mb-1">Password</label>
-              <input
+              <label htmlFor="dp-resellerusers-2" className="block text-sm text-dark-200 mb-1">Password</label>
+              <input id="dp-resellerusers-2"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Min 8 characters"
@@ -157,6 +157,7 @@ export default function ResellerUsers() {
 
       {/* User table */}
       <div className="bg-dark-800 border border-dark-600 rounded-lg overflow-hidden">
+        <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-dark-600 text-dark-300 text-left">
@@ -213,6 +214,7 @@ export default function ResellerUsers() {
             )}
           </tbody>
         </table>
+        </div>
       </div>
     </div>
   );

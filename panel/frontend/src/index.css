@@ -1548,7 +1548,7 @@ tr.table-row-hover:hover {
   --login-glow-rgb: 59, 130, 246;
 }
 
-/* Page header bar */
+/* Page header bar — static on mobile to avoid colliding with sticky mobile topbars, sticky on md+ */
 .page-header {
   display: flex;
   flex-wrap: wrap;
@@ -1558,14 +1558,15 @@ tr.table-row-hover:hover {
   padding: 1.25rem 1.5rem;
   border-bottom: 1px solid var(--color-dark-600);
   background-color: var(--color-dark-900);
-  position: sticky;
-  top: 0;
+  position: static;
   z-index: 20;
   margin-bottom: 1.25rem;
 }
 
 @media (min-width: 768px) {
   .page-header {
+    position: sticky;
+    top: 0;
     padding: 1.25rem 2rem;
   }
 }

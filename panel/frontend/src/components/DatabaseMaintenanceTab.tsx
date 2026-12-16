@@ -789,6 +789,7 @@ export default function DatabaseMaintenanceTab({
                     <td className="px-3 py-2">
                       <input
                         type="checkbox"
+                        aria-label={`Select table ${t.name}`}
                         checked={isSel}
                         onChange={() =>
                           setSelectedTables((prev) =>

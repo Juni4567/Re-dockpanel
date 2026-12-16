@@ -313,7 +313,7 @@ export default function RegisteredCertificates() {
                           >
                             Replace
                           </button>
-                          <button
+                          <button aria-label={inUse > 0 ? "Refused while a stack still uses it" : "Delete certificate"}
                             onClick={() => setDeleteTarget(row.id)}
                             disabled={busy}
                             className="text-dark-300 hover:text-danger-500 transition-colors p-1 disabled:opacity-50"

@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import { formatBytes, formatDate } from "../utils/format";
 import ConfirmDialog from "../components/ConfirmDialog";
@@ -45,7 +46,7 @@ export default function Cdn() {
   const [loadingPullZones, setLoadingPullZones] = useState(false);
   const [pullZonesError, setPullZonesError] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("cdn");
   const [pendingDelete, setPendingDelete] = useState(false);
 
   // Add zone form
@@ -281,7 +282,7 @@ export default function Cdn() {
         <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
           <div className="px-5 py-4 border-b border-dark-600 flex items-center justify-between">
             <h2 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Add CDN Zone</h2>
-            <button onClick={() => setShowAddZone(false)} className="text-dark-300 hover:text-dark-100">
+            <button type="button" aria-label="Close add zone form" onClick={() => setShowAddZone(false)} className="text-dark-300 hover:text-dark-100">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
               </svg>
@@ -290,8 +291,8 @@ export default function Cdn() {
           <div className="p-5 space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Provider</label>
-                <select
+                <label htmlFor="dp-cdn-1" className="block text-sm font-medium text-dark-100 mb-1">Provider</label>
+                <select id="dp-cdn-1"
                   value={provider}
                   onChange={(e) => setProvider(e.target.value as "bunnycdn" | "cloudflare")}
                   className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none"
@@ -301,8 +302,8 @@ export default function Cdn() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Domain</label>
-                <input
+                <label htmlFor="dp-cdn-2" className="block text-sm font-medium text-dark-100 mb-1">Domain</label>
+                <input id="dp-cdn-2"
                   type="text"
                   value={domain}
                   onChange={(e) => setDomain(e.target.value)}
@@ -312,8 +313,8 @@ export default function Cdn() {
               </div>
             </div>
             <div>
-              <label className="block text-sm font-medium text-dark-100 mb-1">API Key</label>
-              <input
+              <label htmlFor="dp-cdn-3" className="block text-sm font-medium text-dark-100 mb-1">API Key</label>
+              <input id="dp-cdn-3"
                 type="password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
@@ -323,10 +324,10 @@ export default function Cdn() {
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">
+                <label htmlFor="dp-cdn-4" className="block text-sm font-medium text-dark-100 mb-1">
                   {provider === "bunnycdn" ? "Pull Zone ID" : "Zone ID"}
                 </label>
-                <input
+                <input id="dp-cdn-4"
                   type="text"
                   value={pullZoneId}
                   onChange={(e) => setPullZoneId(e.target.value)}
@@ -335,8 +336,8 @@ export default function Cdn() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Origin URL</label>
-                <input
+                <label htmlFor="dp-cdn-5" className="block text-sm font-medium text-dark-100 mb-1">Origin URL</label>
+                <input id="dp-cdn-5"
                   type="text"
                   value={originUrl}
                   onChange={(e) => setOriginUrl(e.target.value)}
@@ -347,8 +348,8 @@ export default function Cdn() {
             </div>
             {provider === "bunnycdn" && (
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">CDN Hostname</label>
-                <input
+                <label htmlFor="dp-cdn-6" className="block text-sm font-medium text-dark-100 mb-1">CDN Hostname</label>
+                <input id="dp-cdn-6"
                   type="text"
                   value={cdnHostname}
                   onChange={(e) => setCdnHostname(e.target.value)}
@@ -531,8 +532,8 @@ export default function Cdn() {
                     </label>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-dark-100 mb-1">Cache TTL</label>
-                    <select
+                    <label htmlFor="dp-cdn-7" className="block text-sm font-medium text-dark-100 mb-1">Cache TTL</label>
+                    <select id="dp-cdn-7"
                       value={editCacheTtl}
                       onChange={(e) => setEditCacheTtl(parseInt(e.target.value))}
                       className="w-full sm:w-48 px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none"

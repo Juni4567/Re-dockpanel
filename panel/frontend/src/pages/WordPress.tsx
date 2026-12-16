@@ -1215,7 +1215,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                   ) : (
                     <h1 className="text-xl font-bold text-dark-50 flex items-center gap-2">
                       {siteTitle || domain}
-                      <button
+                      <button aria-label="Edit site title"
                         onClick={() => setIsEditingTitle(true)}
                         className="text-dark-400 hover:text-dark-200 transition-colors"
                         title="Edit site title"
@@ -1411,16 +1411,20 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         {/* Debugging row with toggle on left */}
                         <div className="flex items-center gap-2">
                           <button
+                            type="button"
+                            role="switch"
+                            aria-checked={wpDebug}
+                            aria-label="WordPress debugging (WP_DEBUG)"
                             onClick={() => handleToggleFeature("wp_debug", !wpDebug)}
-                            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                               wpDebug ? "bg-accent-600" : "bg-dark-600"
                             }`}
                           >
-                            <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${wpDebug ? "translate-x-3.5" : "translate-x-0.5"}`} />
+                            <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${wpDebug ? "translate-x-6" : "translate-x-1"}`} />
                           </button>
                           <span className="text-dark-200">Debugging</span>
                           <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="WP_DEBUG directives">ⓘ</span>
-                          <button
+                          <button aria-label="Debugging settings"
                             onClick={() => {
                               setDebugEnabledDraft(wpDebug);
                               setShowDebugModal(true);
@@ -1437,19 +1441,23 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         {/* Password protection row with toggle on left */}
                         <div className="flex items-center gap-2">
                           <button
+                            type="button"
+                            role="switch"
+                            aria-checked={passProtect}
+                            aria-label="Password protection"
                             onClick={() => {
                               if (!passProtect) setShowPassModal(true);
                               else handleToggleFeature("pass_protect", false);
                             }}
-                            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                               passProtect ? "bg-accent-600" : "bg-dark-600"
                             }`}
                           >
-                            <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${passProtect ? "translate-x-3.5" : "translate-x-0.5"}`} />
+                            <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${passProtect ? "translate-x-6" : "translate-x-1"}`} />
                           </button>
                           <span className="text-dark-200">Password protection</span>
                           <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="HTTP Basic Authentication">ⓘ</span>
-                          <button
+                          <button aria-label="Password protection settings"
                             onClick={() => setShowPassModal(true)}
                             className="text-dark-400 hover:text-dark-200 transition-colors"
                             title="Password protection settings"
@@ -1503,12 +1511,16 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         {/* Vulnerability Protection row with toggle on left */}
                         <div className="flex items-center gap-2">
                           <button
+                            type="button"
+                            role="switch"
+                            aria-checked={vulnProtect}
+                            aria-label="Vulnerability protection"
                             onClick={() => handleToggleFeature("vuln_protect", !vulnProtect)}
-                            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                               vulnProtect ? "bg-accent-600" : "bg-dark-600"
                             }`}
                           >
-                            <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${vulnProtect ? "translate-x-3.5" : "translate-x-0.5"}`} />
+                            <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${vulnProtect ? "translate-x-6" : "translate-x-1"}`} />
                           </button>
                           <span className="text-dark-400 text-xs">🔒</span>
                           <span className="text-dark-200">Vulnerability Protection</span>
@@ -1518,16 +1530,20 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         {/* Hotlink protection row with toggle on left */}
                         <div className="flex items-center gap-2">
                           <button
+                            type="button"
+                            role="switch"
+                            aria-checked={hotlinkProtect}
+                            aria-label="Hotlink protection"
                             onClick={() => handleToggleFeature("hotlink_protection", !hotlinkProtect)}
-                            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                               hotlinkProtect ? "bg-accent-600" : "bg-dark-600"
                             }`}
                           >
-                            <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${hotlinkProtect ? "translate-x-3.5" : "translate-x-0.5"}`} />
+                            <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${hotlinkProtect ? "translate-x-6" : "translate-x-1"}`} />
                           </button>
                           <span className="text-dark-200">Hotlink protection</span>
                           <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="Blocks hotlink image embedding">ⓘ</span>
-                          <button
+                          <button aria-label="Hotlink protection settings"
                             onClick={() => setShowHotlinkModal(true)}
                             className="text-dark-400 hover:text-dark-200 transition-colors"
                             title="Hotlink protection settings"
@@ -1547,12 +1563,16 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         {/* Search engine indexing with toggle on left */}
                         <div className="flex items-center gap-2">
                           <button
+                            type="button"
+                            role="switch"
+                            aria-checked={searchIndexing}
+                            aria-label="Search engine indexing"
                             onClick={() => handleToggleFeature("search_indexing", !searchIndexing)}
-                            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                               searchIndexing ? "bg-accent-600" : "bg-dark-600"
                             }`}
                           >
-                            <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${searchIndexing ? "translate-x-3.5" : "translate-x-0.5"}`} />
+                            <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${searchIndexing ? "translate-x-6" : "translate-x-1"}`} />
                           </button>
                           <span className="text-dark-200">Search engine indexing</span>
                           <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="Controls WordPress blog_public setting">ⓘ</span>
@@ -1561,16 +1581,20 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         {/* Caching (nginx) with toggle on left */}
                         <div className="flex items-center gap-2">
                           <button
+                            type="button"
+                            role="switch"
+                            aria-checked={nginxCache}
+                            aria-label="Nginx page caching"
                             onClick={() => handleToggleFeature("caching", !nginxCache)}
-                            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                               nginxCache ? "bg-accent-600" : "bg-dark-600"
                             }`}
                           >
-                            <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${nginxCache ? "translate-x-3.5" : "translate-x-0.5"}`} />
+                            <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${nginxCache ? "translate-x-6" : "translate-x-1"}`} />
                           </button>
                           <span className="text-dark-200">Caching (WP / Local)</span>
                           <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="WP_CACHE & page caching">ⓘ</span>
-                          <button
+                          <button aria-label="Cache settings & purge"
                             onClick={() => setShowCacheModal(true)}
                             className="text-dark-400 hover:text-dark-200 transition-colors"
                             title="Cache settings & purge"
@@ -1584,12 +1608,16 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         {/* Take over wp-cron.php with toggle on left */}
                         <div className="flex items-center gap-2">
                           <button
+                            type="button"
+                            role="switch"
+                            aria-checked={takeoverCron}
+                            aria-label="Take over wp-cron.php"
                             onClick={() => handleToggleFeature("takeover_cron", !takeoverCron)}
-                            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                               takeoverCron ? "bg-accent-600" : "bg-dark-600"
                             }`}
                           >
-                            <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${takeoverCron ? "translate-x-3.5" : "translate-x-0.5"}`} />
+                            <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${takeoverCron ? "translate-x-6" : "translate-x-1"}`} />
                           </button>
                           <span className="text-dark-200">Take over wp-cron.php</span>
                           <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="Executes cron via system crontab instead of visitor requests">ⓘ</span>
@@ -2055,22 +2083,26 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
               >
                 Autoupdate settings
               </button>
-              <label className="flex items-center gap-1.5 cursor-pointer">
+              <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
+                  role="switch"
+                  aria-checked={smartUpdate}
+                  aria-label="Smart Update"
                   onClick={() => {
                     setSmartUpdate(!smartUpdate);
                     showGlobalNotification("info", `Smart Update ${!smartUpdate ? "enabled" : "disabled"}`);
                   }}
-                  className={`relative inline-flex h-3.5 w-7 items-center rounded-full transition-colors ${
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                     smartUpdate ? "bg-accent-600" : "bg-dark-600"
                   }`}
                 >
-                  <span className={`inline-block h-2.5 w-2.5 rounded-full bg-white transition-transform ${smartUpdate ? "translate-x-3.5" : "translate-x-0.5"}`} />
+                  <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${smartUpdate ? "translate-x-6" : "translate-x-1"}`} />
                 </button>
-                <span className="text-[10px]">🔒</span>
+                <span className="text-[10px]" aria-hidden="true">🔒</span>
                 <span className="text-dark-200">Smart Update</span>
                 <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="Snapshots files + database before updating and automatically rolls back if HTTP health checks fail">ⓘ</span>
-              </label>
+              </div>
               <button
                 onClick={() => handleUpdate("all")}
                 disabled={busy.startsWith("update-")}
@@ -2096,16 +2128,20 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
               </button>
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
+                  role="switch"
+                  aria-checked={maintenanceMode}
+                  aria-label="Maintenance mode"
                   onClick={handleToggleMaintenance}
-                  className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                     maintenanceMode ? "bg-warn-500" : "bg-dark-600"
                   }`}
                 >
-                  <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${maintenanceMode ? "translate-x-3.5" : "translate-x-0.5"}`} />
+                  <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${maintenanceMode ? "translate-x-6" : "translate-x-1"}`} />
                 </button>
                 <span className={maintenanceMode ? "text-warn-400 font-medium" : "text-dark-200"}>Maintenance mode</span>
                 <span className="text-dark-400 hover:text-dark-200 cursor-pointer text-xs" title="Enables temporary 503 maintenance splash">ⓘ</span>
-                <button
+                <button aria-label="Maintenance mode settings"
                   onClick={() => {
                     setCliCmd("maintenance-mode status");
                     setShowWpCliModal(true);

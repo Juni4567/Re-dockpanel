@@ -446,13 +446,13 @@ export default function WpExtensionTable({
               aria-checked={autoUpdateAll}
               aria-label={`Autoupdate all ${plural}`}
               onClick={onToggleAutoUpdateAll}
-              className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
                 autoUpdateAll ? "bg-accent-600" : "bg-dark-600"
               }`}
             >
               <span
-                className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                  autoUpdateAll ? "translate-x-4.5" : "translate-x-0.5"
+                className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${
+                  autoUpdateAll ? "translate-x-6" : "translate-x-1"
                 }`}
               />
             </button>
@@ -544,13 +544,13 @@ export default function WpExtensionTable({
                       aria-label={`${isActive ? "Deactivate" : "Activate"} ${item.title || item.name}`}
                       onClick={() => onToggleActive(item)}
                       disabled={busy}
-                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
                         isActive ? "bg-accent-600" : "bg-dark-600"
                       }`}
                     >
                       <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                          isActive ? "translate-x-4.5" : "translate-x-0.5"
+                        className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${
+                          isActive ? "translate-x-6" : "translate-x-1"
                         }`}
                       />
                     </button>
@@ -563,13 +563,13 @@ export default function WpExtensionTable({
                       aria-label={`Toggle auto-update for ${item.title || item.name}`}
                       onClick={() => onToggleAutoUpdate(item)}
                       disabled={busy}
-                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
                         isAuto ? "bg-accent-600" : "bg-dark-600"
                       }`}
                     >
                       <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                          isAuto ? "translate-x-4.5" : "translate-x-0.5"
+                        className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${
+                          isAuto ? "translate-x-6" : "translate-x-1"
                         }`}
                       />
                     </button>

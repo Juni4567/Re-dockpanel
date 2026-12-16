@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
@@ -66,7 +67,7 @@ export default function Dns() {
   const [records, setRecords] = useState<DnsRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingRecords, setLoadingRecords] = useState(false);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("dns");
   const [zoneCounts, setZoneCounts] = useState<Record<string, number>>({});
 
   // Add zone form
@@ -673,13 +674,13 @@ export default function Dns() {
               <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Connect Cloudflare Zone</h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">Domain</label>
-                  <input type="text" value={zoneDomain} onChange={(e) => setZoneDomain(e.target.value)} placeholder="example.com" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+                  <label htmlFor="dp-dns-1" className="block text-xs font-medium text-dark-100 mb-1">Domain</label>
+                  <input id="dp-dns-1" type="text" value={zoneDomain} onChange={(e) => setZoneDomain(e.target.value)} placeholder="example.com" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
                   <p className="text-[11px] text-dark-300 mt-1">Your domain name, e.g., example.com</p>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">Cloudflare Zone ID</label>
-                  <input type="text" value={zoneId} onChange={(e) => setZoneId(e.target.value)} placeholder="abc123..." className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none font-mono" />
+                  <label htmlFor="dp-dns-2" className="block text-xs font-medium text-dark-100 mb-1">Cloudflare Zone ID</label>
+                  <input id="dp-dns-2" type="text" value={zoneId} onChange={(e) => setZoneId(e.target.value)} placeholder="abc123..." className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none font-mono" />
                 </div>
               </div>
               <div>
@@ -698,13 +699,13 @@ export default function Dns() {
               <div className={`grid grid-cols-1 ${authMethod === "key" ? "md:grid-cols-2" : ""} gap-4`}>
                 {authMethod === "key" && (
                   <div>
-                    <label className="block text-xs font-medium text-dark-100 mb-1">Cloudflare Email</label>
-                    <input type="email" value={zoneEmail} onChange={(e) => setZoneEmail(e.target.value)} placeholder="you@example.com" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+                    <label htmlFor="dp-dns-3" className="block text-xs font-medium text-dark-100 mb-1">Cloudflare Email</label>
+                    <input id="dp-dns-3" type="email" value={zoneEmail} onChange={(e) => setZoneEmail(e.target.value)} placeholder="you@example.com" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
                   </div>
                 )}
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">{authMethod === "token" ? "API Token" : "Global API Key"}</label>
-                  <input type="password" value={zoneToken} onChange={(e) => setZoneToken(e.target.value)} placeholder={authMethod === "token" ? "Scoped token with DNS edit permission" : "Global API Key from CF dashboard"} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+                  <label htmlFor="dp-dns-4" className="block text-xs font-medium text-dark-100 mb-1">{authMethod === "token" ? "API Token" : "Global API Key"}</label>
+                  <input id="dp-dns-4" type="password" value={zoneToken} onChange={(e) => setZoneToken(e.target.value)} placeholder={authMethod === "token" ? "Scoped token with DNS edit permission" : "Global API Key from CF dashboard"} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
                 </div>
               </div>
               <p className="text-xs text-dark-300">
@@ -732,8 +733,8 @@ export default function Dns() {
             <>
               <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Create PowerDNS Zone</h3>
               <div>
-                <label className="block text-xs font-medium text-dark-100 mb-1">Domain</label>
-                <input type="text" value={zoneDomain} onChange={(e) => setZoneDomain(e.target.value)} placeholder="example.com" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+                <label htmlFor="dp-dns-5" className="block text-xs font-medium text-dark-100 mb-1">Domain</label>
+                <input id="dp-dns-5" type="text" value={zoneDomain} onChange={(e) => setZoneDomain(e.target.value)} placeholder="example.com" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
                 <p className="text-[11px] text-dark-300 mt-1">Your domain name, e.g., example.com</p>
               </div>
               <div className="flex items-start gap-2 bg-accent-500/5 border border-accent-500/20 px-3 py-2.5">
@@ -793,6 +794,8 @@ export default function Dns() {
                       )}
                     </div>
                     <button
+                      type="button"
+                      aria-label={`Delete zone ${z.domain}`}
                       onClick={(e) => { e.stopPropagation(); handleDeleteZone(z); }}
                       className="text-dark-300 hover:text-danger-500 shrink-0 ml-2"
                     >
@@ -891,8 +894,8 @@ export default function Dns() {
                 <div className="px-5 py-4 bg-dark-900 border-b border-dark-500 space-y-3">
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-dark-200 mb-1">Type</label>
-                      <select
+                      <label htmlFor="dp-dns-6" className="block text-xs font-medium text-dark-200 mb-1">Type</label>
+                      <select id="dp-dns-6"
                         value={recType}
                         onChange={(e) => setRecType(e.target.value)}
                         disabled={!!editingRecord}
@@ -902,18 +905,18 @@ export default function Dns() {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-dark-200 mb-1">Name</label>
-                      <input type="text" value={recName} onChange={(e) => setRecName(e.target.value)} placeholder="@" className="w-full px-2 py-1.5 border border-dark-500 rounded-md text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                      <label htmlFor="dp-dns-7" className="block text-xs font-medium text-dark-200 mb-1">Name</label>
+                      <input id="dp-dns-7" type="text" value={recName} onChange={(e) => setRecName(e.target.value)} placeholder="@" className="w-full px-2 py-1.5 border border-dark-500 rounded-md text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
                       <p className="text-[10px] text-dark-300 mt-0.5">Subdomain or @ for root</p>
                     </div>
                     <div className="col-span-2 sm:col-span-1">
-                      <label className="block text-xs font-medium text-dark-200 mb-1">Content</label>
-                      <input type="text" value={recContent} onChange={(e) => setRecContent(e.target.value)} placeholder={recType === "A" ? "1.2.3.4" : recType === "CNAME" ? "target.com" : ""} className="w-full px-2 py-1.5 border border-dark-500 rounded-md text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                      <label htmlFor="dp-dns-8" className="block text-xs font-medium text-dark-200 mb-1">Content</label>
+                      <input id="dp-dns-8" type="text" value={recContent} onChange={(e) => setRecContent(e.target.value)} placeholder={recType === "A" ? "1.2.3.4" : recType === "CNAME" ? "target.com" : ""} className="w-full px-2 py-1.5 border border-dark-500 rounded-md text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
                       <p className="text-[10px] text-dark-300 mt-0.5">IP address or target</p>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-dark-200 mb-1">TTL</label>
-                      <select value={recTtl} onChange={(e) => setRecTtl(e.target.value)} className="w-full px-2 py-1.5 border border-dark-500 rounded-md text-sm bg-dark-800 focus:ring-2 focus:ring-accent-500 outline-none">
+                      <label htmlFor="dp-dns-9" className="block text-xs font-medium text-dark-200 mb-1">TTL</label>
+                      <select id="dp-dns-9" value={recTtl} onChange={(e) => setRecTtl(e.target.value)} className="w-full px-2 py-1.5 border border-dark-500 rounded-md text-sm bg-dark-800 focus:ring-2 focus:ring-accent-500 outline-none">
                         {isCloudflare && <option value="1">Auto</option>}
                         <option value="60">1 min</option>
                         <option value="300">5 min</option>
@@ -929,8 +932,8 @@ export default function Dns() {
                     </div>
                     {recType === "MX" && (
                       <div>
-                        <label className="block text-xs font-medium text-dark-200 mb-1">Priority</label>
-                        <input type="number" value={recPriority} onChange={(e) => setRecPriority(e.target.value)} min="0" max="65535" className="w-full px-2 py-1.5 border border-dark-500 rounded-md text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                        <label htmlFor="dp-dns-10" className="block text-xs font-medium text-dark-200 mb-1">Priority</label>
+                        <input id="dp-dns-10" type="number" value={recPriority} onChange={(e) => setRecPriority(e.target.value)} min="0" max="65535" className="w-full px-2 py-1.5 border border-dark-500 rounded-md text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
                       </div>
                     )}
                   </div>
@@ -1014,6 +1017,7 @@ export default function Dns() {
                     <tr className="bg-dark-900 text-left">
                       <th className="w-8 px-2">
                         <input type="checkbox"
+                          aria-label="Select all DNS records"
                           checked={selectedRecords.size === filteredRecords.length && filteredRecords.length > 0}
                           onChange={() => {
                             if (selectedRecords.size === filteredRecords.length) setSelectedRecords(new Set());
@@ -1036,6 +1040,7 @@ export default function Dns() {
                       <tr key={r.id} className="table-row-hover">
                         <td className="px-2">
                           <input type="checkbox"
+                            aria-label={`Select DNS record ${r.name || r.type}`}
                             checked={selectedRecords.has(r.id)}
                             onChange={() => {
                               const next = new Set(selectedRecords);
@@ -1061,18 +1066,18 @@ export default function Dns() {
                         )}
                         <td className="px-4 py-2.5">
                           <div className="flex items-center gap-1">
-                            <button onClick={() => checkPropagation(r.name, r.type)} disabled={checkingProp === r.name}
+                            <button aria-label="Check propagation" onClick={() => checkPropagation(r.name, r.type)} disabled={checkingProp === r.name}
                               title="Check propagation" className="p-1 text-dark-300 hover:text-dark-100 disabled:opacity-50">
                               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0121 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0112 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 013 12c0-1.605.42-3.113 1.157-4.418" />
                               </svg>
                             </button>
-                            <button onClick={() => openRecordForm(r)} className="p-1 text-dark-300 hover:text-accent-400" title="Edit">
+                            <button aria-label="Edit" onClick={() => openRecordForm(r)} className="p-1 text-dark-300 hover:text-accent-400" title="Edit">
                               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                                 <path strokeLinecap="round" strokeLinejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125" />
                               </svg>
                             </button>
-                            <button onClick={() => handleDeleteRecord(r)} className="p-1 text-dark-300 hover:text-danger-500" title="Delete">
+                            <button aria-label="Delete" onClick={() => handleDeleteRecord(r)} className="p-1 text-dark-300 hover:text-danger-500" title="Delete">
                               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                                 <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
                               </svg>
@@ -1107,18 +1112,18 @@ export default function Dns() {
                         {isCloudflare && r.proxied !== undefined && (
                           <span className={`inline-block w-2.5 h-2.5 rounded-full mr-1 ${r.proxied ? "bg-warn-400" : "bg-dark-500"}`} />
                         )}
-                        <button onClick={() => checkPropagation(r.name, r.type)} disabled={checkingProp === r.name}
+                        <button aria-label="Check propagation" onClick={() => checkPropagation(r.name, r.type)} disabled={checkingProp === r.name}
                           className="p-1.5 text-dark-300 hover:text-dark-100 disabled:opacity-50" title="Check propagation">
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0121 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0112 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 013 12c0-1.605.42-3.113 1.157-4.418" />
                           </svg>
                         </button>
-                        <button onClick={() => openRecordForm(r)} className="p-1.5 text-dark-300 hover:text-accent-400">
+                        <button type="button" aria-label={`Edit DNS record ${r.name || r.type}`} onClick={() => openRecordForm(r)} className="p-1.5 text-dark-300 hover:text-accent-400">
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125" />
                           </svg>
                         </button>
-                        <button onClick={() => handleDeleteRecord(r)} className="p-1.5 text-dark-300 hover:text-danger-500">
+                        <button type="button" aria-label={`Delete DNS record ${r.name || r.type}`} onClick={() => handleDeleteRecord(r)} className="p-1.5 text-dark-300 hover:text-danger-500">
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                             <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
                           </svg>
@@ -1313,8 +1318,8 @@ export default function Dns() {
                     {/* Security Level */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className="block text-xs font-medium text-dark-200 mb-1">Security Level</label>
-                        <select
+                        <label htmlFor="dp-dns-11" className="block text-xs font-medium text-dark-200 mb-1">Security Level</label>
+                        <select id="dp-dns-11"
                           value={cfSettings.security_level || "medium"}
                           disabled={cfSettingUpdating === "security_level"}
                           onChange={(e) => updateCfSetting("security_level", e.target.value)}
@@ -1331,8 +1336,8 @@ export default function Dns() {
 
                       {/* SSL Mode */}
                       <div>
-                        <label className="block text-xs font-medium text-dark-200 mb-1">SSL Mode</label>
-                        <select
+                        <label htmlFor="dp-dns-12" className="block text-xs font-medium text-dark-200 mb-1">SSL Mode</label>
+                        <select id="dp-dns-12"
                           value={cfSettings.ssl || "full"}
                           disabled={cfSettingUpdating === "ssl"}
                           onChange={(e) => updateCfSetting("ssl", e.target.value)}
@@ -1347,8 +1352,8 @@ export default function Dns() {
 
                       {/* Min TLS Version */}
                       <div>
-                        <label className="block text-xs font-medium text-dark-200 mb-1">Min TLS Version</label>
-                        <select
+                        <label htmlFor="dp-dns-13" className="block text-xs font-medium text-dark-200 mb-1">Min TLS Version</label>
+                        <select id="dp-dns-13"
                           value={cfSettings.min_tls_version || "1.0"}
                           disabled={cfSettingUpdating === "min_tls_version"}
                           onChange={(e) => updateCfSetting("min_tls_version", e.target.value)}

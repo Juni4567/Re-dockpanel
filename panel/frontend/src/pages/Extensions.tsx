@@ -233,21 +233,21 @@ export default function Extensions() {
           <h2 className="text-lg font-bold text-dark-50 font-mono">Add Extension</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-dark-200 mb-1">Name</label>
-              <input value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="My Integration" className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
+              <label htmlFor="dp-extensions-1" className="block text-sm text-dark-200 mb-1">Name</label>
+              <input id="dp-extensions-1" value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="My Integration" className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
             </div>
             <div>
-              <label className="block text-sm text-dark-200 mb-1">Author</label>
-              <input value={formAuthor} onChange={(e) => setFormAuthor(e.target.value)} placeholder="Your Name" className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
+              <label htmlFor="dp-extensions-2" className="block text-sm text-dark-200 mb-1">Author</label>
+              <input id="dp-extensions-2" value={formAuthor} onChange={(e) => setFormAuthor(e.target.value)} placeholder="Your Name" className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
             </div>
           </div>
           <div>
-            <label className="block text-sm text-dark-200 mb-1">Webhook URL</label>
-            <input value={formUrl} onChange={(e) => setFormUrl(e.target.value)} placeholder="https://your-server.com/webhook" className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
+            <label htmlFor="dp-extensions-3" className="block text-sm text-dark-200 mb-1">Webhook URL</label>
+            <input id="dp-extensions-3" value={formUrl} onChange={(e) => setFormUrl(e.target.value)} placeholder="https://your-server.com/webhook" className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
           </div>
           <div>
-            <label className="block text-sm text-dark-200 mb-1">Description</label>
-            <input value={formDesc} onChange={(e) => setFormDesc(e.target.value)} placeholder="What this extension does" className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
+            <label htmlFor="dp-extensions-4" className="block text-sm text-dark-200 mb-1">Description</label>
+            <input id="dp-extensions-4" value={formDesc} onChange={(e) => setFormDesc(e.target.value)} placeholder="What this extension does" className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-dark-50 text-sm focus:border-rust-500 focus:outline-none" />
           </div>
           <div>
             <label className="block text-sm text-dark-200 mb-2">Event Subscriptions</label>

@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { formatDate } from "../utils/format";
@@ -75,7 +76,7 @@ export default function Deploy() {
   } | null>(null);
   const [generatingKey, setGeneratingKey] = useState(false);
   const [rollingBack, setRollingBack] = useState<string | null>(null);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("deploy");
   const [expandedLog, setExpandedLog] = useState<string | null>(null);
   const [showSecret, setShowSecret] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<{ type: string; id: string; label: string } | null>(null);
@@ -497,8 +498,8 @@ export default function Deploy() {
         </div>
         <div className="p-5 space-y-4">
           <div>
-            <label className="block text-sm font-medium text-dark-100 mb-1">Repository URL</label>
-            <input
+            <label htmlFor="dp-deploy-1" className="block text-sm font-medium text-dark-100 mb-1">Repository URL</label>
+            <input id="dp-deploy-1"
               type="text"
               value={repoUrl}
               onChange={(e) => setRepoUrl(e.target.value)}
@@ -508,8 +509,8 @@ export default function Deploy() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-dark-100 mb-1">Branch</label>
-              <input
+              <label htmlFor="dp-deploy-2" className="block text-sm font-medium text-dark-100 mb-1">Branch</label>
+              <input id="dp-deploy-2"
                 type="text"
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
@@ -584,8 +585,8 @@ export default function Deploy() {
             {atomicDeploy && (
               <div className="flex items-center gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-dark-200 mb-1">Keep Releases</label>
-                  <input
+                  <label htmlFor="dp-deploy-3" className="block text-xs font-medium text-dark-200 mb-1">Keep Releases</label>
+                  <input id="dp-deploy-3"
                     type="number"
                     value={keepReleases}
                     onChange={(e) => setKeepReleases(Math.max(2, Math.min(20, parseInt(e.target.value) || 5)))}

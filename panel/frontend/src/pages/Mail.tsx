@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useAuth } from "../context/AuthContext";
 import { useState, useEffect } from "react";
 import { api } from "../api";
@@ -171,7 +172,7 @@ function ServerMailAdmin() {
   const [dnsRecords, setDnsRecords] = useState<DnsRecord[]>([]);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("mail");
 
   // Forms
   const [showAddDomain, setShowAddDomain] = useState(false);
@@ -831,20 +832,20 @@ function ServerMailAdmin() {
           <p className="text-xs text-dark-200">Route outbound mail through an external SMTP relay (SendGrid, SES, Mailgun, etc.).</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-dark-200 mb-1">SMTP Host</label>
-              <input type="text" value={relayHost} onChange={(e) => setRelayHost(e.target.value)} placeholder="smtp.sendgrid.net" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+              <label htmlFor="dp-mail-1" className="block text-xs text-dark-200 mb-1">SMTP Host</label>
+              <input id="dp-mail-1" type="text" value={relayHost} onChange={(e) => setRelayHost(e.target.value)} placeholder="smtp.sendgrid.net" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
             </div>
             <div>
-              <label className="block text-xs text-dark-200 mb-1">Port</label>
-              <input type="text" value={relayPort} onChange={(e) => setRelayPort(e.target.value)} placeholder="587" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+              <label htmlFor="dp-mail-2" className="block text-xs text-dark-200 mb-1">Port</label>
+              <input id="dp-mail-2" type="text" value={relayPort} onChange={(e) => setRelayPort(e.target.value)} placeholder="587" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
             </div>
             <div>
-              <label className="block text-xs text-dark-200 mb-1">Username</label>
-              <input type="text" value={relayUser} onChange={(e) => setRelayUser(e.target.value)} placeholder="apikey" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+              <label htmlFor="dp-mail-3" className="block text-xs text-dark-200 mb-1">Username</label>
+              <input id="dp-mail-3" type="text" value={relayUser} onChange={(e) => setRelayUser(e.target.value)} placeholder="apikey" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
             </div>
             <div>
-              <label className="block text-xs text-dark-200 mb-1">Password</label>
-              <input type="password" value={relayPass} onChange={(e) => setRelayPass(e.target.value)} placeholder="API key or password" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+              <label htmlFor="dp-mail-4" className="block text-xs text-dark-200 mb-1">Password</label>
+              <input id="dp-mail-4" type="password" value={relayPass} onChange={(e) => setRelayPass(e.target.value)} placeholder="API key or password" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
             </div>
           </div>
           <div className="flex justify-end gap-2">
@@ -867,8 +868,8 @@ function ServerMailAdmin() {
         <div className="bg-dark-800 border border-dark-500 p-5 mb-6 space-y-4">
           <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Add Mail Domain</h3>
           <div>
-            <label className="block text-xs font-medium text-dark-100 mb-1">Domain</label>
-            <input type="text" value={newDomain} onChange={(e) => setNewDomain(e.target.value)} placeholder="example.com" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+            <label htmlFor="dp-mail-5" className="block text-xs font-medium text-dark-100 mb-1">Domain</label>
+            <input id="dp-mail-5" type="text" value={newDomain} onChange={(e) => setNewDomain(e.target.value)} placeholder="example.com" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
             <p className="text-[11px] text-dark-300 mt-1">Your domain name, e.g., example.com</p>
           </div>
           <p className="text-xs text-dark-300">DKIM keys and DNS records (MX, SPF, DKIM, DMARC) will be created automatically.</p>
@@ -905,7 +906,7 @@ function ServerMailAdmin() {
                         mailboxes under a domain; the domain itself is the
                         administrator's to grant and to take away. */}
                     {isAdmin && (
-                    <button onClick={(e) => { e.stopPropagation(); handleDeleteDomain(d); }} className="text-dark-300 hover:text-danger-400 shrink-0 ml-2">
+                    <button type="button" aria-label={`Delete mail domain ${d.domain}`} onClick={(e) => { e.stopPropagation(); handleDeleteDomain(d); }} className="text-dark-300 hover:text-danger-400 shrink-0 ml-2">
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" /></svg>
                     </button>
                     )}
@@ -994,25 +995,25 @@ function ServerMailAdmin() {
                       <div className="bg-dark-900 border border-dark-500 p-4 mb-4 space-y-3">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="block text-xs text-dark-200 mb-1">Email</label>
+                            <label htmlFor="dp-mail-6" className="block text-xs text-dark-200 mb-1">Email</label>
                             <div className="flex">
-                              <input type="text" value={accEmail} onChange={(e) => setAccEmail(e.target.value)} placeholder="user" className="flex-1 px-3 py-1.5 border border-dark-500 rounded-l-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                              <input id="dp-mail-6" type="text" value={accEmail} onChange={(e) => setAccEmail(e.target.value)} placeholder="user" className="flex-1 px-3 py-1.5 border border-dark-500 rounded-l-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
                               <span className="px-3 py-1.5 bg-dark-700 border border-l-0 border-dark-500 rounded-r-lg text-sm text-dark-300">@{selectedDomain.domain}</span>
                             </div>
                             <p className="text-[10px] text-dark-300 mt-0.5">Full email address, e.g., user@example.com</p>
                           </div>
                           <div>
-                            <label className="block text-xs text-dark-200 mb-1">Password</label>
-                            <input type="password" value={accPassword} onChange={(e) => setAccPassword(e.target.value)} placeholder="Min 8 characters" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                            <label htmlFor="dp-mail-7" className="block text-xs text-dark-200 mb-1">Password</label>
+                            <input id="dp-mail-7" type="password" value={accPassword} onChange={(e) => setAccPassword(e.target.value)} placeholder="Min 8 characters" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
                           </div>
                           <div>
-                            <label className="block text-xs text-dark-200 mb-1">Display Name</label>
-                            <input type="text" value={accName} onChange={(e) => setAccName(e.target.value)} placeholder="John Doe" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                            <label htmlFor="dp-mail-8" className="block text-xs text-dark-200 mb-1">Display Name</label>
+                            <input id="dp-mail-8" type="text" value={accName} onChange={(e) => setAccName(e.target.value)} placeholder="John Doe" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
                           </div>
                           <div>
-                            <label className="block text-xs text-dark-200 mb-1">Quota (MB)</label>
+                            <label htmlFor="dp-mail-9" className="block text-xs text-dark-200 mb-1">Quota (MB)</label>
                             <div className="flex items-center">
-                              <input type="number" value={accQuota} onChange={(e) => setAccQuota(e.target.value)} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                              <input id="dp-mail-9" type="number" value={accQuota} onChange={(e) => setAccQuota(e.target.value)} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
                               <span className="text-xs text-dark-300 ml-2 shrink-0">
                                 {parseInt(accQuota) >= 1024 ? `${(parseInt(accQuota) / 1024).toFixed(1)} GB` : `${accQuota} MB`}
                               </span>
@@ -1128,10 +1129,10 @@ function ServerMailAdmin() {
                                 )}
                               </button>
                               )}
-                              <button onClick={() => openEditAccount(acc)} className="p-1.5 text-dark-300 hover:text-accent-400" title="Edit">
+                              <button aria-label="Edit" onClick={() => openEditAccount(acc)} className="p-1.5 text-dark-300 hover:text-accent-400" title="Edit">
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125" /></svg>
                               </button>
-                              <button onClick={() => handleDeleteAccount(acc)} className="p-1.5 text-dark-300 hover:text-danger-400" title="Delete">
+                              <button aria-label="Delete" onClick={() => handleDeleteAccount(acc)} className="p-1.5 text-dark-300 hover:text-danger-400" title="Delete">
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" /></svg>
                               </button>
                             </div>
@@ -1245,13 +1246,13 @@ function ServerMailAdmin() {
                       <div className="bg-dark-900 border border-dark-500 p-4 mb-4 space-y-3">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="block text-xs text-dark-200 mb-1">From</label>
-                            <input type="text" value={aliasSource} onChange={(e) => setAliasSource(e.target.value)} placeholder={`alias@${selectedDomain.domain}`} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                            <label htmlFor="dp-mail-10" className="block text-xs text-dark-200 mb-1">From</label>
+                            <input id="dp-mail-10" type="text" value={aliasSource} onChange={(e) => setAliasSource(e.target.value)} placeholder={`alias@${selectedDomain.domain}`} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
                             <p className="text-[10px] text-dark-300 mt-0.5">Source address that will be redirected</p>
                           </div>
                           <div>
-                            <label className="block text-xs text-dark-200 mb-1">Deliver To</label>
-                            <input type="email" value={aliasDest} onChange={(e) => setAliasDest(e.target.value)} placeholder="user@example.com" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                            <label htmlFor="dp-mail-11" className="block text-xs text-dark-200 mb-1">Deliver To</label>
+                            <input id="dp-mail-11" type="email" value={aliasDest} onChange={(e) => setAliasDest(e.target.value)} placeholder="user@example.com" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
                             <p className="text-[10px] text-dark-300 mt-0.5">Destination mailbox for forwarded mail</p>
                           </div>
                         </div>
@@ -1280,7 +1281,7 @@ function ServerMailAdmin() {
                               <svg className="w-4 h-4 text-dark-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
                               <span className="text-dark-200 truncate">{a.destination_email}</span>
                             </div>
-                            <button onClick={() => handleDeleteAlias(a)} className="p-1.5 text-dark-300 hover:text-danger-400 shrink-0 ml-2">
+                            <button type="button" aria-label={`Delete alias ${a.source_email}`} onClick={() => handleDeleteAlias(a)} className="p-1.5 text-dark-300 hover:text-danger-400 shrink-0 ml-2">
                               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" /></svg>
                             </button>
                           </div>
@@ -1399,7 +1400,7 @@ function ServerMailAdmin() {
                               <span className="text-sm text-dark-50 font-mono block truncate">{item.sender} → {item.recipients}</span>
                               <span className="text-xs text-dark-300">{item.size} · {item.arrival_time} · {item.status}</span>
                             </div>
-                            <button onClick={async () => {
+                            <button type="button" aria-label={`Remove queued message ${item.id}`} onClick={async () => {
                               try { await api.delete(`/mail/queue/${item.id}`); loadQueue(); setMessage({ text: "Message removed from queue", type: "success" }); }
                               catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed to remove", type: "error" }); }
                             }} className="p-1.5 text-dark-300 hover:text-danger-400 shrink-0 ml-2">

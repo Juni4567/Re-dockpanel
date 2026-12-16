@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from "react-router-dom";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useState, useEffect } from "react";
 import { api, withDesktopToken } from "../api";
 import { formatSize, formatDate, timeAgo } from "../utils/format";
@@ -275,7 +276,7 @@ export default function BackupOrchestrator() {
   const [unifiedOffset, setUnifiedOffset] = useState(0);
   const [unifiedLoading, setUnifiedLoading] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("backups");
   const [showDestForm, setShowDestForm] = useState(false);
   const [editingDestId, setEditingDestId] = useState<string | null>(null);
   const [destForm, setDestForm] = useState<DestForm>(EMPTY_DEST_FORM);
@@ -1056,8 +1057,8 @@ function AllBackupsTab({
       {/* Filters */}
       <div className="bg-dark-800 rounded-lg border border-dark-500 p-4 flex flex-wrap gap-3 items-end">
         <div className="flex flex-col">
-          <label className="text-[10px] text-dark-300 uppercase font-mono tracking-widest mb-1">Server</label>
-          <select
+          <label htmlFor="dp-backuporchestrator-1" className="text-[10px] text-dark-300 uppercase font-mono tracking-widest mb-1">Server</label>
+          <select id="dp-backuporchestrator-1"
             value={filterServer}
             onChange={(e) => setFilterServer(e.target.value)}
             className="bg-dark-700 border border-dark-500 text-dark-50 text-sm font-mono rounded px-2 py-1.5 min-w-[180px]"
@@ -1069,8 +1070,8 @@ function AllBackupsTab({
           </select>
         </div>
         <div className="flex flex-col">
-          <label className="text-[10px] text-dark-300 uppercase font-mono tracking-widest mb-1">Kind</label>
-          <select
+          <label htmlFor="dp-backuporchestrator-2" className="text-[10px] text-dark-300 uppercase font-mono tracking-widest mb-1">Kind</label>
+          <select id="dp-backuporchestrator-2"
             value={filterKind}
             onChange={(e) => setFilterKind(e.target.value as "" | "site" | "database" | "volume")}
             className="bg-dark-700 border border-dark-500 text-dark-50 text-sm font-mono rounded px-2 py-1.5 min-w-[140px]"
@@ -1246,8 +1247,8 @@ function DestField({
 }) {
   return (
     <div>
-      <label className={DEST_LABEL}>{label}</label>
-      <input type={type} value={value} placeholder={placeholder}
+      <label htmlFor="dp-backuporchestrator-3" className={DEST_LABEL}>{label}</label>
+      <input id="dp-backuporchestrator-3" type={type} value={value} placeholder={placeholder}
         onChange={e => onChange(e.target.value)} className={DEST_INPUT} />
       {hint && <p className="text-[10px] text-dark-300 mt-1 font-mono">{hint}</p>}
     </div>
@@ -1290,8 +1291,8 @@ function DestinationsTab({
           <div className="grid grid-cols-2 gap-3">
             <DestField label="Name" value={form.name} onChange={v => set({ name: v })} placeholder="Offsite S3" />
             <div>
-              <label className={DEST_LABEL}>Type</label>
-              <select value={form.dtype} onChange={e => set({ dtype: e.target.value })}
+              <label htmlFor="dp-backuporchestrator-4" className={DEST_LABEL}>Type</label>
+              <select id="dp-backuporchestrator-4" value={form.dtype} onChange={e => set({ dtype: e.target.value })}
                 disabled={editingId !== null} className={`${DEST_INPUT} disabled:opacity-50`}>
                 <option value="s3">S3 / R2 / MinIO</option>
                 <option value="sftp">SFTP</option>
@@ -1454,13 +1455,13 @@ function PoliciesTab({
           )}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Name</label>
-              <input type="text" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })}
+              <label htmlFor="dp-backuporchestrator-5" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Name</label>
+              <input id="dp-backuporchestrator-5" type="text" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })}
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 focus:ring-2 focus:ring-accent-500 outline-none" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Schedule (Cron)</label>
-              <select value={form.schedule} onChange={e => setForm({ ...form, schedule: e.target.value })}
+              <label htmlFor="dp-backuporchestrator-6" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Schedule (Cron)</label>
+              <select id="dp-backuporchestrator-6" value={form.schedule} onChange={e => setForm({ ...form, schedule: e.target.value })}
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 focus:ring-2 focus:ring-accent-500 outline-none">
                 <option value="0 2 * * *">Daily 2 AM</option>
                 <option value="0 4 * * *">Daily 4 AM</option>
@@ -1472,8 +1473,8 @@ function PoliciesTab({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Destination</label>
-              <select value={form.destination_id} onChange={e => setForm({ ...form, destination_id: e.target.value })}
+              <label htmlFor="dp-backuporchestrator-7" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Destination</label>
+              <select id="dp-backuporchestrator-7" value={form.destination_id} onChange={e => setForm({ ...form, destination_id: e.target.value })}
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 focus:ring-2 focus:ring-accent-500 outline-none">
                 <option value="">Local only</option>
                 {destinations.map(d => <option key={d.id} value={d.id}>{d.name} ({d.dtype})</option>)}
@@ -1481,8 +1482,8 @@ function PoliciesTab({
               <FieldHelp id="backups.policy.destination" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Retention (backups)</label>
-              <input type="number" value={form.retention_count} min={1} max={365}
+              <label htmlFor="dp-backuporchestrator-8" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Retention (backups)</label>
+              <input id="dp-backuporchestrator-8" type="number" value={form.retention_count} min={1} max={365}
                 onChange={e => setForm({ ...form, retention_count: parseInt(e.target.value) || 7 })}
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 focus:ring-2 focus:ring-accent-500 outline-none" />
             </div>

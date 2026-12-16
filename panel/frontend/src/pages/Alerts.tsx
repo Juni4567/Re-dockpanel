@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { useNullableActionFeedback } from "../hooks/useActionFeedback";
 import { api, ApiError } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { logger } from "../utils/logger";
@@ -137,7 +138,7 @@ export default function Alerts() {
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState("firing");
   const [typeFilter, setTypeFilter] = useState("");
-  const [message, setMessage] = useState<{text: string; type: string} | null>(null);
+  const [message, setMessage] = useNullableActionFeedback("alerts");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [runbookCache, setRunbookCache] = useState<Record<string, Runbook | null>>({});
   // Phase 4 W3: which alert ID has the ack popover open + the current comment draft.
@@ -480,10 +481,10 @@ export default function Alerts() {
                           className="mt-3 p-3 bg-dark-900/70 border border-warn-500/30 rounded-lg"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <label className="text-xs text-dark-200 block mb-1">
+                          <label htmlFor="dp-alerts-1" className="text-xs text-dark-200 block mb-1">
                             Acknowledge — optional comment (max 500 chars)
                           </label>
-                          <textarea
+                          <textarea id="dp-alerts-1"
                             value={ackComment}
                             onChange={(e) => setAckComment(e.target.value)}
                             maxLength={500}
@@ -1075,10 +1076,10 @@ function OnCallTab({ onMessage }: { onMessage: (m: { text: string; type: string 
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">
+                <label htmlFor="dp-alerts-2" className="block text-xs font-medium text-dark-200 mb-1">
                   Cadence (days): {draftCadence}
                 </label>
-                <input
+                <input id="dp-alerts-2"
                   type="range"
                   min={1}
                   max={90}
@@ -1105,11 +1106,15 @@ function OnCallTab({ onMessage }: { onMessage: (m: { text: string; type: string 
                           <span className="text-xs text-dark-300 w-5">{i + 1}.</span>
                           <span className="flex-1 text-sm text-dark-100">{u?.email || mid}</span>
                           <button
+                            type="button"
+                            aria-label={`Move ${u?.email || mid} up`}
                             onClick={() => moveMember(i, -1)}
                             disabled={i === 0}
                             className="px-1.5 py-0.5 text-xs text-dark-200 hover:text-dark-100 disabled:opacity-30"
                           >▲</button>
                           <button
+                            type="button"
+                            aria-label={`Move ${u?.email || mid} down`}
                             onClick={() => moveMember(i, 1)}
                             disabled={i === draftMembers.length - 1}
                             className="px-1.5 py-0.5 text-xs text-dark-200 hover:text-dark-100 disabled:opacity-30"
@@ -1457,8 +1462,8 @@ function PolicyEditModal({
                   <div key={i} className="bg-dark-800 border border-dark-500 rounded p-3">
                     <div className="flex items-center gap-3 mb-2">
                       <span className="text-xs text-dark-300 font-mono w-12">step {i}</span>
-                      <label className="text-xs text-dark-200">After</label>
-                      <input
+                      <label htmlFor="dp-alerts-3" className="text-xs text-dark-200">After</label>
+                      <input id="dp-alerts-3"
                         type="number"
                         min={0}
                         max={1440}

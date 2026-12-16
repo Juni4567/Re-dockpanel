@@ -509,8 +509,8 @@ export function PasskeysCard() {
             {passkeys.length < 10 && (
               <div className="flex items-end gap-3">
                 <div className="flex-1">
-                  <label className="block text-xs text-dark-300 mb-1">Passkey name</label>
-                  <input
+                  <label htmlFor="dp-accountsecurity-1" className="block text-xs text-dark-300 mb-1">Passkey name</label>
+                  <input id="dp-accountsecurity-1"
                     type="text"
                     value={name}
                     onChange={e => setName(e.target.value)}

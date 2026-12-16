@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
 
@@ -39,7 +40,7 @@ export default function WebhookGateway() {
   const [routes, setRoutes] = useState<Route[]>([]);
   const [inspecting, setInspecting] = useState<Delivery | null>(null);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("webhooks");
 
   // Forms
   const [showEpForm, setShowEpForm] = useState(false);
@@ -238,14 +239,14 @@ export default function WebhookGateway() {
             <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Name</label>
-                  <input type="text" value={epForm.name} onChange={e => setEpForm({ ...epForm, name: e.target.value })}
+                  <label htmlFor="dp-webhookgateway-1" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Name</label>
+                  <input id="dp-webhookgateway-1" type="text" value={epForm.name} onChange={e => setEpForm({ ...epForm, name: e.target.value })}
                     placeholder="e.g., GitHub Webhooks"
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Signature Verification</label>
-                  <select value={epForm.verify_mode} onChange={e => setEpForm({ ...epForm, verify_mode: e.target.value })}
+                  <label htmlFor="dp-webhookgateway-2" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Signature Verification</label>
+                  <select id="dp-webhookgateway-2" value={epForm.verify_mode} onChange={e => setEpForm({ ...epForm, verify_mode: e.target.value })}
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none">
                     <option value="none">None</option>
                     <option value="hmac_sha256">HMAC-SHA256 (GitHub, Stripe)</option>
@@ -256,13 +257,13 @@ export default function WebhookGateway() {
               {epForm.verify_mode !== "none" && (
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Secret Key</label>
-                    <input type="password" value={epForm.verify_secret} onChange={e => setEpForm({ ...epForm, verify_secret: e.target.value })}
+                    <label htmlFor="dp-webhookgateway-3" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Secret Key</label>
+                    <input id="dp-webhookgateway-3" type="password" value={epForm.verify_secret} onChange={e => setEpForm({ ...epForm, verify_secret: e.target.value })}
                       className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Signature Header</label>
-                    <input type="text" value={epForm.verify_header} onChange={e => setEpForm({ ...epForm, verify_header: e.target.value })}
+                    <label htmlFor="dp-webhookgateway-4" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Signature Header</label>
+                    <input id="dp-webhookgateway-4" type="text" value={epForm.verify_header} onChange={e => setEpForm({ ...epForm, verify_header: e.target.value })}
                       placeholder="e.g., X-Hub-Signature-256"
                       className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                   </div>
@@ -436,34 +437,34 @@ export default function WebhookGateway() {
             <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Route Name</label>
-                  <input type="text" value={routeForm.name} onChange={e => setRouteForm({ ...routeForm, name: e.target.value })}
+                  <label htmlFor="dp-webhookgateway-5" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Route Name</label>
+                  <input id="dp-webhookgateway-5" type="text" value={routeForm.name} onChange={e => setRouteForm({ ...routeForm, name: e.target.value })}
                     placeholder="e.g., Forward to Slack"
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Destination URL</label>
-                  <input type="text" value={routeForm.destination_url} onChange={e => setRouteForm({ ...routeForm, destination_url: e.target.value })}
+                  <label htmlFor="dp-webhookgateway-6" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Destination URL</label>
+                  <input id="dp-webhookgateway-6" type="text" value={routeForm.destination_url} onChange={e => setRouteForm({ ...routeForm, destination_url: e.target.value })}
                     placeholder="https://hooks.slack.com/..."
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Filter JSON Path</label>
-                  <input type="text" value={routeForm.filter_path} onChange={e => setRouteForm({ ...routeForm, filter_path: e.target.value })}
+                  <label htmlFor="dp-webhookgateway-7" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Filter JSON Path</label>
+                  <input id="dp-webhookgateway-7" type="text" value={routeForm.filter_path} onChange={e => setRouteForm({ ...routeForm, filter_path: e.target.value })}
                     placeholder="/action (optional)"
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Filter Value</label>
-                  <input type="text" value={routeForm.filter_value} onChange={e => setRouteForm({ ...routeForm, filter_value: e.target.value })}
+                  <label htmlFor="dp-webhookgateway-8" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Filter Value</label>
+                  <input id="dp-webhookgateway-8" type="text" value={routeForm.filter_value} onChange={e => setRouteForm({ ...routeForm, filter_value: e.target.value })}
                     placeholder="push (optional)"
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Retries</label>
-                  <input type="number" value={routeForm.retry_count} min={0} max={10}
+                  <label htmlFor="dp-webhookgateway-9" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Retries</label>
+                  <input id="dp-webhookgateway-9" type="number" value={routeForm.retry_count} min={0} max={10}
                     onChange={e => setRouteForm({ ...routeForm, retry_count: parseInt(e.target.value) || 3 })}
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                 </div>

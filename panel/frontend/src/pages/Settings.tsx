@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, lazy, Suspense } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api";
@@ -232,7 +233,7 @@ export default function Settings() {
   const [saving, setSaving] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("settings");
   // Servers whose agent predates the recording gate and so keep recording no
   // matter what the toggle says. Empty on a single-server install.
   const [recordingLagging, setRecordingLagging] = useState<{ name: string; agent_version: string }[]>([]);
@@ -885,6 +886,7 @@ export default function Settings() {
                 <span>{domainConfigMsg.text}</span>
                 <button
                   type="button"
+                  aria-label="Dismiss domain configuration message"
                   onClick={() => setDomainConfigMsg(null)}
                   className="text-xs font-semibold px-2 py-0.5 rounded hover:bg-dark-700 ml-3"
                 >
@@ -1093,8 +1095,8 @@ export default function Settings() {
             </div>
             {showTraefikEmail && (
               <div className="flex items-center gap-2 mt-3 px-1">
-                <label className="text-xs text-dark-300">ACME email for Let's Encrypt:</label>
-                <input
+                <label htmlFor="dp-settings-1" className="text-xs text-dark-300">ACME email for Let's Encrypt:</label>
+                <input id="dp-settings-1"
                   type="email"
                   value={traefikEmail}
                   onChange={(e) => setTraefikEmail(e.target.value)}
@@ -1197,8 +1199,8 @@ export default function Settings() {
           </div>
           <div className="p-5 space-y-3">
             <div>
-              <label className="block text-sm font-medium text-dark-100 mb-1">Logo URL</label>
-              <input type="url" value={settings.logo_url || ""} onChange={e => setSettings({ ...settings, logo_url: e.target.value })}
+              <label htmlFor="dp-settings-2" className="block text-sm font-medium text-dark-100 mb-1">Logo URL</label>
+              <input id="dp-settings-2" type="url" value={settings.logo_url || ""} onChange={e => setSettings({ ...settings, logo_url: e.target.value })}
                 placeholder="https://example.com/logo.png — or upload below" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
               <div className="mt-2 flex items-center gap-3">
                 <label className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 border border-dark-500 rounded-lg text-xs font-medium cursor-pointer">
@@ -1256,7 +1258,12 @@ export default function Settings() {
                 <p className="text-sm text-dark-100">Hide DockPanel Branding</p>
                 <p className="text-xs text-dark-400">Remove the DockPanel name from the sidebar, header and login page</p>
               </div>
-              <button onClick={() => setSettings({ ...settings, hide_branding: settings.hide_branding === "true" ? "false" : "true" })}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.hide_branding === "true"}
+                aria-label="Hide DockPanel Branding"
+                onClick={() => setSettings({ ...settings, hide_branding: settings.hide_branding === "true" ? "false" : "true" })}
                 className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.hide_branding === "true" ? "bg-rust-500" : "bg-dark-600"}`}>
                 <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.hide_branding === "true" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
               </button>
@@ -1722,6 +1729,10 @@ export default function Settings() {
               <p className="text-xs text-dark-300 mt-0.5">Users without 2FA will see a warning banner on every page</p>
             </div>
             <button
+              type="button"
+              role="switch"
+              aria-checked={settings.enforce_2fa === "true"}
+              aria-label="Enforce 2FA for all users"
               onClick={async () => {
                 const newVal = settings.enforce_2fa !== "true";
                 try {
@@ -1730,7 +1741,7 @@ export default function Settings() {
                   setMessage({ text: `2FA enforcement ${newVal ? "enabled" : "disabled"}`, type: "success" });
                 } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
               }}
-              className={`relative w-11 h-6 rounded-full transition-colors ${settings.enforce_2fa === "true" ? "bg-rust-500" : "bg-dark-600"}`}
+              className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.enforce_2fa === "true" ? "bg-rust-500" : "bg-dark-600"}`}
             >
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.enforce_2fa === "true" ? "translate-x-5" : ""}`} />
             </button>
@@ -1797,7 +1808,12 @@ export default function Settings() {
                 <p className="text-sm text-dark-100">Self-Registration</p>
                 <p className="text-xs text-dark-400">Allow new users to register accounts</p>
               </div>
-              <button onClick={async () => {
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.self_registration_enabled === "true"}
+                aria-label="Self-Registration"
+                onClick={async () => {
                 const current = settings.self_registration_enabled === "true";
                 const newVal = !current;
                 try {
@@ -1805,7 +1821,7 @@ export default function Settings() {
                   setSettings(prev => ({ ...prev, self_registration_enabled: newVal ? "true" : "false" }));
                   setMessage({ text: `Registration ${newVal ? "enabled" : "disabled"}`, type: "success" });
                 } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
-              }} className={`relative w-11 h-6 rounded-full transition-colors ${settings.self_registration_enabled === "true" ? "bg-rust-500" : "bg-dark-600"}`}>
+              }} className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.self_registration_enabled === "true" ? "bg-rust-500" : "bg-dark-600"}`}>
                 <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.self_registration_enabled === "true" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
               </button>
             </div>
@@ -1826,7 +1842,12 @@ export default function Settings() {
                 <p className="text-sm text-dark-100">OAuth Auto-Registration</p>
                 <p className="text-xs text-dark-400">Create an account on first OAuth sign-in. Turning Self-Registration off also blocks this.</p>
               </div>
-              <button onClick={async () => {
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.oauth_auto_create !== "false"}
+                aria-label="OAuth Auto-Registration"
+                onClick={async () => {
                 const current = settings.oauth_auto_create !== "false";
                 const newVal = !current;
                 try {
@@ -1834,7 +1855,7 @@ export default function Settings() {
                   setSettings(prev => ({ ...prev, oauth_auto_create: newVal ? "true" : "false" }));
                   setMessage({ text: `OAuth auto-registration ${newVal ? "enabled" : "disabled"}`, type: "success" });
                 } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
-              }} className={`relative w-11 h-6 rounded-full transition-colors ${settings.oauth_auto_create !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
+              }} className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.oauth_auto_create !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
                 <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.oauth_auto_create !== "false" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
               </button>
             </div>
@@ -1844,7 +1865,12 @@ export default function Settings() {
                 <p className="text-sm text-dark-100">Require Approval for New Users</p>
                 <p className="text-xs text-dark-400">New registrations need admin approval before login</p>
               </div>
-              <button onClick={async () => {
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.security_approval_required === "true"}
+                aria-label="Require Approval for New Users"
+                onClick={async () => {
                 const current = settings.security_approval_required === "true";
                 const newVal = !current;
                 try {
@@ -1852,7 +1878,7 @@ export default function Settings() {
                   setSettings(prev => ({ ...prev, security_approval_required: newVal ? "true" : "false" }));
                   setMessage({ text: `Approval mode ${newVal ? "enabled" : "disabled"}`, type: "success" });
                 } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
-              }} className={`relative w-11 h-6 rounded-full transition-colors ${settings.security_approval_required === "true" ? "bg-rust-500" : "bg-dark-600"}`}>
+              }} className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.security_approval_required === "true" ? "bg-rust-500" : "bg-dark-600"}`}>
                 <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.security_approval_required === "true" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
               </button>
             </div>
@@ -1862,7 +1888,12 @@ export default function Settings() {
                 <p className="text-sm text-dark-100">Geo-IP Login Alerts</p>
                 <p className="text-xs text-dark-400">Alert on login from new IPs, VPNs, or datacenters</p>
               </div>
-              <button onClick={async () => {
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.security_geo_alert_enabled !== "false"}
+                aria-label="Geo-IP Login Alerts"
+                onClick={async () => {
                 const current = settings.security_geo_alert_enabled !== "false";
                 const newVal = !current;
                 try {
@@ -1870,7 +1901,7 @@ export default function Settings() {
                   setSettings(prev => ({ ...prev, security_geo_alert_enabled: newVal ? "true" : "false" }));
                   setMessage({ text: `Geo-IP alerts ${newVal ? "enabled" : "disabled"}`, type: "success" });
                 } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
-              }} className={`relative w-11 h-6 rounded-full transition-colors ${settings.security_geo_alert_enabled !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
+              }} className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.security_geo_alert_enabled !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
                 <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.security_geo_alert_enabled !== "false" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
               </button>
             </div>
@@ -1893,7 +1924,12 @@ export default function Settings() {
                   </p>
                 )}
               </div>
-              <button onClick={async () => {
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.security_session_recording !== "false"}
+                aria-label="Terminal Session Recording"
+                onClick={async () => {
                 const current = settings.security_session_recording !== "false";
                 const newVal = !current;
                 try {
@@ -1901,7 +1937,7 @@ export default function Settings() {
                   setSettings(prev => ({ ...prev, security_session_recording: newVal ? "true" : "false" }));
                   setMessage({ text: `Session recording ${newVal ? "enabled" : "disabled"}`, type: "success" });
                 } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
-              }} className={`relative w-11 h-6 rounded-full transition-colors ${settings.security_session_recording !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
+              }} className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.security_session_recording !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
                 <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.security_session_recording !== "false" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
               </button>
             </div>
@@ -1911,7 +1947,12 @@ export default function Settings() {
                 <p className="text-sm text-dark-100">Panel Database Auto-Backup</p>
                 <p className="text-xs text-dark-400">Daily PostgreSQL backup with 7-day retention</p>
               </div>
-              <button onClick={async () => {
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.security_db_backup_enabled !== "false"}
+                aria-label="Panel Database Auto-Backup"
+                onClick={async () => {
                 const current = settings.security_db_backup_enabled !== "false";
                 const newVal = !current;
                 try {
@@ -1919,7 +1960,7 @@ export default function Settings() {
                   setSettings(prev => ({ ...prev, security_db_backup_enabled: newVal ? "true" : "false" }));
                   setMessage({ text: `DB auto-backup ${newVal ? "enabled" : "disabled"}`, type: "success" });
                 } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
-              }} className={`relative w-11 h-6 rounded-full transition-colors ${settings.security_db_backup_enabled !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
+              }} className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.security_db_backup_enabled !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
                 <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.security_db_backup_enabled !== "false" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
               </button>
             </div>
@@ -1930,7 +1971,12 @@ export default function Settings() {
                   <p className="text-sm text-dark-100">Canary File Monitoring</p>
                   <p className="text-xs text-dark-400">Detect unauthorized filesystem exploration</p>
                 </div>
-                <button onClick={async () => {
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.security_canary_enabled !== "false"}
+                  aria-label="Canary File Monitoring"
+                  onClick={async () => {
                   const current = settings.security_canary_enabled !== "false";
                   const newVal = !current;
                   try {
@@ -1938,7 +1984,7 @@ export default function Settings() {
                     setSettings(prev => ({ ...prev, security_canary_enabled: newVal ? "true" : "false" }));
                     setMessage({ text: `Canary monitoring ${newVal ? "enabled" : "disabled"}`, type: "success" });
                   } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
-                }} className={`relative w-11 h-6 rounded-full transition-colors ${settings.security_canary_enabled !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
+                }} className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.security_canary_enabled !== "false" ? "bg-rust-500" : "bg-dark-600"}`}>
                   <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.security_canary_enabled !== "false" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
                 </button>
               </div>
@@ -2067,7 +2113,12 @@ export default function Settings() {
                 <p className="text-sm text-dark-100">Server Terminal</p>
                 <p className="text-xs text-dark-400">Full-server shell for admins. Off leaves per-site terminals working.</p>
               </div>
-              <button onClick={async () => {
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.server_terminal_disabled !== "true"}
+                aria-label="Server Terminal"
+                onClick={async () => {
                 const enabled = settings.server_terminal_disabled !== "true";
                 const next = enabled ? "true" : "false";
                 try {
@@ -2075,7 +2126,7 @@ export default function Settings() {
                   setSettings(prev => ({ ...prev, server_terminal_disabled: next }));
                   setMessage({ text: `Server terminal ${enabled ? "disabled" : "enabled"}`, type: "success" });
                 } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
-              }} className={`relative w-11 h-6 rounded-full transition-colors ${settings.server_terminal_disabled !== "true" ? "bg-rust-500" : "bg-dark-600"}`}>
+              }} className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.server_terminal_disabled !== "true" ? "bg-rust-500" : "bg-dark-600"}`}>
                 <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.server_terminal_disabled !== "true" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
               </button>
             </div>
@@ -2592,33 +2643,33 @@ export default function Settings() {
               {gpuAlertEnabled && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-1">Utilization threshold</label>
+                    <label htmlFor="dp-settings-3" className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-1">Utilization threshold</label>
                     <div className="flex items-center gap-2">
-                      <input type="range" min="50" max="100" value={gpuUtilThreshold} onChange={e => setGpuUtilThreshold(Number(e.target.value))}
+                      <input id="dp-settings-3" type="range" min="50" max="100" value={gpuUtilThreshold} onChange={e => setGpuUtilThreshold(Number(e.target.value))}
                         className="flex-1 accent-rust-500" />
                       <span className="text-sm text-dark-100 font-mono w-12 text-right">{gpuUtilThreshold}%</span>
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-1">Utilization duration</label>
+                    <label htmlFor="dp-settings-4" className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-1">Utilization duration</label>
                     <div className="flex items-center gap-2">
-                      <input type="range" min="1" max="30" value={gpuUtilDuration} onChange={e => setGpuUtilDuration(Number(e.target.value))}
+                      <input id="dp-settings-4" type="range" min="1" max="30" value={gpuUtilDuration} onChange={e => setGpuUtilDuration(Number(e.target.value))}
                         className="flex-1 accent-rust-500" />
                       <span className="text-sm text-dark-100 font-mono w-16 text-right">{gpuUtilDuration} min</span>
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-1">Temperature threshold</label>
+                    <label htmlFor="dp-settings-5" className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-1">Temperature threshold</label>
                     <div className="flex items-center gap-2">
-                      <input type="range" min="60" max="110" value={gpuTempThreshold} onChange={e => setGpuTempThreshold(Number(e.target.value))}
+                      <input id="dp-settings-5" type="range" min="60" max="110" value={gpuTempThreshold} onChange={e => setGpuTempThreshold(Number(e.target.value))}
                         className="flex-1 accent-rust-500" />
                       <span className="text-sm text-dark-100 font-mono w-12 text-right">{gpuTempThreshold}°C</span>
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-1">VRAM threshold</label>
+                    <label htmlFor="dp-settings-6" className="block text-xs font-mono text-dark-300 uppercase tracking-widest mb-1">VRAM threshold</label>
                     <div className="flex items-center gap-2">
-                      <input type="range" min="50" max="100" value={gpuVramThreshold} onChange={e => setGpuVramThreshold(Number(e.target.value))}
+                      <input id="dp-settings-6" type="range" min="50" max="100" value={gpuVramThreshold} onChange={e => setGpuVramThreshold(Number(e.target.value))}
                         className="flex-1 accent-rust-500" />
                       <span className="text-sm text-dark-100 font-mono w-12 text-right">{gpuVramThreshold}%</span>
                     </div>
@@ -2792,6 +2843,7 @@ export default function Settings() {
                   </div>
                   <input
                     type="checkbox"
+                    aria-label="Minimize to system tray when closed"
                     checked={minimizeToTray}
                     onChange={async (e) => {
                       const next = e.target.checked;
@@ -2814,6 +2866,7 @@ export default function Settings() {
                   </div>
                   <input
                     type="checkbox"
+                    aria-label="Launch DockPanel Desktop at Windows startup"
                     checked={launchAtStartup}
                     onChange={async (e) => {
                       const next = e.target.checked;

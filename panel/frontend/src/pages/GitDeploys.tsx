@@ -1,4 +1,5 @@
 import { useAuth } from "../context/AuthContext";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { Link } from "react-router-dom";
 import { useState, useEffect } from "react";
 import { api, ApiError } from "../api";
@@ -144,7 +145,7 @@ export default function GitDeploys() {
   const [history, setHistory] = useState<DeployHistory[]>([]);
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("deploy");
   const [deployId, setDeployId] = useState<string | null>(null);
   const [deploying, setDeploying] = useState<string | null>(null);
   const [activeIncidentBlock, setActiveIncidentBlock] = useState<{
@@ -895,6 +896,7 @@ export default function GitDeploys() {
             </button>
           </div>
         ) : (
+          <div className="overflow-x-auto">
           <table className="w-full">
             <thead>
               <tr className="border-b border-dark-500 bg-dark-900">
@@ -959,6 +961,7 @@ export default function GitDeploys() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
 
@@ -1363,8 +1366,8 @@ export default function GitDeploys() {
               </div>
               {/* Name */}
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Name</label>
-                <input
+                <label htmlFor="dp-gitdeploys-1" className="block text-sm font-medium text-dark-100 mb-1">Name</label>
+                <input id="dp-gitdeploys-1"
                   type="text"
                   value={formName}
                   onChange={(e) => setFormName(e.target.value.replace(/[^a-zA-Z0-9-]/g, ""))}
@@ -1376,8 +1379,8 @@ export default function GitDeploys() {
 
               {/* Repository URL */}
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Repository URL</label>
-                <input
+                <label htmlFor="dp-gitdeploys-2" className="block text-sm font-medium text-dark-100 mb-1">Repository URL</label>
+                <input id="dp-gitdeploys-2"
                   type="text"
                   value={formRepo}
                   onChange={(e) => setFormRepo(e.target.value)}
@@ -1390,8 +1393,8 @@ export default function GitDeploys() {
               {/* Branch + Dockerfile */}
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-dark-100 mb-1">Branch</label>
-                  <input
+                  <label htmlFor="dp-gitdeploys-3" className="block text-sm font-medium text-dark-100 mb-1">Branch</label>
+                  <input id="dp-gitdeploys-3"
                     type="text"
                     value={formBranch}
                     onChange={(e) => setFormBranch(e.target.value)}
@@ -1400,8 +1403,8 @@ export default function GitDeploys() {
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-dark-100 mb-1">Dockerfile Path</label>
-                  <input
+                  <label htmlFor="dp-gitdeploys-4" className="block text-sm font-medium text-dark-100 mb-1">Dockerfile Path</label>
+                  <input id="dp-gitdeploys-4"
                     type="text"
                     value={formDockerfile}
                     onChange={(e) => setFormDockerfile(e.target.value)}
@@ -1414,8 +1417,8 @@ export default function GitDeploys() {
               {/* Port + Domain */}
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-dark-100 mb-1">Container Port</label>
-                  <input
+                  <label htmlFor="dp-gitdeploys-5" className="block text-sm font-medium text-dark-100 mb-1">Container Port</label>
+                  <input id="dp-gitdeploys-5"
                     type="number"
                     value={formPort}
                     onChange={(e) => setFormPort(parseInt(e.target.value) || 3000)}
@@ -1425,8 +1428,8 @@ export default function GitDeploys() {
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-dark-100 mb-1">Domain (optional)</label>
-                  <input
+                  <label htmlFor="dp-gitdeploys-6" className="block text-sm font-medium text-dark-100 mb-1">Domain (optional)</label>
+                  <input id="dp-gitdeploys-6"
                     type="text"
                     value={formDomain}
                     onChange={(e) => {
@@ -1594,7 +1597,7 @@ export default function GitDeploys() {
                             placeholder="value"
                             className="flex-1 px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none"
                           />
-                          <button
+                          <button aria-label="Remove variable"
                             type="button"
                             onClick={() => setFormEnvVars(formEnvVars.filter((_, j) => j !== i))}
                             className="p-1.5 text-danger-400 hover:text-danger-300 transition-colors"
@@ -1646,7 +1649,7 @@ export default function GitDeploys() {
                         placeholder="/data"
                         className="flex-1 px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none"
                       />
-                      <button
+                      <button aria-label="Remove volume"
                         type="button"
                         onClick={() => setFormVolumes(formVolumes.filter((_, j) => j !== i))}
                         className="p-1.5 text-danger-400 hover:text-danger-300 transition-colors"
@@ -1700,8 +1703,8 @@ export default function GitDeploys() {
 
               {/* Preview TTL */}
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Preview TTL (hours)</label>
-                <input
+                <label htmlFor="dp-gitdeploys-7" className="block text-sm font-medium text-dark-100 mb-1">Preview TTL (hours)</label>
+                <input id="dp-gitdeploys-7"
                   type="number"
                   min={0}
                   value={formPreviewTtl}
@@ -1713,16 +1716,16 @@ export default function GitDeploys() {
 
               {/* Pre-build Command */}
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Pre-build Command</label>
-                <input type="text" value={formPreBuild} onChange={(e) => setFormPreBuild(e.target.value)}
+                <label htmlFor="dp-gitdeploys-8" className="block text-sm font-medium text-dark-100 mb-1">Pre-build Command</label>
+                <input id="dp-gitdeploys-8" type="text" value={formPreBuild} onChange={(e) => setFormPreBuild(e.target.value)}
                   placeholder="npm install, composer install, etc." className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none" />
                 <p className="text-xs text-dark-300 mt-1">Only applies when DockPanel generates the Dockerfile for you — becomes an install step inside the built image (add it as a RUN line yourself if you commit your own Dockerfile)</p>
               </div>
 
               {/* Post-deploy Command */}
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Post-deploy Command</label>
-                <input type="text" value={formPostDeploy} onChange={(e) => setFormPostDeploy(e.target.value)}
+                <label htmlFor="dp-gitdeploys-9" className="block text-sm font-medium text-dark-100 mb-1">Post-deploy Command</label>
+                <input id="dp-gitdeploys-9" type="text" value={formPostDeploy} onChange={(e) => setFormPostDeploy(e.target.value)}
                   placeholder="php artisan migrate, npx prisma migrate deploy, etc." className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none" />
                 <p className="text-xs text-dark-300 mt-1">Runs inside the container after deploy (docker exec)</p>
               </div>
@@ -1769,7 +1772,7 @@ export default function GitDeploys() {
                         placeholder="value"
                         className="flex-1 px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none"
                       />
-                      <button
+                      <button aria-label="Remove build arg"
                         type="button"
                         onClick={() => setFormBuildArgs(formBuildArgs.filter((_, j) => j !== i))}
                         className="p-1.5 text-danger-400 hover:text-danger-300 transition-colors"
@@ -1786,8 +1789,8 @@ export default function GitDeploys() {
 
               {/* Build Context */}
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Build Context</label>
-                <input
+                <label htmlFor="dp-gitdeploys-10" className="block text-sm font-medium text-dark-100 mb-1">Build Context</label>
+                <input id="dp-gitdeploys-10"
                   type="text"
                   value={formBuildContext}
                   onChange={(e) => setFormBuildContext(e.target.value)}
@@ -1799,16 +1802,16 @@ export default function GitDeploys() {
 
               {/* GitHub Token */}
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">GitHub Token</label>
-                <input type="password" value={formGithubToken} onChange={(e) => setFormGithubToken(e.target.value)}
+                <label htmlFor="dp-gitdeploys-11" className="block text-sm font-medium text-dark-100 mb-1">GitHub Token</label>
+                <input id="dp-gitdeploys-11" type="password" value={formGithubToken} onChange={(e) => setFormGithubToken(e.target.value)}
                   placeholder="ghp_xxxxxxxxxxxxxxxxxxxx" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none" />
                 <p className="text-xs text-dark-300 mt-1">Authenticates private repository clones and sets commit status in GitHub (optional)</p>
               </div>
 
               {/* Deploy Schedule */}
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Deploy Schedule (cron)</label>
-                <input type="text" value={formCron} onChange={(e) => setFormCron(e.target.value)}
+                <label htmlFor="dp-gitdeploys-12" className="block text-sm font-medium text-dark-100 mb-1">Deploy Schedule (cron)</label>
+                <input id="dp-gitdeploys-12" type="text" value={formCron} onChange={(e) => setFormCron(e.target.value)}
                   placeholder="0 3 * * * (daily at 3 AM UTC)" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 outline-none" />
                 <p className="text-xs text-dark-300 mt-1">Auto-deploy on schedule (cron format: minute hour day month weekday)</p>
               </div>

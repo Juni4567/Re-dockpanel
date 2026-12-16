@@ -1,4 +1,5 @@
 import { useState, useEffect, Fragment } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { formatDate, safeHttpsUrl as safeHttpUrl } from "../utils/format";
@@ -245,7 +246,7 @@ export default function Telemetry() {
   const [loading, setLoading] = useState(true);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("telemetry");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [previewData, setPreviewData] = useState<Record<string, unknown> | null>(null);
@@ -880,6 +881,7 @@ export default function Telemetry() {
             </div>
           ) : (
             <div className="bg-dark-800 border border-dark-600 rounded-lg overflow-hidden">
+              <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b border-dark-600 text-dark-400">
@@ -926,6 +928,7 @@ export default function Telemetry() {
                   ))}
                 </tbody>
               </table>
+              </div>
 
               {/* Pagination */}
               {totalPages > 1 && (
@@ -1190,7 +1193,7 @@ export default function Telemetry() {
                             className="px-2 py-1 bg-dark-700 hover:bg-dark-600 text-dark-300 border border-dark-600 rounded text-xs disabled:opacity-50">
                             Roll back
                           </button>
-                          <button onClick={() => deleteSnapshot(s.id)}
+                          <button type="button" aria-label={`Delete snapshot ${s.id}`} onClick={() => deleteSnapshot(s.id)}
                             className="px-2 py-1 text-dark-400 hover:text-danger-400 text-xs">
                             ✕
                           </button>
@@ -1313,8 +1316,8 @@ export default function Telemetry() {
             ) : (
               <Fragment>
                 <div className="flex flex-wrap items-center gap-2 mb-3">
-                  <label className="text-xs text-dark-400">Reference</label>
-                  <select value={driftReference} onChange={e => setDriftReference(e.target.value)}
+                  <label htmlFor="dp-telemetry-1" className="text-xs text-dark-400">Reference</label>
+                  <select id="dp-telemetry-1" value={driftReference} onChange={e => setDriftReference(e.target.value)}
                     className="bg-dark-900 border border-dark-600 text-dark-100 text-xs rounded-lg px-2 py-1.5">
                     {driftServers.map(s => (
                       <option key={s.id} value={s.id}>
@@ -1515,15 +1518,20 @@ export default function Telemetry() {
                     Send diagnostic events to a remote endpoint for analysis
                   </div>
                 </div>
-                <button onClick={() => setEnabled(!enabled)}
-                  className={`relative w-10 h-5 rounded-full transition-colors ${enabled ? "bg-rust-500" : "bg-dark-600"}`}>
-                  <span className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full transition-transform ${enabled ? "translate-x-5" : ""}`} />
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label="Enable Remote Telemetry"
+                  onClick={() => setEnabled(!enabled)}
+                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0 ${enabled ? "bg-rust-500" : "bg-dark-600"}`}>
+                  <span className={`inline-block w-4 h-4 bg-white rounded-full transition-transform ${enabled ? "translate-x-6" : "translate-x-1"}`} />
                 </button>
               </div>
 
               <div>
-                <label className="text-xs text-dark-400 mb-1 block">Endpoint URL (HTTPS required)</label>
-                <input type="url" value={endpoint} onChange={e => setEndpoint(e.target.value)}
+                <label htmlFor="dp-telemetry-2" className="text-xs text-dark-400 mb-1 block">Endpoint URL (HTTPS required)</label>
+                <input id="dp-telemetry-2" type="url" value={endpoint} onChange={e => setEndpoint(e.target.value)}
                   placeholder="https://telemetry.example.com/collect"
                   className="w-full bg-dark-900 border border-dark-600 rounded-lg px-3 py-2 text-sm text-dark-200 placeholder:text-dark-500 focus:outline-none focus:border-rust-500" />
               </div>

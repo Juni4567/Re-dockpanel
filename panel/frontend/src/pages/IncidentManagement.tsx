@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import { formatDate, timeAgo } from "../utils/format";
 import ConfirmDialog from "../components/ConfirmDialog";
@@ -81,7 +82,7 @@ export default function IncidentManagement() {
   const [config, setConfig] = useState<StatusConfig | null>(null);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("incidents");
 
   // Incident form
   const [showCreate, setShowCreate] = useState(false);
@@ -222,7 +223,7 @@ export default function IncidentManagement() {
           message.type === "success" ? "bg-rust-500/10 text-rust-400 border-rust-500/20" : "bg-danger-500/10 text-danger-400 border-danger-500/20"
         }`}>
           <span>{message.text}</span>
-          <button onClick={() => setMessage({ text: "", type: "" })} className="ml-2 hover:opacity-70">
+          <button type="button" aria-label="Dismiss notification" onClick={() => setMessage({ text: "", type: "" })} className="ml-2 hover:opacity-70">
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" /></svg>
           </button>
         </div>
@@ -259,30 +260,30 @@ export default function IncidentManagement() {
           {showCreate && (
             <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 space-y-3">
               <div>
-                <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Title</label>
-                <input type="text" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })}
+                <label htmlFor="dp-incidentmanagement-1" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Title</label>
+                <input id="dp-incidentmanagement-1" type="text" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })}
                   placeholder="Brief description of the issue"
                   className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 focus:ring-2 focus:ring-accent-500 outline-none" />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Severity</label>
-                  <select value={form.severity} onChange={e => setForm({ ...form, severity: e.target.value })}
+                  <label htmlFor="dp-incidentmanagement-2" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Severity</label>
+                  <select id="dp-incidentmanagement-2" value={form.severity} onChange={e => setForm({ ...form, severity: e.target.value })}
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none">
                     {SEVERITIES.map(s => <option key={s} value={s}>{s}</option>)}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Initial Status</label>
-                  <select value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}
+                  <label htmlFor="dp-incidentmanagement-3" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Initial Status</label>
+                  <select id="dp-incidentmanagement-3" value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none">
                     {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
                   </select>
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
-                <textarea value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} rows={3}
+                <label htmlFor="dp-incidentmanagement-4" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
+                <textarea id="dp-incidentmanagement-4" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} rows={3}
                   className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none resize-none" />
               </div>
               <div className="flex justify-end">
@@ -315,15 +316,15 @@ export default function IncidentManagement() {
               )}
               <div className="grid grid-cols-4 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Status</label>
-                  <select value={updateForm.status} onChange={e => setUpdateForm({ ...updateForm, status: e.target.value })}
+                  <label htmlFor="dp-incidentmanagement-5" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Status</label>
+                  <select id="dp-incidentmanagement-5" value={updateForm.status} onChange={e => setUpdateForm({ ...updateForm, status: e.target.value })}
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none">
                     {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
                   </select>
                 </div>
                 <div className="col-span-3">
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Message</label>
-                  <input type="text" value={updateForm.message} onChange={e => setUpdateForm({ ...updateForm, message: e.target.value })}
+                  <label htmlFor="dp-incidentmanagement-6" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Message</label>
+                  <input id="dp-incidentmanagement-6" type="text" value={updateForm.message} onChange={e => setUpdateForm({ ...updateForm, message: e.target.value })}
                     placeholder="What's the latest?"
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                 </div>
@@ -385,14 +386,14 @@ export default function IncidentManagement() {
             <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Name</label>
-                  <input type="text" value={compForm.name} onChange={e => setCompForm({ ...compForm, name: e.target.value })}
+                  <label htmlFor="dp-incidentmanagement-7" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Name</label>
+                  <input id="dp-incidentmanagement-7" type="text" value={compForm.name} onChange={e => setCompForm({ ...compForm, name: e.target.value })}
                     placeholder="e.g., API, Website, Database"
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Group</label>
-                  <input type="text" value={compForm.group_name} onChange={e => setCompForm({ ...compForm, group_name: e.target.value })}
+                  <label htmlFor="dp-incidentmanagement-8" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Group</label>
+                  <input id="dp-incidentmanagement-8" type="text" value={compForm.group_name} onChange={e => setCompForm({ ...compForm, group_name: e.target.value })}
                     placeholder="e.g., Core Services"
                     className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
                 </div>
@@ -467,24 +468,24 @@ export default function IncidentManagement() {
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Page Title</label>
-              <input type="text" value={config.title} onChange={e => setConfig({ ...config, title: e.target.value })}
+              <label htmlFor="dp-incidentmanagement-9" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Page Title</label>
+              <input id="dp-incidentmanagement-9" type="text" value={config.title} onChange={e => setConfig({ ...config, title: e.target.value })}
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Accent Color</label>
-              <input type="text" value={config.accent_color} onChange={e => setConfig({ ...config, accent_color: e.target.value })}
+              <label htmlFor="dp-incidentmanagement-10" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Accent Color</label>
+              <input id="dp-incidentmanagement-10" type="text" value={config.accent_color} onChange={e => setConfig({ ...config, accent_color: e.target.value })}
                 className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
             </div>
           </div>
           <div>
-            <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
-            <textarea value={config.description} onChange={e => setConfig({ ...config, description: e.target.value })} rows={2}
+            <label htmlFor="dp-incidentmanagement-11" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Description</label>
+            <textarea id="dp-incidentmanagement-11" value={config.description} onChange={e => setConfig({ ...config, description: e.target.value })} rows={2}
               className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none resize-none" />
           </div>
           <div>
-            <label className="block text-xs font-medium text-dark-100 mb-1 font-mono">Logo URL</label>
-            <input type="text" value={config.logo_url || ""} onChange={e => setConfig({ ...config, logo_url: e.target.value })}
+            <label htmlFor="dp-incidentmanagement-12" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Logo URL</label>
+            <input id="dp-incidentmanagement-12" type="text" value={config.logo_url || ""} onChange={e => setConfig({ ...config, logo_url: e.target.value })}
               className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm font-mono text-dark-50 outline-none" />
           </div>
           <p className="text-xs text-dark-300 font-mono">

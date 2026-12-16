@@ -376,8 +376,8 @@ export default function Monitors() {
           <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-3">New Monitor</h3>
           <div className="grid grid-cols-2 gap-4 mb-4">
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Monitor Type</label>
-              <select value={formMonitorType} onChange={(e) => { setFormMonitorType(e.target.value); setFormUrl(""); setFormPort(""); setCustomHeaders([]); setShowHeaders(false); }} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none">
+              <label htmlFor="dp-monitors-1" className="block text-xs font-medium text-dark-200 mb-1">Monitor Type</label>
+              <select id="dp-monitors-1" value={formMonitorType} onChange={(e) => { setFormMonitorType(e.target.value); setFormUrl(""); setFormPort(""); setCustomHeaders([]); setShowHeaders(false); }} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none">
                 <option value="http">HTTP(S)</option>
                 <option value="tcp">TCP Port</option>
                 <option value="ping">Ping (ICMP)</option>
@@ -385,35 +385,35 @@ export default function Monitors() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Name</label>
-              <input type="text" value={formName} onChange={(e) => setFormName(e.target.value)} required placeholder="My Website" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+              <label htmlFor="dp-monitors-2" className="block text-xs font-medium text-dark-200 mb-1">Name</label>
+              <input id="dp-monitors-2" type="text" value={formName} onChange={(e) => setFormName(e.target.value)} required placeholder="My Website" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
             </div>
             {formMonitorType !== "heartbeat" && (
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">{getUrlLabel()}</label>
-                <input type={formMonitorType === "http" ? "url" : "text"} value={formUrl} onChange={(e) => handleUrlChange(e.target.value)} required placeholder={getUrlPlaceholder()} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+                <label htmlFor="dp-monitors-3" className="block text-xs font-medium text-dark-200 mb-1">{getUrlLabel()}</label>
+                <input id="dp-monitors-3" type={formMonitorType === "http" ? "url" : "text"} value={formUrl} onChange={(e) => handleUrlChange(e.target.value)} required placeholder={getUrlPlaceholder()} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
                 <p className="text-xs text-dark-300 mt-1">{getUrlHint()}</p>
               </div>
             )}
             {formMonitorType === "heartbeat" && (
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">{getUrlLabel()}</label>
-                <input type="text" value={formUrl} onChange={(e) => setFormUrl(e.target.value)} placeholder={getUrlPlaceholder()} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+                <label htmlFor="dp-monitors-4" className="block text-xs font-medium text-dark-200 mb-1">{getUrlLabel()}</label>
+                <input id="dp-monitors-4" type="text" value={formUrl} onChange={(e) => setFormUrl(e.target.value)} placeholder={getUrlPlaceholder()} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
                 <p className="text-xs text-dark-300 mt-1">{getUrlHint()}</p>
               </div>
             )}
             {formMonitorType === "tcp" && (
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Port</label>
-                <input type="number" value={formPort} onChange={(e) => setFormPort(e.target.value)} placeholder="3306" min="1" max="65535" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+                <label htmlFor="dp-monitors-5" className="block text-xs font-medium text-dark-200 mb-1">Port</label>
+                <input id="dp-monitors-5" type="number" value={formPort} onChange={(e) => setFormPort(e.target.value)} placeholder="3306" min="1" max="65535" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
                 <p className="text-xs text-dark-300 mt-1">TCP port to check (e.g. 3306 for MySQL, 5432 for PostgreSQL)</p>
               </div>
             )}
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">
+              <label htmlFor="dp-monitors-6" className="block text-xs font-medium text-dark-200 mb-1">
                 {formMonitorType === "heartbeat" ? "Expected Interval" : "Check Interval"}
               </label>
-              <select value={formInterval} onChange={(e) => setFormInterval(e.target.value)} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none">
+              <select id="dp-monitors-6" value={formInterval} onChange={(e) => setFormInterval(e.target.value)} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none">
                 <option value="30">30 seconds</option>
                 <option value="60">1 minute</option>
                 <option value="300">5 minutes</option>
@@ -443,8 +443,8 @@ export default function Monitors() {
           {formMonitorType === "http" && (
             <div className="mb-4 space-y-2">
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Keyword Check (optional)</label>
-                <input type="text" value={formKeyword} onChange={(e) => setFormKeyword(e.target.value)} placeholder="Keyword to check in response body" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
+                <label htmlFor="dp-monitors-7" className="block text-xs font-medium text-dark-200 mb-1">Keyword Check (optional)</label>
+                <input id="dp-monitors-7" type="text" value={formKeyword} onChange={(e) => setFormKeyword(e.target.value)} placeholder="Keyword to check in response body" className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none" />
               </div>
               {formKeyword && (
                 <label className="flex items-center gap-2 text-xs text-dark-200">
@@ -515,13 +515,13 @@ export default function Monitors() {
 
           <div className="grid grid-cols-2 gap-4 mb-4">
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Slack Webhook URL</label>
-              <input type="url" value={formSlackUrl} onChange={(e) => setFormSlackUrl(e.target.value)} placeholder="https://hooks.slack.com/services/..." className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none font-mono" />
+              <label htmlFor="dp-monitors-8" className="block text-xs font-medium text-dark-200 mb-1">Slack Webhook URL</label>
+              <input id="dp-monitors-8" type="url" value={formSlackUrl} onChange={(e) => setFormSlackUrl(e.target.value)} placeholder="https://hooks.slack.com/services/..." className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none font-mono" />
               {formSlackUrl && formSlackUrl === globalSlackUrl && <p className="text-[10px] text-dark-300 mt-0.5">Inherited from global settings</p>}
             </div>
             <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Discord Webhook URL</label>
-              <input type="url" value={formDiscordUrl} onChange={(e) => setFormDiscordUrl(e.target.value)} placeholder="https://discord.com/api/webhooks/..." className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none font-mono" />
+              <label htmlFor="dp-monitors-9" className="block text-xs font-medium text-dark-200 mb-1">Discord Webhook URL</label>
+              <input id="dp-monitors-9" type="url" value={formDiscordUrl} onChange={(e) => setFormDiscordUrl(e.target.value)} placeholder="https://discord.com/api/webhooks/..." className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none font-mono" />
               {formDiscordUrl && formDiscordUrl === globalDiscordUrl && <p className="text-[10px] text-dark-300 mt-0.5">Inherited from global settings</p>}
             </div>
           </div>
@@ -582,13 +582,14 @@ export default function Monitors() {
                       {m.status}
                     </span>
                     <button
+                      type="button"
                       onClick={(e) => { e.stopPropagation(); handleToggle(m.id, m.enabled); }}
                       role="switch"
                       aria-checked={m.enabled}
                       aria-label={m.enabled ? "Pause monitor" : "Resume monitor"}
-                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors shrink-0 ${m.enabled ? "bg-rust-500" : "bg-dark-600"}`}
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0 ${m.enabled ? "bg-rust-500" : "bg-dark-600"}`}
                     >
-                      <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${m.enabled ? "translate-x-4" : "translate-x-1"}`} />
+                      <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${m.enabled ? "translate-x-6" : "translate-x-1"}`} />
                     </button>
                     {deleteTarget === m.id ? (
                       <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>

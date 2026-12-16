@@ -712,6 +712,8 @@ function SiteLogsContent() {
                   </button>
                   {filter && (
                     <button
+                      type="button"
+                      aria-label="Clear log filter"
                       onClick={() => { setFilter(""); setFilterInput(""); }}
                       className="px-2 py-1.5 text-dark-300 hover:text-dark-200"
                     >

@@ -1,4 +1,5 @@
 import { useState, useEffect, FormEvent } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
@@ -37,7 +38,7 @@ export default function Crons() {
   const [crons, setCrons] = useState<Cron[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("crons");
 
   // Form state
   const [label, setLabel] = useState("");
@@ -197,8 +198,8 @@ export default function Crons() {
         <form onSubmit={handleCreate} className="bg-dark-800 rounded-lg border border-dark-500 p-5 mb-6 space-y-4">
           {/* Preset Templates */}
           <div>
-            <label className="block text-sm font-medium text-dark-100 mb-1">Template</label>
-            <select
+            <label htmlFor="dp-crons-1" className="block text-sm font-medium text-dark-100 mb-1">Template</label>
+            <select id="dp-crons-1"
               value=""
               onChange={(e) => {
                 const domain = site?.domain || "DOMAIN";
@@ -320,14 +321,17 @@ export default function Crons() {
                     <div className="flex items-center gap-3">
                       {/* Toggle */}
                       <button
+                        type="button"
+                        role="switch"
+                        aria-checked={cron.enabled}
                         onClick={() => handleToggle(cron)}
-                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors ${
                           cron.enabled ? "bg-rust-500" : "bg-dark-600"
                         }`}
                         aria-label={cron.enabled ? "Disable cron" : "Enable cron"}
                       >
-                        <span className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-dark-800 shadow transition-transform ${
-                          cron.enabled ? "translate-x-4" : "translate-x-0"
+                        <span className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                          cron.enabled ? "translate-x-5" : "translate-x-0.5"
                         }`} />
                       </button>
                       <span className="text-sm font-medium text-dark-50 truncate">
@@ -408,8 +412,8 @@ export default function Crons() {
                 {editId === cron.id && (
                   <div className="mt-3 ml-12 p-4 bg-dark-900 rounded-lg border border-dark-500 space-y-3">
                     <div>
-                      <label className="block text-xs font-medium text-dark-200 mb-1">Label</label>
-                      <input
+                      <label htmlFor="dp-crons-2" className="block text-xs font-medium text-dark-200 mb-1">Label</label>
+                      <input id="dp-crons-2"
                         type="text"
                         value={label}
                         onChange={(e) => setLabel(e.target.value)}
@@ -417,8 +421,8 @@ export default function Crons() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-dark-200 mb-1">Command</label>
-                      <input
+                      <label htmlFor="dp-crons-3" className="block text-xs font-medium text-dark-200 mb-1">Command</label>
+                      <input id="dp-crons-3"
                         type="text"
                         value={command}
                         onChange={(e) => setCommand(e.target.value)}
@@ -426,8 +430,8 @@ export default function Crons() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-dark-200 mb-1">Schedule</label>
-                      <input
+                      <label htmlFor="dp-crons-4" className="block text-xs font-medium text-dark-200 mb-1">Schedule</label>
+                      <input id="dp-crons-4"
                         type="text"
                         value={schedule}
                         onChange={(e) => setSchedule(e.target.value)}

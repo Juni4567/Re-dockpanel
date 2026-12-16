@@ -1266,8 +1266,8 @@ export default function Sites() {
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                     <div>
-                      <label className="block text-[11px] text-dark-300 mb-1">Upload / Body Limit (MB)</label>
-                      <input
+                      <label htmlFor="dp-sites-1" className="block text-[11px] text-dark-300 mb-1">Upload / Body Limit (MB)</label>
+                      <input id="dp-sites-1"
                         type="number"
                         min={1}
                         max={10240}
@@ -1279,8 +1279,8 @@ export default function Sites() {
                     {activeProfile.runtime === "php" && (
                       <>
                         <div>
-                          <label className="block text-[11px] text-dark-300 mb-1">PHP Memory (MB)</label>
-                          <input
+                          <label htmlFor="dp-sites-2" className="block text-[11px] text-dark-300 mb-1">PHP Memory (MB)</label>
+                          <input id="dp-sites-2"
                             type="number"
                             min={32}
                             max={4096}
@@ -1290,8 +1290,8 @@ export default function Sites() {
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-dark-300 mb-1">PHP Workers</label>
-                          <input
+                          <label htmlFor="dp-sites-3" className="block text-[11px] text-dark-300 mb-1">PHP Workers</label>
+                          <input id="dp-sites-3"
                             type="number"
                             min={1}
                             max={64}
@@ -1407,7 +1407,7 @@ export default function Sites() {
             {!cms ? (
               <div>
                 {/* The (i) sits beside the label, never inside it: a button
-                    inside a <label> activates the labelled control, so opening
+                    inside a <label htmlFor="site-runtime"> activates the labelled control, so opening
                     the tooltip would also drop the select's list over it. */}
                 <div className="flex items-center mb-1">
                   <label htmlFor="site-runtime" className="block text-sm font-medium text-dark-100">Runtime</label>
@@ -1435,8 +1435,8 @@ export default function Sites() {
               </div>
             ) : ["wordpress", "drupal", "joomla"].includes(cms) ? (
               <div>
-                <label className="block text-sm font-medium text-dark-100 mb-1">Site Title</label>
-                <input type="text" value={siteTitle} onChange={(e) => setSiteTitle(e.target.value)} placeholder={`My ${cms.charAt(0).toUpperCase() + cms.slice(1)} Site`} className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
+                <label htmlFor="dp-sites-4" className="block text-sm font-medium text-dark-100 mb-1">Site Title</label>
+                <input id="dp-sites-4" type="text" value={siteTitle} onChange={(e) => setSiteTitle(e.target.value)} placeholder={`My ${cms.charAt(0).toUpperCase() + cms.slice(1)} Site`} className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
                 <p className="text-xs text-dark-400 mt-1.5">The title for your {cms.charAt(0).toUpperCase() + cms.slice(1)} site</p>
               </div>
             ) : (
@@ -1461,17 +1461,17 @@ export default function Sites() {
             {["wordpress", "drupal", "joomla"].includes(cms) && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-dark-100 mb-1">Admin Email</label>
-                  <input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="you@example.com" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
+                  <label htmlFor="dp-sites-5" className="block text-sm font-medium text-dark-100 mb-1">Admin Email</label>
+                  <input id="dp-sites-5" type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="you@example.com" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
                   <p className="text-xs text-dark-400 mt-1.5">{cms.charAt(0).toUpperCase() + cms.slice(1)} admin email address</p>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-dark-100 mb-1">Admin Username</label>
-                  <input type="text" value={adminUser} onChange={(e) => setAdminUser(e.target.value)} placeholder="admin" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
+                  <label htmlFor="dp-sites-6" className="block text-sm font-medium text-dark-100 mb-1">Admin Username</label>
+                  <input id="dp-sites-6" type="text" value={adminUser} onChange={(e) => setAdminUser(e.target.value)} placeholder="admin" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-dark-100 mb-1">Admin Password</label>
-                  <input type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} placeholder="Auto-generated if blank" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
+                  <label htmlFor="dp-sites-7" className="block text-sm font-medium text-dark-100 mb-1">Admin Password</label>
+                  <input id="dp-sites-7" type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} placeholder="Auto-generated if blank" className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm" />
                   <FieldHelp id="sites.create.admin_password" />
                 </div>
               </div>
@@ -1824,12 +1824,15 @@ export default function Sites() {
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={enableBackup}
+                aria-label="Configure Scheduled Backups"
                 onClick={() => setEnableBackup(!enableBackup)}
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
                   enableBackup ? "bg-accent-600" : "bg-dark-600"
                 }`}
               >
-                <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${enableBackup ? "translate-x-4" : "translate-x-0.5"}`} />
+                <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${enableBackup ? "translate-x-6" : "translate-x-1"}`} />
               </button>
             </div>
 
@@ -1947,6 +1950,31 @@ export default function Sites() {
               });
             const displayed = filtered.slice(0, displayCount);
             const remaining = filtered.length - displayed.length;
+
+            if (filtered.length === 0) {
+              return (
+                <div className="bg-dark-800 rounded-lg border border-dark-500 p-10 text-center">
+                  <svg className="w-10 h-10 mx-auto text-dark-400 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
+                  </svg>
+                  <p className="text-dark-100 font-medium text-base">
+                    No sites match &ldquo;{search.trim()}&rdquo;
+                  </p>
+                  <p className="text-dark-300 text-xs mt-1">
+                    Try a different domain name or clear the search filter to see all {sites.filter((s) => !s.parent_site_id).length} sites.
+                  </p>
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch("")}
+                      className="mt-4 px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 border border-dark-500 rounded-lg text-xs font-medium transition-colors"
+                    >
+                      Clear search
+                    </button>
+                  )}
+                </div>
+              );
+            }
 
             if (viewMode === "grid") {
               return (
@@ -2076,7 +2104,7 @@ export default function Sites() {
                                     </svg>
                                   </Link>
                                 ) : (
-                                  <button
+                                  <button aria-label="Install WordPress"
                                     onClick={() => setWpInstallSite(site)}
                                     className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-[#38bdf8] transition-colors"
                                     title="Install WordPress"
@@ -2089,7 +2117,7 @@ export default function Sites() {
                               )}
                               {isDesktopApp() && (
                                 <>
-                                  <button
+                                  <button aria-label="Live Server Sync (Push / Pull)"
                                     onClick={() => setSyncSite(site)}
                                     className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-dark-100 transition-colors"
                                     title="Live Server Sync (Push / Pull)"
@@ -2270,7 +2298,7 @@ export default function Sites() {
                                     </svg>
                                   </Link>
                                 ) : (
-                                  <button
+                                  <button aria-label="Install WordPress"
                                     onClick={() => setWpInstallSite(site)}
                                     className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-[#38bdf8] transition-colors"
                                     title="Install WordPress"
@@ -2283,7 +2311,7 @@ export default function Sites() {
                               )}
                               {isDesktopApp() && (
                                 <>
-                                  <button
+                                  <button aria-label="Live Server Sync (Push / Pull)"
                                     onClick={() => setSyncSite(site)}
                                     className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-dark-100 transition-colors"
                                     title="Live Server Sync (Push / Pull)"

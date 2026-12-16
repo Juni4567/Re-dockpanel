@@ -462,7 +462,7 @@ export default function DiscoveredFoldersPanel({
                         )}
                       </div>
                       {onDismissFailure && (
-                        <button
+                        <button aria-label="Dismiss hint"
                           type="button"
                           onClick={() => onDismissFailure(folder.path)}
                           className="text-dark-400 hover:text-dark-100 text-sm px-1 shrink-0"
@@ -502,11 +502,11 @@ export default function DiscoveredFoldersPanel({
                 {isRowExpanded && (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 pt-1 border-t border-dark-700/50">
                   <div className="lg:col-span-4">
-                    <label className="block text-[11px] font-medium text-dark-300 mb-1">
+                    <label htmlFor="dp-discoveredfolderspanel-1" className="block text-[11px] font-medium text-dark-300 mb-1">
                       Local Domain
                     </label>
                     <div className="flex items-stretch">
-                      <input
+                      <input id="dp-discoveredfolderspanel-1"
                         type="text"
                         value={draft.domain}
                         disabled={!!importingPath}
@@ -547,10 +547,10 @@ export default function DiscoveredFoldersPanel({
                   </div>
 
                   <div className="lg:col-span-2">
-                    <label className="block text-[11px] font-medium text-dark-300 mb-1">
+                    <label htmlFor="dp-discoveredfolderspanel-2" className="block text-[11px] font-medium text-dark-300 mb-1">
                       Runtime
                     </label>
-                    <select
+                    <select id="dp-discoveredfolderspanel-2"
                       value={draft.runtime}
                       disabled={!!importingPath || folder.inspection.is_wordpress}
                       onChange={(e) => updateDraft(folder.path, { runtime: e.target.value }, folder)}
@@ -564,14 +564,14 @@ export default function DiscoveredFoldersPanel({
                   </div>
 
                   <div className="lg:col-span-6">
-                    <label className="block text-[11px] font-medium text-dark-300 mb-1">
+                    <label htmlFor="dp-discoveredfolderspanel-3" className="block text-[11px] font-medium text-dark-300 mb-1">
                       Upload Database{" "}
                       <span className="text-dark-500 font-normal">
                         (.sql, .sql.gz, .zip, .sqlite — optional)
                       </span>
                     </label>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <input
+                      <input id="dp-discoveredfolderspanel-3"
                         type="file"
                         accept=".sql,.gz,.sql.gz,.zip,.sqlite,.db"
                         disabled={!!importingPath}

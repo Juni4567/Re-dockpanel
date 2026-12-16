@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import Modal from "../components/Modal";
 
@@ -25,7 +26,7 @@ export default function ContainerPolicies() {
   const [policies, setPolicies] = useState<Policy[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState({ text: "", type: "" });
+  const [message, setMessage] = useActionFeedback("containers");
   const [unreachableServers, setUnreachableServers] = useState(0);
 
   // Form state
@@ -255,6 +256,7 @@ export default function ContainerPolicies() {
 
       {/* Policies Table */}
       <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
+        <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-dark-600 bg-dark-700/50">
@@ -299,6 +301,7 @@ export default function ContainerPolicies() {
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
       {/* Info */}
