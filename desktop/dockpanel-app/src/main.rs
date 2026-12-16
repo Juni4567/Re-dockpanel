@@ -239,6 +239,7 @@ async fn create_site_handler(
                 url: Some(format!("http://{}", site.domain)),
                 db_engine: Some(requested_db_engine.clone()),
                 db_port: state.get_mariadb_port(),
+                php_version: Some(site.php_version.clone()),
             };
 
             if stream && wants_wp {
@@ -400,8 +401,10 @@ async fn create_site_handler(
                     let st_cb = bg_state.clone();
                     let pk_cb = prov_key_bg.clone();
                     let install_res = tokio::task::spawn_blocking(move || {
-                        wordpress::install_site_wordpress_with_progress(&sd_cl, &dom_cl, &req_cl, |step, lbl, status, pct| {
-                            st_cb.push_install_progress(&pk_cb, step, lbl, status, pct, None, false);
+                        wordpress::with_site_php_version(req_cl.php_version.as_deref(), || {
+                            wordpress::install_site_wordpress_with_progress(&sd_cl, &dom_cl, &req_cl, |step, lbl, status, pct| {
+                                st_cb.push_install_progress(&pk_cb, step, lbl, status, pct, None, false);
+                            })
                         })
                     })
                     .await;
@@ -1357,10 +1360,12 @@ async fn install_wordpress_handler(
             .map(|s| s.to_string()),
         db_engine: Some(db_engine.clone()),
         db_port: state.get_mariadb_port(),
+        php_version: None,
     };
 
     if let Some(site) = state.get_site(&id) {
         let site_dir = state.site_dir(&site);
+        let site_php_ver = site.php_version.clone();
         if stream {
             let install_id = uuid::Uuid::new_v4().to_string();
             let domain = site.domain.clone();
@@ -1378,6 +1383,7 @@ async fn install_wordpress_handler(
             let state_bg = state.clone();
             let iid_bg = install_id.clone();
             let mut bg_payload = payload;
+            bg_payload.php_version = Some(site_php_ver.clone());
             tokio::spawn(async move {
                 state_bg.push_install_progress(
                     &iid_bg,
@@ -1492,8 +1498,10 @@ async fn install_wordpress_handler(
                 let st_cb = state_bg.clone();
                 let iid_cb = iid_bg.clone();
                 let res = tokio::task::spawn_blocking(move || {
-                    wordpress::install_site_wordpress_with_progress(&sd, &dm, &bg_payload, |step, lbl, status, pct| {
-                        st_cb.push_install_progress(&iid_cb, step, lbl, status, pct, None, false);
+                    wordpress::with_site_php_version(bg_payload.php_version.as_deref(), || {
+                        wordpress::install_site_wordpress_with_progress(&sd, &dm, &bg_payload, |step, lbl, status, pct| {
+                            st_cb.push_install_progress(&iid_cb, step, lbl, status, pct, None, false);
+                        })
                     })
                 })
                 .await;
@@ -1566,11 +1574,14 @@ async fn install_wordpress_handler(
         }
 
         let mut sync_payload = payload;
+        sync_payload.php_version = Some(site_php_ver.clone());
         if db_engine == "mariadb" && state.get_mariadb_port().is_none() {
             let _ = state.start_mariadb();
             sync_payload.db_port = state.get_mariadb_port();
         }
-        match wordpress::install_site_wordpress(&site_dir, &site.domain, &sync_payload) {
+        match wordpress::with_site_php_version(Some(&site_php_ver), || {
+            wordpress::install_site_wordpress(&site_dir, &site.domain, &sync_payload)
+        }) {
             Ok(res) => {
                 state.update_site_preset(&site.id, "wordpress");
                 let _ = state.start_site(&site.id);
@@ -1762,7 +1773,10 @@ async fn wordpress_plugins_handler(
     if let Some(site) = state.get_site(&id) {
         let site_dir = state.site_dir(&site);
         let dom = site.domain.clone();
-        let plugins = tokio::task::spawn_blocking(move || wordpress::list_plugins(&site_dir, &dom))
+        let php_ver = site.php_version.clone();
+        let plugins = tokio::task::spawn_blocking(move || {
+            wordpress::with_site_php_version(Some(&php_ver), || wordpress::list_plugins(&site_dir, &dom))
+        })
             .await
             .unwrap_or_default();
         Json(serde_json::json!(plugins)).into_response()
@@ -1782,7 +1796,10 @@ async fn wordpress_themes_handler(
     if let Some(site) = state.get_site(&id) {
         let site_dir = state.site_dir(&site);
         let dom = site.domain.clone();
-        let themes = tokio::task::spawn_blocking(move || wordpress::list_themes(&site_dir, &dom))
+        let php_ver = site.php_version.clone();
+        let themes = tokio::task::spawn_blocking(move || {
+            wordpress::with_site_php_version(Some(&php_ver), || wordpress::list_themes(&site_dir, &dom))
+        })
             .await
             .unwrap_or_default();
         Json(serde_json::json!(themes)).into_response()
@@ -1824,9 +1841,12 @@ async fn wordpress_features_status_handler(
     if let Some(site) = state.get_site(&id) {
         let site_dir = state.site_dir(&site);
         let dom = site.domain.clone();
+        let php_ver = site.php_version.clone();
         let pass_protect = state.get_site_pass_protect(&site.domain).is_some();
         let res = tokio::task::spawn_blocking(move || {
-            wordpress::get_wp_features_status(&site_dir, &dom, pass_protect)
+            wordpress::with_site_php_version(Some(&php_ver), || {
+                wordpress::get_wp_features_status(&site_dir, &dom, pass_protect)
+            })
         })
         .await
         .unwrap_or_else(|_| serde_json::json!({}));
@@ -3433,8 +3453,11 @@ async fn wordpress_toggle_feature_handler(
     let st = state.clone();
     let feat_cl = feature.clone();
     let dom_cl = dom.clone();
+    let php_ver = site.php_version.clone();
     let res = tokio::task::spawn_blocking(move || {
-        wordpress::toggle_feature(&st, &site_dir, &dom_cl, &feat_cl, enabled, params.as_ref())
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::toggle_feature(&st, &site_dir, &dom_cl, &feat_cl, enabled, params.as_ref())
+        })
     })
     .await;
     match res {
@@ -3504,15 +3527,18 @@ async fn wordpress_setup_handler(
         .map(String::from);
 
     let dom_cl = dom.clone();
+    let php_ver = site.php_version.clone();
     let res = tokio::task::spawn_blocking(move || {
-        wordpress::setup_wp(
-            &site_dir,
-            &dom_cl,
-            admin_user.as_deref(),
-            admin_email.as_deref(),
-            admin_pass.as_deref(),
-            site_title.as_deref(),
-        )
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::setup_wp(
+                &site_dir,
+                &dom_cl,
+                admin_user.as_deref(),
+                admin_email.as_deref(),
+                admin_pass.as_deref(),
+                site_title.as_deref(),
+            )
+        })
     })
     .await;
 
@@ -3543,7 +3569,11 @@ async fn wordpress_clear_cache_handler(
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
     let dom_cl = dom.clone();
-    let res = tokio::task::spawn_blocking(move || wordpress::clear_wp_cache(&site_dir, &dom_cl)).await;
+    let php_ver = site.php_version.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        wordpress::with_site_php_version(Some(&php_ver), || wordpress::clear_wp_cache(&site_dir, &dom_cl))
+    })
+    .await;
     match res {
         Ok(Ok(val)) => {
             state.record_event(
@@ -6244,8 +6274,11 @@ async fn wordpress_reset_admin_password_handler(
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
     let dom_cl = dom.clone();
+    let php_ver = site.php_version.clone();
     let res = tokio::task::spawn_blocking(move || {
-        wordpress::reset_admin_password(&site_dir, &dom_cl, &new_pw)
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::reset_admin_password(&site_dir, &dom_cl, &new_pw)
+        })
     })
     .await;
     match res {
@@ -6302,13 +6335,24 @@ async fn wordpress_plugin_action_handler(
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
     };
     let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let version = payload.get("version").and_then(|v| v.as_str()).map(String::from);
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
     let dom_cl = dom.clone();
     let act_cl = action.clone();
     let name_cl = name.clone();
+    let php_ver = site.php_version.clone();
     let res = tokio::task::spawn_blocking(move || {
-        wordpress::plugin_or_theme_action(&site_dir, &dom_cl, "plugin", &act_cl, &name_cl)
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::plugin_or_theme_action_versioned(
+                &site_dir,
+                &dom_cl,
+                "plugin",
+                &act_cl,
+                &name_cl,
+                version.as_deref(),
+            )
+        })
     })
     .await;
     match res {
@@ -6337,13 +6381,24 @@ async fn wordpress_theme_action_handler(
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
     };
     let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let version = payload.get("version").and_then(|v| v.as_str()).map(String::from);
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
     let dom_cl = dom.clone();
     let act_cl = action.clone();
     let name_cl = name.clone();
+    let php_ver = site.php_version.clone();
     let res = tokio::task::spawn_blocking(move || {
-        wordpress::plugin_or_theme_action(&site_dir, &dom_cl, "theme", &act_cl, &name_cl)
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::plugin_or_theme_action_versioned(
+                &site_dir,
+                &dom_cl,
+                "theme",
+                &act_cl,
+                &name_cl,
+                version.as_deref(),
+            )
+        })
     })
     .await;
     match res {
@@ -6407,7 +6462,13 @@ async fn wordpress_vuln_scan_handler(
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
-    let res = tokio::task::spawn_blocking(move || wordpress::scan_wp_vulnerabilities(&site_dir, &dom)).await;
+    let php_ver = site.php_version.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::scan_wp_vulnerabilities(&site_dir, &dom)
+        })
+    })
+    .await;
     match res {
         Ok(Ok(val)) => {
             state.record_event(
@@ -6460,7 +6521,13 @@ async fn wordpress_update_handler(
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
     let tgt = target.clone();
-    let res = tokio::task::spawn_blocking(move || wordpress::update_wp_target(&site_dir, &dom, &tgt)).await;
+    let php_ver = site.php_version.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::update_wp_target(&site_dir, &dom, &tgt)
+        })
+    })
+    .await;
     match res {
         Ok(Ok(val)) => {
             state.record_event(
@@ -6491,7 +6558,15 @@ async fn wordpress_update_safe_handler(
         .unwrap_or_else(|| "all".to_string());
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
-    let res = tokio::task::spawn_blocking(move || wordpress::smart_update_wp(&site_dir, &dom, &target)).await;
+    let php_ver = site.php_version.clone();
+    let mariadb_port = state.get_mariadb_port();
+    let router_port = Some(state.get_router_config().active_port).filter(|&p| p > 0);
+    let res = tokio::task::spawn_blocking(move || {
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::smart_update_wp_with_context(&site_dir, &dom, &target, mariadb_port, router_port)
+        })
+    })
+    .await;
     match res {
         Ok(Ok(val)) => {
             state.record_event(
@@ -6541,7 +6616,13 @@ async fn wordpress_bulk_update_handler(
         let site_dir = state.site_dir(&site);
         let dom = site.domain.clone();
         let tgt = target.clone();
-        let outcome = tokio::task::spawn_blocking(move || wordpress::update_wp_target(&site_dir, &dom, &tgt)).await;
+        let php_ver = site.php_version.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            wordpress::with_site_php_version(Some(&php_ver), || {
+                wordpress::update_wp_target(&site_dir, &dom, &tgt)
+            })
+        })
+        .await;
         match outcome {
             Ok(Ok(val)) => results.push(serde_json::json!({
                 "site_id": site.id,
@@ -6621,7 +6702,13 @@ async fn wordpress_cli_handler(
     let dom = site.domain.clone();
     let cmd_cl = command.clone();
     let dom_cl = dom.clone();
-    let res = tokio::task::spawn_blocking(move || wordpress::run_wp_cli_command(&site_dir, &dom_cl, &cmd_cl)).await;
+    let php_ver = site.php_version.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::run_wp_cli_command(&site_dir, &dom_cl, &cmd_cl)
+        })
+    })
+    .await;
     state.record_event(
         "wp_cli",
         "site",
@@ -6635,6 +6722,460 @@ async fn wordpress_cli_handler(
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "output": e, "error": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
+}
+
+fn desktop_site_base_url(state: &AppState, site: &state::LocalSite) -> String {
+    let active_port = state.get_router_config().active_port;
+    let ssl_port = state.get_ssl_port();
+    if site.ssl_enabled {
+        match ssl_port {
+            Some(443) => format!("https://{}", site.domain),
+            Some(p) => format!("https://{}:{}", site.domain, p),
+            None if active_port == 80 => format!("http://{}", site.domain),
+            None => format!("http://{}:{}", site.domain, active_port),
+        }
+    } else if active_port == 80 {
+        format!("http://{}", site.domain)
+    } else {
+        format!("http://{}:{}", site.domain, active_port)
+    }
+}
+
+async fn wordpress_scan_all_handler(State(state): State<Arc<AppState>>) -> Response {
+    let mut scanned = 0usize;
+    let mut total_vulns = 0u64;
+    let mut critical_count = 0u64;
+    for site in state.list_sites() {
+        let site_dir = state.site_dir(&site);
+        if !wordpress::is_wp_installed(&site_dir) {
+            continue;
+        }
+        let dom = site.domain.clone();
+        let php_ver = site.php_version.clone();
+        if let Ok(Ok(val)) = tokio::task::spawn_blocking(move || {
+            wordpress::with_site_php_version(Some(&php_ver), || {
+                wordpress::scan_wp_vulnerabilities(&site_dir, &dom)
+            })
+        })
+        .await
+        {
+            scanned += 1;
+            total_vulns += val["total_vulns"].as_u64().unwrap_or(0);
+            critical_count += val["critical_count"].as_u64().unwrap_or(0);
+        }
+    }
+    Json(serde_json::json!({
+        "scanned": scanned,
+        "total_vulns": total_vulns,
+        "critical_count": critical_count,
+    }))
+    .into_response()
+}
+
+async fn wordpress_search_replace_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+    };
+    let search = payload.get("search").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let replace = payload.get("replace").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let dry_run = payload.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+    let site_dir = state.site_dir(&site);
+    let dom = site.domain.clone();
+    let php_ver = site.php_version.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::search_replace_wp(&site_dir, &search, &replace, dry_run)
+        })
+    })
+    .await;
+    match res {
+        Ok(Ok(val)) => {
+            if !dry_run {
+                state.record_event(
+                    "wp_search_replace",
+                    "site",
+                    &dom,
+                    "WordPress Search & Replace",
+                    val["message"].as_str().unwrap_or("Completed search & replace"),
+                    "info",
+                );
+            }
+            Json(val).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn wordpress_mitigate_vulns_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+    };
+    let site_dir = state.site_dir(&site);
+    let dom = site.domain.clone();
+    let dom_cl = dom.clone();
+    let php_ver = site.php_version.clone();
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::mitigate_vulns_wp(&st, &site_dir, &dom_cl)
+        })
+    })
+    .await;
+    match res {
+        Ok(Ok(val)) => {
+            state.record_event(
+                "wp_mitigate_vulns",
+                "site",
+                &dom,
+                "WordPress Vulnerabilities Mitigated",
+                &format!("Mitigated vulnerabilities on {}", dom),
+                "success",
+            );
+            Json(val).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn wordpress_change_db_password_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+    };
+    let new_password = payload
+        .get("new_password")
+        .or_else(|| payload.get("password"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let site_dir = state.site_dir(&site);
+    let dom = site.domain.clone();
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        wordpress::change_wp_db_password(&st, &site_dir, &new_password)
+    })
+    .await;
+    match res {
+        Ok(Ok(val)) => {
+            state.record_event(
+                "wp_change_db_password",
+                "site",
+                &dom,
+                "WordPress DB Password Changed",
+                &format!("Rotated database password for {}", dom),
+                "success",
+            );
+            Json(val).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn wordpress_sso_login_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+    };
+    let site_dir = state.site_dir(&site);
+    let base_url = desktop_site_base_url(&state, &site);
+    let dom = site.domain.clone();
+    let php_ver = site.php_version.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::create_sso_login_wp(&site_dir, &base_url)
+        })
+    })
+    .await;
+    match res {
+        Ok(Ok(val)) => {
+            state.record_event(
+                "wp_sso_login",
+                "site",
+                &dom,
+                "WordPress Admin SSO Login",
+                &format!("Generated single-use WP-Admin login token for {}", dom),
+                "info",
+            );
+            Json(val).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct WpDebugLogQuery {
+    lines: Option<usize>,
+}
+
+async fn wordpress_get_debug_log_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<WpDebugLogQuery>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+    };
+    let site_dir = state.site_dir(&site);
+    let lines = q.lines.unwrap_or(200);
+    match wordpress::read_debug_log_wp(&site_dir, lines) {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+    }
+}
+
+async fn wordpress_clear_debug_log_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+    };
+    let site_dir = state.site_dir(&site);
+    match wordpress::clear_debug_log_wp(&site_dir) {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DesktopWpOrgSearchQuery {
+    kind: Option<String>,
+    q: Option<String>,
+}
+
+async fn wordpress_wporg_search_handler(Query(query): Query<DesktopWpOrgSearchQuery>) -> Response {
+    let kind = query
+        .kind
+        .as_deref()
+        .unwrap_or("plugin")
+        .trim()
+        .to_ascii_lowercase();
+    if kind != "plugin" && kind != "theme" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "kind must be 'plugin' or 'theme'"})),
+        )
+            .into_response();
+    }
+    let q = query.q.as_deref().unwrap_or("").trim();
+    if q.len() > 100 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Search query too long"})),
+        )
+            .into_response();
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent("DockPanel-Desktop/2.260")
+        .build()
+    else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "Failed to build HTTP client"})),
+        )
+            .into_response();
+    };
+    let mut url = match reqwest::Url::parse(if kind == "theme" {
+        "https://api.wordpress.org/themes/info/1.2/"
+    } else {
+        "https://api.wordpress.org/plugins/info/1.2/"
+    }) {
+        Ok(u) => u,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("action", if kind == "theme" { "query_themes" } else { "query_plugins" });
+        qp.append_pair("request[per_page]", "12");
+        if q.is_empty() {
+            qp.append_pair("request[browse]", "popular");
+        } else {
+            qp.append_pair("request[search]", q);
+        }
+    }
+    let resp = match client.get(url).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(_) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": "WordPress.org directory search failed"})),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": format!("WordPress.org API unreachable: {e}")})),
+            )
+                .into_response();
+        }
+    };
+    let raw: serde_json::Value = match resp.json().await {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": format!("Invalid WordPress.org response: {e}")})),
+            )
+                .into_response();
+        }
+    };
+    let list_key = if kind == "theme" { "themes" } else { "plugins" };
+    let items: Vec<serde_json::Value> = raw
+        .get(list_key)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|item| {
+                    let author_str = item
+                        .get("author")
+                        .and_then(|a| a.as_str().or_else(|| a.get("display_name").and_then(|d| d.as_str())))
+                        .unwrap_or("")
+                        .to_string();
+                    serde_json::json!({
+                        "slug": item.get("slug").and_then(|v| v.as_str()).unwrap_or(""),
+                        "name": item.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                        "version": item.get("version").and_then(|v| v.as_str()).unwrap_or(""),
+                        "author": author_str,
+                        "rating": item.get("rating").and_then(|v| v.as_u64()).unwrap_or(0),
+                        "active_installs": item.get("active_installs").and_then(|v| v.as_u64()).unwrap_or(0),
+                        "short_description": item
+                            .get("short_description")
+                            .or_else(|| item.get("description"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .chars()
+                            .take(180)
+                            .collect::<String>(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Json(serde_json::json!({ "kind": kind, "items": items })).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct DesktopWpOrgVersionsQuery {
+    kind: Option<String>,
+    slug: String,
+}
+
+async fn wordpress_wporg_versions_handler(Query(query): Query<DesktopWpOrgVersionsQuery>) -> Response {
+    let kind = query
+        .kind
+        .as_deref()
+        .unwrap_or("plugin")
+        .trim()
+        .to_ascii_lowercase();
+    if kind != "plugin" && kind != "theme" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "kind must be 'plugin' or 'theme'"})),
+        )
+            .into_response();
+    }
+    let slug = query.slug.trim();
+    if slug.is_empty()
+        || slug.len() > 128
+        || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Invalid plugin/theme slug"})),
+        )
+            .into_response();
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent("DockPanel-Desktop/2.260")
+        .build()
+    else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "Failed to build HTTP client"})),
+        )
+            .into_response();
+    };
+    let url = if kind == "theme" {
+        format!("https://api.wordpress.org/themes/info/1.2/?action=theme_information&request[slug]={slug}&request[fields][versions]=true")
+    } else {
+        format!("https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]={slug}&request[fields][versions]=true")
+    };
+    let resp = match client.get(&url).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "Not found in WordPress.org directory"})),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": format!("WordPress.org API unreachable: {e}")})),
+            )
+                .into_response();
+        }
+    };
+    let raw: serde_json::Value = match resp.json().await {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": format!("Invalid WordPress.org response: {e}")})),
+            )
+                .into_response();
+        }
+    };
+    let mut versions: Vec<String> = raw
+        .get("versions")
+        .and_then(|v| v.as_object())
+        .map(|map| {
+            map.keys()
+                .filter(|k| k.as_str() != "trunk")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    versions.sort_by(|a, b| {
+        let parse = |s: &str| -> Vec<u64> {
+            s.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect()
+        };
+        parse(b).cmp(&parse(a)).then_with(|| b.cmp(a))
+    });
+    versions.truncate(20);
+    Json(serde_json::json!({
+        "kind": kind,
+        "slug": slug,
+        "latest_version": raw.get("version").and_then(|v| v.as_str()),
+        "versions": versions,
+    }))
+    .into_response()
 }
 
 async fn list_backups_handler(
@@ -10255,9 +10796,32 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
             post(wordpress_clear_cache_handler),
         )
         .route("/wordpress/bulk-update", post(wordpress_bulk_update_handler))
+        .route("/wordpress/scan-all", post(wordpress_scan_all_handler))
+        .route("/wordpress/wporg-search", get(wordpress_wporg_search_handler))
+        .route("/wordpress/wporg-versions", get(wordpress_wporg_versions_handler))
         .route(
             "/sites/{id}/wordpress/vuln-scan",
             post(wordpress_vuln_scan_handler),
+        )
+        .route(
+            "/sites/{id}/wordpress/mitigate-vulns",
+            post(wordpress_mitigate_vulns_handler),
+        )
+        .route(
+            "/sites/{id}/wordpress/search-replace",
+            post(wordpress_search_replace_handler),
+        )
+        .route(
+            "/sites/{id}/wordpress/change-db-password",
+            post(wordpress_change_db_password_handler),
+        )
+        .route(
+            "/sites/{id}/wordpress/sso-login",
+            post(wordpress_sso_login_handler),
+        )
+        .route(
+            "/sites/{id}/wordpress/debug-log",
+            get(wordpress_get_debug_log_handler).delete(wordpress_clear_debug_log_handler),
         )
         .route(
             "/sites/{id}/wordpress/security-check",
@@ -12479,6 +13043,7 @@ mod tests {
                 url: Some("http://b3wp.test".to_string()),
                 db_engine: Some("sqlite".to_string()),
                 db_port: None,
+                php_version: None,
             },
         )
         .unwrap();
@@ -13627,6 +14192,119 @@ mod tests {
             .unwrap();
         assert_eq!(pw_res.status(), StatusCode::BAD_REQUEST);
 
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_milestone4_wp_parity_routes_and_uploads_php_blocking() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_m4_api_{}", uuid::Uuid::new_v4()));
+        let state = Arc::new(AppState::new_with_dirs(temp_dir.join("config"), temp_dir.join("sites")));
+        let site = state.create_site("m4wp.test", Some("8.3")).unwrap();
+        let site_dir = state.site_dir(&site);
+
+        wordpress::install_site_wordpress(
+            &site_dir,
+            "m4wp.test",
+            &wordpress::InstallWpRequest {
+                admin_user: Some("admin".to_string()),
+                admin_pass: Some("StrongPass123!".to_string()),
+                admin_email: Some("admin@m4wp.test".to_string()),
+                title: Some("M4 Parity".to_string()),
+                url: Some("http://m4wp.test".to_string()),
+                db_engine: Some("sqlite".to_string()),
+                db_port: None,
+                php_version: Some("8.3".to_string()),
+            },
+        )
+        .unwrap();
+
+        let app = build_api_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://127.0.0.1:{}", port);
+        let c = reqwest::Client::new();
+
+        // 1. POST /wordpress/scan-all scans installed WordPress sites
+        let scan_all: serde_json::Value = c
+            .post(format!("{}/wordpress/scan-all", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(scan_all["scanned"], 1);
+
+        // 2. POST /sites/{id}/wordpress/sso-login returns signed login_url
+        let sso: serde_json::Value = c
+            .post(format!("{}/sites/{}/wordpress/sso-login", base, site.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sso["ok"], true);
+        assert!(sso["login_url"].as_str().unwrap().contains("?dp_sso="));
+
+        // 3. GET & DELETE /sites/{id}/wordpress/debug-log
+        std::fs::write(site_dir.join("wp-content/debug.log"), "PHP Notice: m4 test\n").unwrap();
+        let dbg: serde_json::Value = c
+            .get(format!("{}/sites/{}/wordpress/debug-log?lines=50", base, site.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dbg["exists"], true);
+        assert!(dbg["content"].as_str().unwrap().contains("m4 test"));
+        let dbg_del = c
+            .delete(format!("{}/sites/{}/wordpress/debug-log", base, site.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dbg_del.status(), StatusCode::OK);
+
+        // 4. POST /sites/{id}/wordpress/change-db-password rejects SQLite with 400
+        let ch_pw = c
+            .post(format!("{}/sites/{}/wordpress/change-db-password", base, site.id))
+            .json(&serde_json::json!({ "new_password": "ValidPassword1234" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ch_pw.status(), StatusCode::BAD_REQUEST);
+
+        // 5. Hardening block-php-uploads makes the Desktop site router return 403 on /wp-content/uploads/*.php
+        let harden = c
+            .post(format!("{}/sites/{}/wordpress/harden", base, site.id))
+            .json(&serde_json::json!({ "fixes": ["block-php-uploads"] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(harden.status(), StatusCode::OK);
+
+        let uploads_dir = site_dir.join("wp-content/uploads");
+        std::fs::create_dir_all(&uploads_dir).unwrap();
+        std::fs::write(uploads_dir.join("shell.php"), "<?php echo 'owned'; ?>").unwrap();
+
+        let r_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let r_port = r_listener.local_addr().unwrap().port();
+        drop(r_listener);
+        let (r_srv, r_rx) = router::start_site_router_checked(state.clone(), r_port);
+        assert!(r_rx.await.unwrap());
+
+        let blocked = c
+            .get(format!("http://127.0.0.1:{}/wp-content/uploads/shell.php", r_port))
+            .header("Host", "m4wp.test")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+
+        r_srv.abort();
         srv.abort();
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -923,6 +923,16 @@ async fn route_matched_site_request(
             .unwrap_or(false);
 
         if is_php {
+            let lower_uri = uri_path.to_ascii_lowercase();
+            if (lower_uri.contains("/wp-content/uploads/") || lower_uri.contains("/uploads/"))
+                && crate::wordpress::is_php_blocked_in_uploads(&state.site_dir(site))
+            {
+                return render_error_page(
+                    StatusCode::FORBIDDEN,
+                    "403 Forbidden",
+                    "PHP execution inside WordPress uploads directory is disabled by security hardening.",
+                );
+            }
             if let Some(port) = ensure_worker_port_on_demand(state, site).await {
                 return proxy_to_worker(port, &path_and_query_str, req).await;
             } else {

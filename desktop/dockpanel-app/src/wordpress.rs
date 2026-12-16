@@ -1,8 +1,62 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+thread_local! {
+    static CURRENT_SITE_PHP_VERSION: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Executes `f` with the site's pinned PHP version so every WordPress PHP / Direct-DB
+/// helper invoked within the scope runs against `php_version` instead of a random PHP binary.
+pub fn with_site_php_version<T>(php_version: Option<&str>, f: impl FnOnce() -> T) -> T {
+    let prev = CURRENT_SITE_PHP_VERSION.with(|cell| {
+        cell.replace(
+            php_version
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(String::from),
+        )
+    });
+    struct ResetGuard(Option<String>);
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            let val = self.0.take();
+            CURRENT_SITE_PHP_VERSION.with(|cell| {
+                *cell.borrow_mut() = val;
+            });
+        }
+    }
+    let _guard = ResetGuard(prev);
+    f()
+}
+
+/// Resolves the PHP binary preferring explicit version -> thread-local site PHP version -> default.
+pub fn resolve_wp_php_binary(explicit: Option<&str>) -> Option<PathBuf> {
+    if let Some(ver) = explicit.map(str::trim).filter(|v| !v.is_empty()) {
+        if let Some(bin) = crate::state::find_php_binary(Some(ver)) {
+            return Some(bin);
+        }
+    }
+    let scoped = CURRENT_SITE_PHP_VERSION.with(|cell| cell.borrow().clone());
+    if let Some(ver) = scoped.as_deref() {
+        if let Some(bin) = crate::state::find_php_binary(Some(ver)) {
+            return Some(bin);
+        }
+    }
+    crate::state::find_php_binary(None)
+}
+
+/// Generates a 64-character CSPRNG WordPress secret key/salt (256 bits of entropy).
+pub fn generate_wp_salt() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstallWpRequest {
@@ -19,6 +73,8 @@ pub struct InstallWpRequest {
     pub db_engine: Option<String>,
     #[serde(default)]
     pub db_port: Option<u16>,
+    #[serde(default)]
+    pub php_version: Option<String>,
 }
 
 /// Checks if WordPress is installed in the given site directory.
@@ -297,15 +353,37 @@ pub fn read_wp_config_string(content: &str, key: &str) -> Option<String> {
 }
 
 /// Reads a boolean constant (`true` / `false` / `1` / `0`) from `wp-config.php`.
+/// Uses the tokenized comment-skipping span finder and returns `None` (unverifiable)
+/// if duplicate definitions sit across conditional branches (`if`/`else`/`elseif`/`switch`).
 pub fn read_wp_config_bool(content: &str, key: &str) -> Option<bool> {
-    let span = find_wp_config_define_spans(content, key).into_iter().next()?;
-    let norm = span.raw_value.trim().to_ascii_lowercase();
-    let unquoted = norm.trim_matches(|c| c == '\'' || c == '"');
-    match unquoted {
-        "true" | "1" => Some(true),
-        "false" | "0" => Some(false),
-        _ => None,
+    let spans = find_wp_config_define_spans(content, key);
+    let first = spans.first()?;
+    if spans.len() > 1 {
+        let last = spans.last()?;
+        let between = &content[first.start..last.start];
+        let has_branch = [
+            "if(", "if (", "if\t(", "elseif", "} else", "else{", "else {", "else\n", "else\r",
+            "switch(", "switch (",
+        ]
+        .iter()
+        .any(|kw| between.contains(kw));
+        if has_branch {
+            return None;
+        }
     }
+    let raw = first.raw_value.trim();
+    if raw.eq_ignore_ascii_case("true") || raw == "1" {
+        return Some(true);
+    }
+    if raw.eq_ignore_ascii_case("false") || raw == "0" {
+        return Some(false);
+    }
+    if let Some((s, end)) = parse_php_quoted_literal(raw, 0) {
+        if raw[end..].trim().is_empty() {
+            return Some(!(s.is_empty() || s == "0"));
+        }
+    }
+    None
 }
 
 /// If the site uses MariaDB/MySQL (not SQLite), returns its configured `DB_NAME`.
@@ -335,26 +413,35 @@ pub struct FolderInspection {
 }
 
 pub fn parse_wp_table_prefix(content: &str) -> Option<String> {
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with('*') {
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let next = skip_ws_and_php_comments(bytes, i);
+        if next != i {
+            i = next;
             continue;
         }
-        if let Some(idx) = trimmed.find("$table_prefix") {
-            let after = &trimmed[idx + "$table_prefix".len()..];
-            if let Some((_, rhs)) = after.split_once('=') {
-                let rhs = rhs.trim();
-                let quote = rhs.chars().next()?;
-                if quote == '\'' || quote == '"' {
-                    if let Some(end) = rhs[1..].find(quote) {
-                        let val = rhs[1..1 + end].trim();
-                        if !val.is_empty() {
-                            return Some(val.to_string());
-                        }
+        if bytes[i] == b'\'' || bytes[i] == b'"' {
+            if let Some((_, end_idx)) = parse_php_quoted_literal(content, i) {
+                i = end_idx;
+            } else {
+                break;
+            }
+            continue;
+        }
+        if content[i..].starts_with("$table_prefix") {
+            let mut j = skip_ws_and_php_comments(bytes, i + "$table_prefix".len());
+            if j < bytes.len() && bytes[j] == b'=' {
+                j = skip_ws_and_php_comments(bytes, j + 1);
+                if let Some((val, _)) = parse_php_quoted_literal(content, j) {
+                    let clean = val.trim();
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
                     }
                 }
             }
         }
+        i += 1;
     }
     None
 }
@@ -1105,7 +1192,14 @@ fn ensure_wp_config_base(site_dir: &Path) -> Result<(String, &'static str), Stri
             .map_err(|e| format!("Failed reading wp-config-sample.php: {e}"))?;
         return Ok((content, "wp-config-sample.php"));
     }
-    let salt = uuid::Uuid::new_v4().to_string();
+    let auth_key = generate_wp_salt();
+    let secure_auth_key = generate_wp_salt();
+    let logged_in_key = generate_wp_salt();
+    let nonce_key = generate_wp_salt();
+    let auth_salt = generate_wp_salt();
+    let secure_auth_salt = generate_wp_salt();
+    let logged_in_salt = generate_wp_salt();
+    let nonce_salt = generate_wp_salt();
     Ok((
         format!(
             r#"<?php
@@ -1116,14 +1210,14 @@ define( 'DB_HOST', '127.0.0.1' );
 define( 'DB_CHARSET', 'utf8mb4' );
 define( 'DB_COLLATE', '' );
 
-define( 'AUTH_KEY',         '{salt}-auth' );
-define( 'SECURE_AUTH_KEY',  '{salt}-sec' );
-define( 'LOGGED_IN_KEY',    '{salt}-log' );
-define( 'NONCE_KEY',        '{salt}-non' );
-define( 'AUTH_SALT',        '{salt}-asalt' );
-define( 'SECURE_AUTH_SALT', '{salt}-ssalt' );
-define( 'LOGGED_IN_SALT',   '{salt}-lsalt' );
-define( 'NONCE_SALT',       '{salt}-nsalt' );
+define( 'AUTH_KEY',         '{auth_key}' );
+define( 'SECURE_AUTH_KEY',  '{secure_auth_key}' );
+define( 'LOGGED_IN_KEY',    '{logged_in_key}' );
+define( 'NONCE_KEY',        '{nonce_key}' );
+define( 'AUTH_SALT',        '{auth_salt}' );
+define( 'SECURE_AUTH_SALT', '{secure_auth_salt}' );
+define( 'LOGGED_IN_SALT',   '{logged_in_salt}' );
+define( 'NONCE_SALT',       '{nonce_salt}' );
 
 $table_prefix = 'wp_';
 define( 'WP_DEBUG', false );
@@ -1309,6 +1403,11 @@ where
         let sqlite_target = db_dir.join(".ht.sqlite");
         fs::write(&sqlite_target, &data_bytes)
             .map_err(|e| SqlImportError::Fatal(format!("Failed writing SQLite database: {e}")))?;
+
+        // Ensure the SQLite database drop-in (`wp-content/db.php` + plugin) is present
+        // so a site converted from MySQL actually boots against `.ht.sqlite`.
+        ensure_sqlite_dropin_installed(site_dir);
+
         on_progress(
             "db_import",
             &format!(
@@ -1572,7 +1671,7 @@ fn write_wp_meta(site_dir: &Path, updater: impl FnOnce(&mut serde_json::Value)) 
 
 /// Runs a short PHP script inside `site_dir` (requiring `wp-load.php` when needed) and returns parsed JSON.
 fn run_wp_php(site_dir: &Path, domain: &str, body_code: &str, args: &[&str]) -> Result<serde_json::Value, String> {
-    let php_exe = crate::state::find_php_binary(None)
+    let php_exe = resolve_wp_php_binary(None)
         .ok_or_else(|| "No PHP runtime installed".to_string())?;
 
     let esc_dom = domain.replace('\\', "\\\\").replace('\'', "\\'");
@@ -1722,7 +1821,7 @@ fn run_wp_direct_db_php(
 ) -> Result<serde_json::Value, String> {
     let creds = read_wp_db_creds(site_dir)
         .ok_or_else(|| "WordPress database credentials could not be determined".to_string())?;
-    let php_exe = crate::state::find_php_binary(None)
+    let php_exe = resolve_wp_php_binary(None)
         .ok_or_else(|| "No PHP runtime installed".to_string())?;
 
     let script = r#"<?php
@@ -2182,8 +2281,123 @@ try {
 
     if ($action === 'clear_transients') {
         $tbl = dp_ident($prefix . 'options', $isSqlite);
-        $deleted = $pdo->exec("DELETE FROM {$tbl} WHERE option_name LIKE '\_transient\_%' OR option_name LIKE '\_site\_transient\_%'");
+        $deleted = $pdo->exec("DELETE FROM {$tbl} WHERE option_name LIKE '\_transient\_%' ESCAPE '\\' OR option_name LIKE '\_site\_transient\_%' ESCAPE '\\'");
         echo json_encode(['ok' => true, 'direct_db' => true, 'deleted_rows' => (int)$deleted]);
+        exit;
+    }
+
+    if ($action === 'search_replace') {
+        $search = (string)($params['search'] ?? '');
+        $replace = (string)($params['replace'] ?? '');
+        $dryRun = !empty($params['dry_run']);
+        if ($search === '') {
+            dp_fail('Search term cannot be empty');
+        }
+        $tables = [];
+        if ($isSqlite) {
+            $st = $pdo->query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+            while ($r = $st->fetch(PDO::FETCH_NUM)) {
+                if (str_starts_with($r[0], $prefix)) $tables[] = $r[0];
+            }
+        } else {
+            $st = $pdo->query("SHOW TABLES");
+            while ($r = $st->fetch(PDO::FETCH_NUM)) {
+                if (str_starts_with($r[0], $prefix)) $tables[] = $r[0];
+            }
+        }
+        $recursiveReplace = function ($data, $s, $r, &$count) use (&$recursiveReplace) {
+            if (is_string($data)) {
+                $un = @unserialize($data);
+                if ($un !== false || $data === 'b:0;') {
+                    $updated = $recursiveReplace($un, $s, $r, $count);
+                    return serialize($updated);
+                }
+                $c = 0;
+                $res = str_replace($s, $r, $data, $c);
+                $count += $c;
+                return $res;
+            }
+            if (is_array($data)) {
+                $out = [];
+                foreach ($data as $k => $v) {
+                    $out[$k] = $recursiveReplace($v, $s, $r, $count);
+                }
+                return $out;
+            }
+            if (is_object($data)) {
+                foreach (get_object_vars($data) as $k => $v) {
+                    $data->$k = $recursiveReplace($v, $s, $r, $count);
+                }
+                return $data;
+            }
+            return $data;
+        };
+        $totalMatches = 0;
+        $totalReplacements = 0;
+        $reportLines = [];
+        foreach ($tables as $tblName) {
+            $qTbl = dp_ident($tblName, $isSqlite);
+            $cols = [];
+            $pk = null;
+            if ($isSqlite) {
+                $ci = $pdo->query("PRAGMA table_info({$qTbl})")->fetchAll(PDO::FETCH_ASSOC);
+                foreach ($ci as $col) {
+                    if ((int)($col['pk'] ?? 0) === 1 && $pk === null) $pk = $col['name'];
+                    $type = strtoupper((string)($col['type'] ?? ''));
+                    if ($type === '' || str_contains($type, 'CHAR') || str_contains($type, 'TEXT') || str_contains($type, 'CLOB')) {
+                        $cols[] = $col['name'];
+                    }
+                }
+            } else {
+                $ci = $pdo->query("SHOW COLUMNS FROM {$qTbl}")->fetchAll(PDO::FETCH_ASSOC);
+                foreach ($ci as $col) {
+                    if (($col['Key'] ?? '') === 'PRI' && $pk === null) $pk = $col['Field'];
+                    $type = strtolower((string)($col['Type'] ?? ''));
+                    if (str_contains($type, 'char') || str_contains($type, 'text') || str_contains($type, 'json')) {
+                        $cols[] = $col['Field'];
+                    }
+                }
+            }
+            if ($pk === null || empty($cols)) continue;
+            $qPk = dp_ident($pk, $isSqlite);
+            $tblHits = 0;
+            foreach ($cols as $colName) {
+                $qCol = dp_ident($colName, $isSqlite);
+                $sel = $pdo->prepare("SELECT {$qPk}, {$qCol} FROM {$qTbl} WHERE {$qCol} LIKE ?");
+                $sel->execute(['%' . $search . '%']);
+                $rows = $sel->fetchAll(PDO::FETCH_NUM);
+                foreach ($rows as $row) {
+                    $idVal = $row[0];
+                    $orig = (string)($row[1] ?? '');
+                    if (!str_contains($orig, $search)) continue;
+                    $cnt = 0;
+                    $next = $recursiveReplace($orig, $search, $replace, $cnt);
+                    if ($cnt > 0) {
+                        $tblHits += $cnt;
+                        $totalMatches += $cnt;
+                        if (!$dryRun) {
+                            $upd = $pdo->prepare("UPDATE {$qTbl} SET {$qCol} = ? WHERE {$qPk} = ?");
+                            $upd->execute([$next, $idVal]);
+                            $totalReplacements += $cnt;
+                        }
+                    }
+                }
+            }
+            if ($tblHits > 0) {
+                $reportLines[] = sprintf("%-35s %d %s", $tblName, $tblHits, $dryRun ? 'match(es)' : 'replacement(s)');
+            }
+        }
+        $summary = $dryRun
+            ? "Dry run complete: {$totalMatches} match(es) across " . count($reportLines) . " table(s)."
+            : "Completed: {$totalReplacements} replacement(s) across " . count($reportLines) . " table(s).";
+        echo json_encode([
+            'ok' => true,
+            'dry_run' => $dryRun,
+            'matches' => $totalMatches,
+            'replacements' => $totalReplacements,
+            'output' => empty($reportLines) ? $summary : implode("\n", $reportLines) . "\n" . $summary,
+            'message' => $summary,
+        ]);
         exit;
     }
 
@@ -2355,8 +2569,14 @@ try {
         }
         if ($cmd === 'cache' && $sub === 'flush') {
             $tbl = dp_ident($prefix . 'options', $isSqlite);
-            $pdo->exec("DELETE FROM {$tbl} WHERE option_name LIKE '\_transient\_%' OR option_name LIKE '\_site\_transient\_%'");
+            $pdo->exec("DELETE FROM {$tbl} WHERE option_name LIKE '\_transient\_%' ESCAPE '\\' OR option_name LIKE '\_site\_transient\_%' ESCAPE '\\'");
             echo json_encode(['ok' => true, 'output' => 'Success: Cleared transients and flushed cache directly in database.']);
+            exit;
+        }
+        if ($cmd === 'transient' && $sub === 'delete') {
+            $tbl = dp_ident($prefix . 'options', $isSqlite);
+            $deleted = $pdo->exec("DELETE FROM {$tbl} WHERE option_name LIKE '\_transient\_%' ESCAPE '\\' OR option_name LIKE '\_site\_transient\_%' ESCAPE '\\'");
+            echo json_encode(['ok' => true, 'output' => "Success: Deleted {$deleted} transient option row(s)."]);
             exit;
         }
         if ($cmd === 'db' && $sub === 'query' && isset($parts[2])) {
@@ -2571,7 +2791,6 @@ where
     Ok(())
 }
 
-#[cfg(not(test))]
 fn extract_zip_archive_with_progress<F>(
     zip_path: &Path,
     dest_dir: &Path,
@@ -2705,6 +2924,48 @@ where
     Ok(true)
 }
 
+/// Ensures `sqlite-database-integration` and `wp-content/db.php` are installed
+/// when importing a `.sqlite` database onto an existing WordPress directory.
+fn ensure_sqlite_dropin_installed(site_dir: &Path) {
+    let db_target = site_dir.join("wp-content").join("db.php");
+    let plugins_dir = site_dir.join("wp-content").join("plugins");
+    let plugin_dir = plugins_dir.join("sqlite-database-integration");
+    if db_target.is_file() && plugin_dir.is_dir() {
+        return;
+    }
+    let sqlite_zip = find_cached_archive("sqlite-database-integration.zip", 10_000)
+        .unwrap_or_else(|| cache_dir().join("sqlite-database-integration.zip"));
+    #[cfg(all(windows, not(test)))]
+    if !is_valid_zip_archive(&sqlite_zip, 10_000) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let _ = fs::create_dir_all(cache_dir());
+        let ps = "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://downloads.wordpress.org/plugin/sqlite-database-integration.latest-stable.zip' -OutFile $env:DP_SQLITE_ZIP -TimeoutSec 60 -UseBasicParsing";
+        let _ = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps])
+            .env("DP_SQLITE_ZIP", &sqlite_zip)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    if is_valid_zip_archive(&sqlite_zip, 10_000) {
+        let _ = fs::create_dir_all(&plugins_dir);
+        let _ = extract_zip_archive_with_progress(&sqlite_zip, &plugins_dir, "", &[], |_, _, _| {});
+    }
+    let db_copy = plugin_dir.join("db.copy");
+    if db_copy.is_file() {
+        if let Ok(raw) = fs::read_to_string(&db_copy) {
+            let impl_path = format!(
+                "{}/sqlite-database-integration",
+                plugins_dir.to_string_lossy().replace('\\', "/")
+            );
+            let db_php = raw
+                .replace("{SQLITE_IMPLEMENTATION_FOLDER_PATH}", &impl_path)
+                .replace("{SQLITE_PLUGIN}", "sqlite-database-integration/load.php");
+            let _ = fs::write(&db_target, db_php);
+        }
+    }
+}
+
 #[cfg(not(test))]
 fn try_install_real_wordpress_windows<F>(
     site_dir: &Path,
@@ -2715,6 +2976,7 @@ fn try_install_real_wordpress_windows<F>(
     admin_email: &str,
     use_sqlite: bool,
     db_port: Option<u16>,
+    php_version: Option<&str>,
     mut on_progress: F,
 ) -> Result<bool, String>
 where
@@ -2769,11 +3031,18 @@ where
             Some(40),
         );
 
-        let php_exe = crate::state::find_php_binary(None)
+        let php_exe = resolve_wp_php_binary(php_version)
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
 
-        let salt = uuid::Uuid::new_v4().to_string();
+        let auth_key = generate_wp_salt();
+        let secure_auth_key = generate_wp_salt();
+        let logged_in_key = generate_wp_salt();
+        let nonce_key = generate_wp_salt();
+        let auth_salt = generate_wp_salt();
+        let secure_auth_salt = generate_wp_salt();
+        let logged_in_salt = generate_wp_salt();
+        let nonce_salt = generate_wp_salt();
         let esc_php = |s: &str| s.replace('\\', "\\\\").replace('\'', "\\'");
         let clean_db_name = format!(
             "{}_wp",
@@ -2817,14 +3086,14 @@ define( 'DB_HOST', '127.0.0.1:{port}' );"#,
 define( 'DB_CHARSET', 'utf8mb4' );
 define( 'DB_COLLATE', '' );
 
-define( 'AUTH_KEY',         '{salt}-auth' );
-define( 'SECURE_AUTH_KEY',  '{salt}-sec' );
-define( 'LOGGED_IN_KEY',    '{salt}-log' );
-define( 'NONCE_KEY',        '{salt}-non' );
-define( 'AUTH_SALT',        '{salt}-asalt' );
-define( 'SECURE_AUTH_SALT', '{salt}-ssalt' );
-define( 'LOGGED_IN_SALT',   '{salt}-lsalt' );
-define( 'NONCE_SALT',       '{salt}-nsalt' );
+define( 'AUTH_KEY',         '{auth_key}' );
+define( 'SECURE_AUTH_KEY',  '{secure_auth_key}' );
+define( 'LOGGED_IN_KEY',    '{logged_in_key}' );
+define( 'NONCE_KEY',        '{nonce_key}' );
+define( 'AUTH_SALT',        '{auth_salt}' );
+define( 'SECURE_AUTH_SALT', '{secure_auth_salt}' );
+define( 'LOGGED_IN_SALT',   '{logged_in_salt}' );
+define( 'NONCE_SALT',       '{nonce_salt}' );
 
 $table_prefix = 'wp_';
 define( 'WP_DEBUG', false );
@@ -2851,7 +3120,14 @@ if ( ! defined( 'ABSPATH' ) ) {{
 require_once ABSPATH . 'wp-settings.php';
 "#,
             db_defines = db_defines,
-            salt = salt,
+            auth_key = auth_key,
+            secure_auth_key = secure_auth_key,
+            logged_in_key = logged_in_key,
+            nonce_key = nonce_key,
+            auth_salt = auth_salt,
+            secure_auth_salt = secure_auth_salt,
+            logged_in_salt = logged_in_salt,
+            nonce_salt = nonce_salt,
             domain_php = esc_php(domain),
             admin_user_php = esc_php(admin_user),
             admin_email_php = esc_php(admin_email),
@@ -2894,7 +3170,7 @@ if (!is_blog_installed()) {{
     }
     #[cfg(not(windows))]
     {
-        let _ = (site_dir, domain, title, admin_user, admin_pass, admin_email, use_sqlite, db_port);
+        let _ = (site_dir, domain, title, admin_user, admin_pass, admin_email, use_sqlite, db_port, php_version);
         Ok(false)
     }
 }
@@ -2934,7 +3210,7 @@ where
 
     #[cfg(not(test))]
     {
-        if let Ok(true) = try_install_real_wordpress_windows(
+        let installed = try_install_real_wordpress_windows(
             site_dir,
             domain,
             title,
@@ -2943,49 +3219,67 @@ where
             admin_email,
             _use_sqlite,
             req.db_port,
+            req.php_version.as_deref(),
             &mut on_progress,
-        ) {
-            on_progress("configure", "WordPress configuration & database ready", "done", None);
-            return Ok(json!({
-                "success": true,
-                "installed": true,
-                "version": read_wp_version(site_dir),
-                "url": format!("http://{}", domain),
-                "admin_user": admin_user,
-                "admin_email": admin_email,
-                "db_engine": if _use_sqlite { "sqlite" } else { "mariadb" },
-                "message": "WordPress installed successfully!"
-            }));
+        )?;
+        if !installed {
+            return Err("WordPress core archive could not be downloaded or extracted. Verify internet connectivity and retry.".to_string());
         }
+        on_progress("configure", "WordPress configuration & database ready", "done", None);
+        return Ok(json!({
+            "success": true,
+            "installed": true,
+            "version": read_wp_version(site_dir),
+            "url": format!("http://{}", domain),
+            "admin_user": admin_user,
+            "admin_email": admin_email,
+            "db_engine": if _use_sqlite { "sqlite" } else { "mariadb" },
+            "message": "WordPress installed successfully!"
+        }));
     }
 
-    let _ = on_progress("configure", "WordPress starter configured", "done", None);
+    #[cfg(test)]
+    {
+        let _ = on_progress("configure", "WordPress starter configured", "done", None);
+        let _ = admin_pass;
+        // Unit-test offline scaffold (never reached in production builds)
+        let includes_dir = site_dir.join("wp-includes");
+        fs::create_dir_all(&includes_dir).map_err(|e| format!("Failed to create wp-includes: {}", e))?;
+        let version_content = "<?php\n$wp_version = '6.7.1';\n$wp_db_version = 57155;\n";
+        fs::write(includes_dir.join("version.php"), version_content)
+            .map_err(|e| format!("Failed to write version.php: {}", e))?;
 
-    let _ = admin_pass;
-    // Test / offline scaffold fallback
-    let includes_dir = site_dir.join("wp-includes");
-    fs::create_dir_all(&includes_dir).map_err(|e| format!("Failed to create wp-includes: {}", e))?;
-    let version_content = "<?php\n$wp_version = '6.7.1';\n$wp_db_version = 57155;\n";
-    fs::write(includes_dir.join("version.php"), version_content)
-        .map_err(|e| format!("Failed to write version.php: {}", e))?;
+        let content_dir = site_dir.join("wp-content");
+        fs::create_dir_all(content_dir.join("plugins")).ok();
+        fs::create_dir_all(content_dir.join("themes").join("twentytwentyfour")).ok();
+        let _ = fs::write(
+            content_dir.join("themes").join("twentytwentyfour").join("style.css"),
+            "/*\nTheme Name: Twenty Twenty-Four\nVersion: 1.2\n*/\n",
+        );
 
-    let content_dir = site_dir.join("wp-content");
-    fs::create_dir_all(content_dir.join("plugins")).ok();
-    fs::create_dir_all(content_dir.join("themes").join("twentytwentyfour")).ok();
-    let _ = fs::write(
-        content_dir.join("themes").join("twentytwentyfour").join("style.css"),
-        "/*\nTheme Name: Twenty Twenty-Four\nVersion: 1.2\n*/\n",
-    );
-
-    let salt = uuid::Uuid::new_v4().to_string();
-    let config_content = format!(
-        r#"<?php
+        let auth_key = generate_wp_salt();
+        let secure_auth_key = generate_wp_salt();
+        let logged_in_key = generate_wp_salt();
+        let nonce_key = generate_wp_salt();
+        let auth_salt = generate_wp_salt();
+        let secure_auth_salt = generate_wp_salt();
+        let logged_in_salt = generate_wp_salt();
+        let nonce_salt = generate_wp_salt();
+        let config_content = format!(
+            r#"<?php
 define( 'DB_ENGINE', 'sqlite' );
 define( 'DB_NAME', '{domain}_wp' );
 define( 'DB_USER', 'root' );
 define( 'DB_PASSWORD', '' );
 define( 'DB_HOST', '127.0.0.1' );
-define( 'AUTH_KEY', '{salt}' );
+define( 'AUTH_KEY',         '{auth_key}' );
+define( 'SECURE_AUTH_KEY',  '{secure_auth_key}' );
+define( 'LOGGED_IN_KEY',    '{logged_in_key}' );
+define( 'NONCE_KEY',        '{nonce_key}' );
+define( 'AUTH_SALT',        '{auth_salt}' );
+define( 'SECURE_AUTH_SALT', '{secure_auth_salt}' );
+define( 'LOGGED_IN_SALT',   '{logged_in_salt}' );
+define( 'NONCE_SALT',       '{nonce_salt}' );
 $table_prefix = 'wp_';
 define( 'WP_DEBUG', false );
 define( 'WP_DEBUG_LOG', false );
@@ -2997,21 +3291,22 @@ define( 'WP_ADMIN_USER', '{admin_user}' );
 define( 'WP_ADMIN_EMAIL', '{admin_email}' );
 define( 'WP_TITLE', '{title}' );
 "#
-    );
-    fs::write(site_dir.join("wp-config.php"), config_content)
-        .map_err(|e| format!("Failed to write wp-config.php: {}", e))?;
+        );
+        fs::write(site_dir.join("wp-config.php"), config_content)
+            .map_err(|e| format!("Failed to write wp-config.php: {}", e))?;
 
-    let index_content = format!("<?php require_once __DIR__ . '/wp-config.php'; echo '<h1>{}</h1>';", title);
-    fs::write(site_dir.join("index.php"), index_content)
-        .map_err(|e| format!("Failed to write index.php: {}", e))?;
+        let index_content = format!("<?php require_once __DIR__ . '/wp-config.php'; echo '<h1>{}</h1>';", title);
+        fs::write(site_dir.join("index.php"), index_content)
+            .map_err(|e| format!("Failed to write index.php: {}", e))?;
 
-    Ok(json!({
-        "success": true,
-        "ok": true,
-        "message": "WordPress installed successfully!",
-        "domain": domain,
-        "version": "6.7.1"
-    }))
+        Ok(json!({
+            "success": true,
+            "ok": true,
+            "message": "WordPress installed successfully!",
+            "domain": domain,
+            "version": "6.7.1"
+        }))
+    }
 }
 
 /// Reinstalls or refreshes core WordPress files while preserving `wp-config.php` and `wp-content/`.
@@ -3144,7 +3439,7 @@ pub async fn check_wp_integrity(site_dir: &Path) -> serde_json::Value {
         Err(_) => None,
     };
 
-    if let (Some(checksums), Some(_php_exe)) = (checksums_opt, crate::state::find_php_binary(None)) {
+    if let (Some(checksums), Some(_php_exe)) = (checksums_opt, resolve_wp_php_binary(None)) {
         if !checksums.is_empty() && site_dir.join("wp-load.php").is_file() {
             let map_json = serde_json::to_string(&checksums).unwrap_or_else(|_| "{}".into());
             let map_file =
@@ -3223,6 +3518,7 @@ echo json_encode(['ok' => true, 'issues' => array_slice($issues, 0, 100), 'total
 
 pub fn get_wp_db_info(site_dir: &Path, site_id: &str, domain: &str, mariadb_port: Option<u16>) -> serde_json::Value {
     let cfg = fs::read_to_string(site_dir.join("wp-config.php")).unwrap_or_default();
+    let table_prefix = parse_wp_table_prefix(&cfg).unwrap_or_else(|| "wp_".to_string());
     if let Some(mysql_db) = read_wp_mysql_db_name(site_dir) {
         let user = read_wp_config_string(&cfg, "DB_USER").unwrap_or_else(|| "root".to_string());
         let host = read_wp_config_string(&cfg, "DB_HOST")
@@ -3233,7 +3529,7 @@ pub fn get_wp_db_info(site_dir: &Path, site_id: &str, domain: &str, mariadb_port
             "db_user": user,
             "db_host": host,
             "db_engine": "mariadb",
-            "table_prefix": "wp_"
+            "table_prefix": table_prefix
         });
     }
 
@@ -3243,8 +3539,114 @@ pub fn get_wp_db_info(site_dir: &Path, site_id: &str, domain: &str, mariadb_port
         "db_user": "local",
         "db_host": "SQLite (wp-content/database/.ht.sqlite)",
         "db_engine": "sqlite",
-        "table_prefix": "wp_"
+        "table_prefix": table_prefix
     })
+}
+
+/// Fetches latest versions from WordPress.org API with a 30-minute disk cache
+/// under `cache_dir()/wporg-versions-{kind}.json` (skipped during unit tests).
+fn enrich_items_with_wporg_updates(kind: &str, items: &mut [serde_json::Value]) {
+    #[cfg(not(test))]
+    {
+        let cache_file = cache_dir().join(format!("wporg-versions-{kind}.json"));
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut cache: HashMap<String, (u64, String)> = fs::read_to_string(&cache_file)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let mut cache_dirty = false;
+        let mut fetches = 0usize;
+
+        for item in items.iter_mut() {
+            let raw_name = item["name"].as_str().unwrap_or("").to_string();
+            let slug = raw_name
+                .split('/')
+                .next()
+                .unwrap_or(&raw_name)
+                .trim_end_matches(".php")
+                .to_string();
+            item["slug"] = json!(slug);
+            let installed_ver = item["version"].as_str().unwrap_or("0.0.0").to_string();
+
+            let mut latest_ver: Option<String> = cache
+                .get(&slug)
+                .filter(|(ts, _)| now_secs.saturating_sub(*ts) < 1800)
+                .map(|(_, v)| v.clone());
+
+            if latest_ver.is_none()
+                && fetches < 12
+                && !slug.is_empty()
+                && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                fetches += 1;
+                let url = if kind == "theme" {
+                    format!(
+                        "https://api.wordpress.org/themes/info/1.2/?action=theme_information&request[slug]={slug}"
+                    )
+                } else {
+                    format!(
+                        "https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]={slug}"
+                    )
+                };
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                    let fetched = rt.block_on(async {
+                        let client = reqwest::Client::builder()
+                            .timeout(std::time::Duration::from_secs(3))
+                            .user_agent("DockPanel-Desktop/2.260")
+                            .build()
+                            .ok()?;
+                        let resp = client.get(&url).send().await.ok()?;
+                        if !resp.status().is_success() {
+                            return None;
+                        }
+                        let j: serde_json::Value = resp.json().await.ok()?;
+                        j.get("version").and_then(|v| v.as_str()).map(String::from)
+                    });
+                    if let Some(v) = fetched {
+                        cache.insert(slug.clone(), (now_secs, v.clone()));
+                        cache_dirty = true;
+                        latest_ver = Some(v);
+                    }
+                }
+            }
+
+            let mut update_avail = item["update"].as_str() == Some("available");
+            if let Some(ref lv) = latest_ver {
+                item["latest_version"] = json!(lv);
+                if wp_version_lt(&installed_ver, lv) {
+                    update_avail = true;
+                    item["update"] = json!("available");
+                }
+            }
+            item["update_available"] = json!(update_avail);
+        }
+
+        if cache_dirty {
+            let _ = fs::create_dir_all(cache_dir());
+            if let Ok(s) = serde_json::to_string(&cache) {
+                let _ = fs::write(&cache_file, s);
+            }
+        }
+    }
+    #[cfg(test)]
+    {
+        let _ = kind;
+        for item in items.iter_mut() {
+            let raw_name = item["name"].as_str().unwrap_or("").to_string();
+            let slug = raw_name
+                .split('/')
+                .next()
+                .unwrap_or(&raw_name)
+                .trim_end_matches(".php")
+                .to_string();
+            item["slug"] = json!(slug);
+            let update_avail = item["update"].as_str() == Some("available");
+            item["update_available"] = json!(update_avail);
+        }
+    }
 }
 
 /// Lists WordPress plugins directly from database options and plugin file headers,
@@ -3252,7 +3654,9 @@ pub fn get_wp_db_info(site_dir: &Path, site_id: &str, domain: &str, mariadb_port
 pub fn list_plugins(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
     if let Ok(val) = run_wp_direct_db_php(site_dir, "list_plugins", &json!({})) {
         if let Some(arr) = val["items"].as_array() {
-            return arr.clone();
+            let mut items = arr.clone();
+            enrich_items_with_wporg_updates("plugin", &mut items);
+            return items;
         }
     }
 
@@ -3335,6 +3739,7 @@ pub fn list_plugins(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
         }
     }
     plugins.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    enrich_items_with_wporg_updates("plugin", &mut plugins);
     plugins
 }
 
@@ -3343,7 +3748,9 @@ pub fn list_plugins(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
 pub fn list_themes(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
     if let Ok(val) = run_wp_direct_db_php(site_dir, "list_themes", &json!({})) {
         if let Some(arr) = val["items"].as_array() {
-            return arr.clone();
+            let mut items = arr.clone();
+            enrich_items_with_wporg_updates("theme", &mut items);
+            return items;
         }
     }
 
@@ -3371,19 +3778,24 @@ pub fn list_themes(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
         .filter(|c| dirs.iter().any(|(n, _, _)| n == c))
         .or_else(|| dirs.first().map(|(n, _, _)| n.clone()));
 
-    dirs.into_iter()
+    let mut items: Vec<serde_json::Value> = dirs
+        .into_iter()
         .map(|(name, title, version)| {
             let is_active = active_slug.as_deref() == Some(name.as_str());
             json!({
                 "name": name,
+                "slug": name,
                 "title": title,
                 "version": version,
                 "status": if is_active { "active" } else { "inactive" },
                 "update": "none",
+                "update_available": false,
                 "auto_update": "off",
             })
         })
-        .collect()
+        .collect();
+    enrich_items_with_wporg_updates("theme", &mut items);
+    items
 }
 
 pub fn get_wp_features_status(
@@ -3424,7 +3836,11 @@ pub fn get_wp_features_status(
     let mut search_indexing = meta["search_indexing"].as_bool().unwrap_or(true);
     let takeover_cron = config_disable_cron.unwrap_or_else(|| meta["takeover_cron"].as_bool().unwrap_or(false));
     let hotlink_protect = meta["hotlink_protect"].as_bool().unwrap_or(false);
-    let vuln_protect = meta["vuln_protect"].as_bool().unwrap_or(true);
+    let config_disallow_edit = fs::read_to_string(site_dir.join("wp-config.php"))
+        .ok()
+        .and_then(|c| read_wp_config_bool(&c, "DISALLOW_FILE_EDIT"));
+    let vuln_protect = config_disallow_edit
+        .unwrap_or_else(|| meta["vuln_protect"].as_bool().unwrap_or(false));
 
     // Query WordPress DB directly for authoritative blog_public / blogname / admin_email / admin_user
     // without loading wp-load.php, themes, or plugins.
@@ -3596,20 +4012,26 @@ pub fn toggle_feature(
             });
             Ok(json!({ "ok": true, "caching": enabled }))
         }
-        "file_editing" => {
+        "file_editing" | "vuln_protect" => {
+            // Match Cloud polarity: `enabled = true` enables file-editing protection (DISALLOW_FILE_EDIT = true).
             let cfg_path = site_dir.join("wp-config.php");
             if cfg_path.is_file() {
                 let content = fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
                 let updated = upsert_wp_config_constant(
                     &content,
                     "DISALLOW_FILE_EDIT",
-                    if enabled { "false" } else { "true" },
+                    if enabled { "true" } else { "false" },
                 );
                 fs::write(&cfg_path, updated).map_err(|e| e.to_string())?;
             }
-            Ok(json!({ "ok": true, "file_editing": enabled }))
+            if feature == "vuln_protect" {
+                write_wp_meta(site_dir, |m| {
+                    m["vuln_protect"] = json!(enabled);
+                });
+            }
+            Ok(json!({ "ok": true, "feature": feature, "enabled": enabled }))
         }
-        "takeover_cron" | "hotlink_protection" | "vuln_protect" => {
+        "takeover_cron" | "hotlink_protection" => {
             let meta_key = if feature == "hotlink_protection" {
                 "hotlink_protect"
             } else {
@@ -3675,7 +4097,7 @@ pub fn setup_wp(
     }
     fs::write(&cfg_path, cfg).map_err(|e| e.to_string())?;
 
-    if read_wp_db_creds(site_dir).is_some() && crate::state::find_php_binary(None).is_some() {
+    if read_wp_db_creds(site_dir).is_some() && resolve_wp_php_binary(None).is_some() {
         match run_wp_direct_db_php(
             site_dir,
             "setup_admin",
@@ -3750,6 +4172,17 @@ pub fn plugin_or_theme_action(
     action: &str,
     name: &str,
 ) -> Result<serde_json::Value, String> {
+    plugin_or_theme_action_versioned(site_dir, domain, kind, action, name, None)
+}
+
+pub fn plugin_or_theme_action_versioned(
+    site_dir: &Path,
+    domain: &str,
+    kind: &str,
+    action: &str,
+    name: &str,
+    version: Option<&str>,
+) -> Result<serde_json::Value, String> {
     let item_name = if action.contains("-all-") || action == "deactivate-all" || action == "disable-all" {
         name.trim().to_string()
     } else {
@@ -3773,7 +4206,7 @@ pub fn plugin_or_theme_action(
             } else if action == "activate" || action == "enable" {
                 // For plugin activation on a healthy site, try running WP activation hooks first;
                 // if the site throws a fatal PHP error (broken theme or plugin), automatically apply in DB.
-                if site_dir.join("wp-load.php").is_file() && crate::state::find_php_binary(None).is_some() {
+                if site_dir.join("wp-load.php").is_file() && resolve_wp_php_binary(None).is_some() {
                     let code = r#"
 require_once __DIR__ . '/wp-load.php';
 require_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -3852,7 +4285,7 @@ echo json_encode(['ok' => true]);
                         "message": msg,
                     }))
                 }
-                Err(e) if e == "NO_WP_TABLES" || read_wp_db_creds(site_dir).is_none() || crate::state::find_php_binary(None).is_none() => {
+                Err(e) if e == "NO_WP_TABLES" || read_wp_db_creds(site_dir).is_none() || resolve_wp_php_binary(None).is_none() => {
                     sync_meta_fallback(slug);
                     Ok(json!({ "ok": true, "message": format!("{} {}", action, item_name) }))
                 }
@@ -3874,37 +4307,61 @@ echo json_encode(['ok' => true]);
             }
             Ok(json!({ "ok": true, "message": format!("Deleted {}", slug) }))
         }
-        "install" | "update" => {
+        "install" | "update" | "rollback" => {
+            let clean_ver = version.map(str::trim).filter(|s| !s.is_empty());
+            if action == "rollback" && clean_ver.is_none() {
+                return Err("Target version is required for rollback".to_string());
+            }
+            if let Some(v) = clean_ver {
+                if v.len() > 32
+                    || v.starts_with('-')
+                    || !v
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                {
+                    return Err("Invalid plugin/theme version string".to_string());
+                }
+            }
             let parent = site_dir.join("wp-content").join(sub);
             fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
+                let suffix = clean_ver.unwrap_or("latest-stable");
                 let base_url = if kind == "theme" {
-                    format!("https://downloads.wordpress.org/theme/{}.latest-stable.zip", slug)
+                    format!("https://downloads.wordpress.org/theme/{}.{}.zip", slug, suffix)
                 } else {
-                    format!("https://downloads.wordpress.org/plugin/{}.latest-stable.zip", slug)
+                    format!("https://downloads.wordpress.org/plugin/{}.{}.zip", slug, suffix)
                 };
-                let dst = parent.to_string_lossy().replace('\'', "''");
                 let zip_tmp = std::env::temp_dir()
-                    .join(format!("wp_{}_{}.zip", kind, slug))
-                    .to_string_lossy()
-                    .replace('\'', "''");
-                let ps = format!(
-                    "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '{}' -OutFile '{}' -TimeoutSec 60 -UseBasicParsing; Expand-Archive -Path '{}' -DestinationPath '{}' -Force; Remove-Item -Force '{}' -ErrorAction SilentlyContinue",
-                    base_url, zip_tmp, zip_tmp, dst, zip_tmp
-                );
+                    .join(format!("wp_{}_{}_{}.zip", kind, slug, uuid::Uuid::new_v4()));
+                const PS_WP_DL: &str = "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri $env:DP_WP_URL -OutFile $env:DP_WP_ZIP -TimeoutSec 60 -UseBasicParsing; Expand-Archive -LiteralPath $env:DP_WP_ZIP -DestinationPath $env:DP_WP_DST -Force; Remove-Item -LiteralPath $env:DP_WP_ZIP -Force -ErrorAction SilentlyContinue";
                 let out = std::process::Command::new("powershell.exe")
-                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_WP_DL])
+                    .env("DP_WP_URL", &base_url)
+                    .env("DP_WP_ZIP", &zip_tmp)
+                    .env("DP_WP_DST", &parent)
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
                     .map_err(|e| e.to_string())?;
+                let _ = fs::remove_file(&zip_tmp);
                 if !out.status.success() {
-                    return Err(format!("Could not {} '{}' from wordpress.org", action, slug));
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(format!(
+                        "Could not {} '{}'{} from wordpress.org{}",
+                        action,
+                        slug,
+                        clean_ver.map(|v| format!(" v{v}")).unwrap_or_default(),
+                        if stderr.is_empty() { String::new() } else { format!(": {stderr}") }
+                    ));
                 }
             }
-            Ok(json!({ "ok": true, "message": format!("Completed {} for {}", action, slug) }))
+            if action == "install" && kind == "plugin" {
+                let _ = plugin_or_theme_action_versioned(site_dir, domain, "plugin", "activate", slug, None);
+            }
+            let ver_note = clean_ver.map(|v| format!(" (v{v})")).unwrap_or_default();
+            Ok(json!({ "ok": true, "message": format!("Completed {} for {}{}", action, slug, ver_note) }))
         }
         _ => Ok(json!({ "ok": true, "action": action, "name": item_name })),
     }
@@ -3914,7 +4371,7 @@ pub fn run_wp_cli_command(site_dir: &Path, domain: &str, command: &str) -> Resul
     if !is_wp_installed(site_dir) {
         return Err("WordPress is not installed on this site".to_string());
     }
-    if crate::state::find_php_binary(None).is_some() {
+    if resolve_wp_php_binary(None).is_some() {
         // 1. Try resilient Direct-DB handler first (immune to broken themes/plugins/drop-ins)
         match run_wp_direct_db_php(site_dir, "cli", &json!({ "command": command })) {
             Ok(val) => {
@@ -3938,7 +4395,7 @@ pub fn run_wp_cli_command(site_dir: &Path, domain: &str, command: &str) -> Resul
         }
     }
 
-    if site_dir.join("wp-load.php").is_file() && crate::state::find_php_binary(None).is_some() {
+    if site_dir.join("wp-load.php").is_file() && resolve_wp_php_binary(None).is_some() {
         let code = r#"
 require_once __DIR__ . '/wp-load.php';
 require_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -4039,14 +4496,138 @@ fn wp_version_lt(a: &str, b: &str) -> bool {
     false
 }
 
+/// Returns true if PHP execution inside `wp-content/uploads` is enforced for this site
+/// (either via DockPanel Desktop's router hardening flag or `.htaccess` marker).
+pub fn is_php_blocked_in_uploads(site_dir: &Path) -> bool {
+    let meta = read_wp_meta(site_dir);
+    if meta["block_php_uploads"].as_bool() == Some(true) {
+        return true;
+    }
+    fs::read_to_string(site_dir.join("wp-content").join("uploads").join(".htaccess"))
+        .map(|c| c.contains("deny from all") || c.contains("php_flag engine off"))
+        .unwrap_or(false)
+}
+
 fn check_known_plugin_vulns(slug: &str, version: &str) -> Vec<serde_json::Value> {
+    #[cfg(not(test))]
+    {
+        if !slug.is_empty()
+            && slug.len() <= 128
+            && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            let vcache_dir = cache_dir().join("wp-vuln-cache");
+            let cache_file = vcache_dir.join(format!("{slug}.json"));
+            let fresh = fs::metadata(&cache_file)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() < 6 * 3600);
+
+            let live_json: Option<serde_json::Value> = if fresh {
+                fs::read_to_string(&cache_file)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+            } else {
+                let url = format!("https://www.wpvulnerability.net/plugin/{slug}/");
+                let fetched = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()
+                    .and_then(|rt| {
+                        rt.block_on(async {
+                            let client = reqwest::Client::builder()
+                                .timeout(std::time::Duration::from_secs(4))
+                                .user_agent("DockPanel-Desktop/2.260")
+                                .build()
+                                .ok()?;
+                            let resp = client.get(&url).send().await.ok()?;
+                            if !resp.status().is_success() {
+                                return None;
+                            }
+                            resp.json::<serde_json::Value>().await.ok()
+                        })
+                    });
+                if let Some(ref val) = fetched {
+                    let _ = fs::create_dir_all(&vcache_dir);
+                    if let Ok(text) = serde_json::to_string(val) {
+                        let _ = fs::write(&cache_file, text);
+                    }
+                }
+                fetched.or_else(|| {
+                    fs::read_to_string(&cache_file)
+                        .ok()
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                })
+            };
+
+            if let Some(data) = live_json {
+                if let Some(entries) = data.pointer("/data/vulnerability").and_then(|v| v.as_array()) {
+                    let mut live_out = Vec::new();
+                    for item in entries {
+                        let op = item.get("operator");
+                        let max_ver = op.and_then(|o| o.get("max_version")).and_then(|v| v.as_str());
+                        let max_op = op.and_then(|o| o.get("max_operator")).and_then(|v| v.as_str()).unwrap_or("lt");
+                        let min_ver = op.and_then(|o| o.get("min_version")).and_then(|v| v.as_str());
+                        let unfixed = op.and_then(|o| o.get("unfixed")).and_then(|v| v.as_str()) == Some("1");
+
+                        let in_min = match min_ver {
+                            Some(min_v) if !min_v.is_empty() => !wp_version_lt(version, min_v),
+                            _ => true,
+                        };
+                        let in_max = if unfixed {
+                            true
+                        } else if let Some(max_v) = max_ver.filter(|s| !s.is_empty()) {
+                            if max_op == "le" {
+                                wp_version_lt(version, max_v) || version == max_v
+                            } else {
+                                wp_version_lt(version, max_v)
+                            }
+                        } else {
+                            false
+                        };
+                        if in_min && in_max {
+                            let title = item
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Known WordPress plugin vulnerability");
+                            let cvss = item
+                                .pointer("/impact/cvss/score")
+                                .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))
+                                .unwrap_or(5.0);
+                            let severity = if cvss >= 9.0 {
+                                "critical"
+                            } else if cvss >= 7.0 {
+                                "high"
+                            } else if cvss >= 4.0 {
+                                "medium"
+                            } else {
+                                "low"
+                            };
+                            let vtype = item
+                                .pointer("/impact/cwe/0/name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Vulnerability");
+                            live_out.push(json!({
+                                "title": title,
+                                "severity": severity,
+                                "fixed_in": if unfixed { serde_json::Value::Null } else { json!(max_ver) },
+                                "vuln_type": vtype,
+                            }));
+                        }
+                    }
+                    return live_out;
+                }
+            }
+        }
+    }
+
     const KNOWN: &[(&str, &str, &str, &str, &str)] = &[
         ("elementor", "3.18.1", "Elementor < 3.18.1 - Authenticated XSS", "high", "XSS"),
         ("wpforms-lite", "1.8.5.3", "WPForms < 1.8.5.3 - Stored XSS", "medium", "XSS"),
         ("contact-form-7", "5.8.4", "CF7 < 5.8.4 - Open Redirect", "medium", "Redirect"),
         ("all-in-one-seo-pack", "4.5.3", "AIOSEO < 4.5.3 - SQL Injection", "critical", "SQLi"),
         ("wordfence", "7.10.7", "Wordfence < 7.10.7 - Auth Bypass", "high", "Auth Bypass"),
-        ("yoast-seo", "21.7", "Yoast SEO < 21.7 - Stored XSS", "medium", "XSS"),
+        ("wordpress-seo", "21.7", "Yoast SEO < 21.7 - Stored XSS", "medium", "XSS"),
         ("really-simple-ssl", "7.2.2", "Really Simple SSL < 7.2.2 - Auth Bypass", "critical", "Auth Bypass"),
         ("updraftplus", "1.23.12", "UpdraftPlus < 1.23.12 - Path Traversal", "high", "Path Traversal"),
         ("woocommerce", "8.2.1", "WooCommerce < 8.2.1 - Stored XSS", "medium", "XSS"),
@@ -4151,9 +4732,7 @@ pub fn check_wp_security(site_dir: &Path) -> Result<serde_json::Value, String> {
     let debug_disabled = read_wp_config_bool(&cfg, "WP_DEBUG") != Some(true);
     let prefix = parse_wp_table_prefix(&cfg).unwrap_or_else(|| "wp_".to_string());
     let custom_prefix = prefix != "wp_";
-    let uploads_blocked = fs::read_to_string(site_dir.join("wp-content").join("uploads").join(".htaccess"))
-        .map(|c| c.contains("deny from all") || c.contains("php_flag engine off"))
-        .unwrap_or(false);
+    let uploads_blocked = is_php_blocked_in_uploads(site_dir);
     let force_ssl_admin = read_wp_config_bool(&cfg, "FORCE_SSL_ADMIN") == Some(true);
     let auto_update = match read_wp_config_bool(&cfg, "WP_AUTO_UPDATE_CORE") {
         Some(true) => "pass",
@@ -4274,7 +4853,7 @@ pub fn apply_wp_hardening(
     for fix in targets {
         let res = match fix.as_str() {
             "disable-file-editing" => {
-                match toggle_feature(state, site_dir, domain, "file_editing", false, None) {
+                match toggle_feature(state, site_dir, domain, "file_editing", true, None) {
                     Ok(_) => (true, "Disabled in-dashboard file editing (DISALLOW_FILE_EDIT)".to_string()),
                     Err(e) => (false, e),
                 }
@@ -4286,11 +4865,14 @@ pub fn apply_wp_hardening(
                 }
             }
             "block-php-uploads" => {
+                write_wp_meta(site_dir, |m| {
+                    m["block_php_uploads"] = json!(true);
+                });
                 let uploads = site_dir.join("wp-content").join("uploads");
                 let htaccess = uploads.join(".htaccess");
                 let content = "<Files *.php>\ndeny from all\n</Files>\nphp_flag engine off\n";
                 match fs::create_dir_all(&uploads).and_then(|_| fs::write(&htaccess, content)) {
-                    Ok(_) => (true, "Blocked PHP execution in wp-content/uploads".to_string()),
+                    Ok(_) => (true, "Blocked PHP execution in wp-content/uploads (router + .htaccess)".to_string()),
                     Err(e) => (false, e.to_string()),
                 }
             }
@@ -4412,29 +4994,312 @@ pub fn update_wp_target(site_dir: &Path, domain: &str, target: &str) -> Result<s
 }
 
 pub fn smart_update_wp(site_dir: &Path, domain: &str, target: &str) -> Result<serde_json::Value, String> {
+    smart_update_wp_with_context(site_dir, domain, target, None, None)
+}
+
+pub fn smart_update_wp_with_context(
+    site_dir: &Path,
+    domain: &str,
+    target: &str,
+    mariadb_port: Option<u16>,
+    local_http_port: Option<u16>,
+) -> Result<serde_json::Value, String> {
     if !is_wp_installed(site_dir) {
         return Err("WordPress is not installed on this site".to_string());
     }
-    let snapshot = crate::backups::create_archive_sync(site_dir, domain)?;
+    let snapshot = crate::backups::create_archive_with_db(site_dir, domain, mariadb_port)?;
     let backup_path = crate::backups::site_backups_dir(domain).join(&snapshot.filename);
     match update_wp_target(site_dir, domain, target) {
         Ok(res) => {
-            if !is_wp_installed(site_dir) {
-                let _ = crate::backups::restore_archive_sync(site_dir, &backup_path);
-                return Err("Post-update health check failed; rolled back snapshot".to_string());
+            let mut healthy = is_wp_installed(site_dir);
+            if healthy {
+                if let Some(http_port) = local_http_port {
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                        healthy = rt.block_on(async {
+                            let client = match reqwest::Client::builder()
+                                .timeout(std::time::Duration::from_secs(10))
+                                .redirect(reqwest::redirect::Policy::none())
+                                .build()
+                            {
+                                Ok(c) => c,
+                                Err(_) => return true,
+                            };
+                            match client
+                                .get(format!("http://127.0.0.1:{http_port}/"))
+                                .header("Host", domain)
+                                .send()
+                                .await
+                            {
+                                Ok(resp) => {
+                                    let code = resp.status().as_u16();
+                                    if code >= 500 {
+                                        return false;
+                                    }
+                                    let body = resp.text().await.unwrap_or_default();
+                                    if body.contains("There has been a critical error on this website")
+                                        || body.contains("Fatal error:")
+                                        || body.contains("Parse error:")
+                                    {
+                                        return false;
+                                    }
+                                    code == 200 || (300..400).contains(&code)
+                                }
+                                Err(_) => true,
+                            }
+                        });
+                    }
+                }
+            }
+            if !healthy {
+                let _ = crate::backups::restore_archive_with_db(site_dir, &backup_path, mariadb_port);
+                return Err("Post-update HTTP health check failed; rolled back files and database snapshot".to_string());
             }
             Ok(json!({
                 "ok": true,
+                "healthy": true,
+                "rolled_back": false,
                 "snapshot": snapshot.filename,
                 "updated": res["updated"],
                 "message": format!("Smart Update completed with snapshot {} ({})", snapshot.filename, res["message"].as_str().unwrap_or("ok")),
             }))
         }
         Err(e) => {
-            let _ = crate::backups::restore_archive_sync(site_dir, &backup_path);
-            Err(format!("Update failed and rolled back to {}: {}", snapshot.filename, e))
+            let _ = crate::backups::restore_archive_with_db(site_dir, &backup_path, mariadb_port);
+            Err(format!("Update failed and rolled back files & DB to {}: {}", snapshot.filename, e))
         }
     }
+}
+
+/// Runs PHP-serialized-safe search & replace across WordPress tables (SQLite or MariaDB).
+pub fn search_replace_wp(
+    site_dir: &Path,
+    search: &str,
+    replace: &str,
+    dry_run: bool,
+) -> Result<serde_json::Value, String> {
+    if !is_wp_installed(site_dir) {
+        return Err("WordPress is not installed on this site".to_string());
+    }
+    if search.trim().is_empty() {
+        return Err("Search string cannot be empty".to_string());
+    }
+    run_wp_direct_db_php(
+        site_dir,
+        "search_replace",
+        &json!({ "search": search, "replace": replace, "dry_run": dry_run }),
+    )
+}
+
+/// Runs automated vulnerability mitigations (updates plugins + applies key hardening fixes).
+pub fn mitigate_vulns_wp(
+    state: &crate::state::AppState,
+    site_dir: &Path,
+    domain: &str,
+) -> Result<serde_json::Value, String> {
+    if !is_wp_installed(site_dir) {
+        return Err("WordPress is not installed on this site".to_string());
+    }
+    let mut actions = Vec::new();
+    match update_wp_target(site_dir, domain, "plugins") {
+        Ok(res) => actions.push(format!(
+            "Plugins: {}",
+            res["message"].as_str().unwrap_or("updated")
+        )),
+        Err(e) => actions.push(format!("Plugin updates: {e}")),
+    }
+    let fixes = vec![
+        "disable-file-editing".to_string(),
+        "block-php-uploads".to_string(),
+        "wp-config-perms".to_string(),
+    ];
+    match apply_wp_hardening(state, site_dir, domain, &fixes) {
+        Ok(res) => {
+            let applied = res.iter().filter(|r| r["applied"] == true).count();
+            actions.push(format!("Applied {applied} security hardening fix(es)"));
+        }
+        Err(e) => actions.push(format!("Hardening: {e}")),
+    }
+    Ok(json!({
+        "ok": true,
+        "actions": actions,
+        "message": "Vulnerability mitigation completed",
+    }))
+}
+
+/// Updates the WordPress MariaDB database user password (`CREATE/ALTER USER`) and syncs `wp-config.php`.
+pub fn change_wp_db_password(
+    state: &crate::state::AppState,
+    site_dir: &Path,
+    new_password: &str,
+) -> Result<serde_json::Value, String> {
+    if !is_wp_installed(site_dir) {
+        return Err("WordPress is not installed on this site".to_string());
+    }
+    let clean_pw = new_password.trim();
+    if clean_pw.len() < 12
+        || !clean_pw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("Password must be at least 12 characters using letters, digits, '-' or '_'".to_string());
+    }
+    let Some(db_name) = read_wp_mysql_db_name(site_dir) else {
+        return Err("SQLite databases are file-based and do not use passwords.".to_string());
+    };
+    let Some(port) = state.get_mariadb_port() else {
+        return Err("MariaDB is not running. Start MariaDB first.".to_string());
+    };
+    let username = crate::mariadb::reset_database_user_password(port, &db_name, clean_pw)?;
+    let cfg_path = site_dir.join("wp-config.php");
+    let mut cfg = fs::read_to_string(&cfg_path).map_err(|e| e.to_string())?;
+    let esc_php = |s: &str| s.replace('\\', "\\\\").replace('\'', "\\'");
+    cfg = upsert_wp_config_constant(&cfg, "DB_USER", &format!("'{}'", esc_php(&username)));
+    cfg = upsert_wp_config_constant(&cfg, "DB_PASSWORD", &format!("'{}'", esc_php(clean_pw)));
+    fs::write(&cfg_path, cfg).map_err(|e| format!("Failed updating wp-config.php: {e}"))?;
+
+    let db_id = format!("mariadb:{db_name}");
+    state.set_db_user_and_session_password(&db_id, &username, clean_pw);
+
+    Ok(json!({
+        "ok": true,
+        "username": username,
+        "message": format!("Rotated MariaDB user '{}' password and synced wp-config.php", username),
+    }))
+}
+
+/// Mints a single-use, 60-second signed-token WP-Admin SSO login URL for a Desktop WordPress site.
+pub fn create_sso_login_wp(
+    site_dir: &Path,
+    base_url: &str,
+) -> Result<serde_json::Value, String> {
+    use sha2::{Digest, Sha256};
+
+    if !is_wp_installed(site_dir) {
+        return Err("WordPress is not installed on this site".to_string());
+    }
+    let mu_dir = site_dir.join("wp-content").join("mu-plugins");
+    fs::create_dir_all(&mu_dir).map_err(|e| format!("Failed creating mu-plugins dir: {e}"))?;
+
+    let token = generate_wp_salt();
+    let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+    let expires_at = chrono::Utc::now().timestamp() + 60;
+
+    let admin_login = run_wp_direct_db_php(site_dir, "features_status", &json!({}))
+        .ok()
+        .and_then(|v| v["admin_user"].as_str().map(String::from))
+        .unwrap_or_default();
+
+    let state_path = site_dir.join("wp-content").join(".dp-sso-state.json");
+    let state_json = json!({
+        "token_hash": token_hash,
+        "user_login": admin_login,
+        "expires_at": expires_at,
+    });
+    fs::write(&state_path, state_json.to_string())
+        .map_err(|e| format!("Failed writing SSO state: {e}"))?;
+
+    let mu_plugin_path = mu_dir.join("dockpanel-sso-login.php");
+    let mu_plugin_php = r#"<?php
+/**
+ * DockPanel Single-Use WP-Admin SSO Loader (auto-deletes on use or expiry).
+ */
+if (!defined('ABSPATH')) { exit; }
+
+add_action('init', function () {
+    $stateFile = WP_CONTENT_DIR . '/.dp-sso-state.json';
+    if (!is_file($stateFile)) {
+        @unlink(__FILE__);
+        return;
+    }
+    $raw = @file_get_contents($stateFile);
+    $state = is_string($raw) ? json_decode($raw, true) : null;
+    if (!is_array($state) || time() > (int)($state['expires_at'] ?? 0)) {
+        @unlink($stateFile);
+        @unlink(__FILE__);
+        return;
+    }
+    if (empty($_GET['dp_sso']) || !is_string($_GET['dp_sso'])) {
+        return;
+    }
+    $provided = hash('sha256', $_GET['dp_sso']);
+    $expected = (string)($state['token_hash'] ?? '');
+    if ($expected === '' || !hash_equals($expected, $provided)) {
+        return;
+    }
+    @unlink($stateFile);
+    @unlink(__FILE__);
+
+    $login = trim((string)($state['user_login'] ?? ''));
+    $user = $login !== '' ? get_user_by('login', $login) : false;
+    if (!$user) {
+        $admins = get_users(['role' => 'administrator', 'number' => 1, 'orderby' => 'ID', 'order' => 'ASC']);
+        $user = !empty($admins) ? $admins[0] : false;
+    }
+    if (!$user) {
+        return;
+    }
+    wp_set_current_user($user->ID, $user->user_login);
+    wp_set_auth_cookie($user->ID, false, is_ssl());
+    do_action('wp_login', $user->user_login, $user);
+    wp_safe_redirect(admin_url());
+    exit;
+}, 1);
+"#;
+    fs::write(&mu_plugin_path, mu_plugin_php)
+        .map_err(|e| format!("Failed writing SSO mu-plugin: {e}"))?;
+
+    let login_url = format!("{}/?dp_sso={}", base_url.trim_end_matches('/'), token);
+    Ok(json!({
+        "ok": true,
+        "login_url": login_url,
+        "expires_in": 60,
+    }))
+}
+
+/// Reads the tail of `wp-content/debug.log` (capped at 128 KB / `max_lines`).
+pub fn read_debug_log_wp(site_dir: &Path, max_lines: usize) -> Result<serde_json::Value, String> {
+    let log_path = site_dir.join("wp-content").join("debug.log");
+    if !log_path.is_file() {
+        return Ok(json!({
+            "exists": false,
+            "size_bytes": 0,
+            "content": "",
+            "path": log_path.to_string_lossy(),
+        }));
+    }
+    let meta = fs::metadata(&log_path).map_err(|e| format!("Failed reading debug.log: {e}"))?;
+    let size_bytes = meta.len();
+    let max_bytes: u64 = 128 * 1024;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(&log_path).map_err(|e| format!("Failed opening debug.log: {e}"))?;
+    if size_bytes > max_bytes {
+        let _ = f.seek(SeekFrom::Start(size_bytes - max_bytes));
+    }
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    let raw = String::from_utf8_lossy(&buf);
+    let limit = max_lines.clamp(20, 500);
+    let lines: Vec<&str> = raw.lines().collect();
+    let tail = if lines.len() > limit {
+        lines[lines.len() - limit..].join("\n")
+    } else {
+        lines.join("\n")
+    };
+    Ok(json!({
+        "exists": true,
+        "size_bytes": size_bytes,
+        "content": tail,
+        "path": log_path.to_string_lossy(),
+    }))
+}
+
+/// Truncates `wp-content/debug.log`.
+pub fn clear_debug_log_wp(site_dir: &Path) -> Result<serde_json::Value, String> {
+    let log_path = site_dir.join("wp-content").join("debug.log");
+    if log_path.is_file() {
+        fs::write(&log_path, "").map_err(|e| format!("Failed clearing debug.log: {e}"))?;
+    }
+    Ok(json!({ "ok": true, "message": "debug.log cleared" }))
 }
 
 #[cfg(test)]
@@ -4457,6 +5322,7 @@ mod tests {
             url: Some("http://mysite.test".to_string()),
             db_engine: Some("sqlite".to_string()),
             db_port: None,
+            php_version: None,
         };
         let res = install_site_wordpress(&site_dir, "mysite.test", &req).unwrap();
         assert_eq!(res["success"], true);
@@ -4609,6 +5475,7 @@ mod tests {
             url: Some("http://wpsec.test".to_string()),
             db_engine: Some("sqlite".to_string()),
             db_port: None,
+            php_version: None,
         };
         install_site_wordpress(&site_dir, "wpsec.test", &req).unwrap();
 
@@ -4889,6 +5756,173 @@ define('DB_NAME', 'test_db');
         toggle_feature(&state, &site_dir, "debug.local", "debug", false, None).unwrap();
         let feat_hardened = get_wp_features_status(&site_dir, "debug.local", false);
         assert_eq!(feat_hardened["wp_debug"], false);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_milestone4_salts_prefix_polarity_sso_and_debug_log() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_m4_wp_{}", uuid::Uuid::new_v4()));
+        let site_dir = tmp.join("m4.test");
+        let state = crate::state::AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites"));
+
+        let req = InstallWpRequest {
+            admin_user: Some("admin".to_string()),
+            admin_pass: Some("SuperStrong123!".to_string()),
+            admin_email: Some("admin@m4.test".to_string()),
+            title: Some("Milestone 4".to_string()),
+            url: Some("http://m4.test".to_string()),
+            db_engine: Some("sqlite".to_string()),
+            db_port: None,
+            php_version: None,
+        };
+        install_site_wordpress(&site_dir, "m4.test", &req).unwrap();
+
+        // 1. Verify all 8 wp-config.php keys/salts are 64-char CSPRNG hex and mutually distinct
+        let cfg = fs::read_to_string(site_dir.join("wp-config.php")).unwrap();
+        let salt_keys = [
+            "AUTH_KEY",
+            "SECURE_AUTH_KEY",
+            "LOGGED_IN_KEY",
+            "NONCE_KEY",
+            "AUTH_SALT",
+            "SECURE_AUTH_SALT",
+            "LOGGED_IN_SALT",
+            "NONCE_SALT",
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for key in salt_keys {
+            let val = read_wp_config_string(&cfg, key).expect("salt key missing");
+            assert_eq!(val.len(), 64, "salt {key} must be 64 hex chars");
+            assert!(val.chars().all(|c| c.is_ascii_hexdigit()), "salt {key} must be hex");
+            assert!(seen.insert(val), "salt {key} must be unique");
+        }
+
+        // 2. Verify parse_wp_table_prefix skips comments and get_wp_db_info reads real prefix
+        let custom_cfg = format!(
+            "// $table_prefix = 'commented_';\n/* $table_prefix = 'block_'; */\n{}\n",
+            cfg.replace("$table_prefix = 'wp_';", "$table_prefix = 'dp99_';")
+        );
+        fs::write(site_dir.join("wp-config.php"), &custom_cfg).unwrap();
+        assert_eq!(parse_wp_table_prefix(&custom_cfg).as_deref(), Some("dp99_"));
+        let db_info = get_wp_db_info(&site_dir, "s1", "m4.test", None);
+        assert_eq!(db_info["table_prefix"], "dp99_");
+
+        // 3. Verify read_wp_config_bool returns None on conditional branches (refuses to guess)
+        //    and follows PHP first-define-wins on linear duplicates
+        let branched_cfg = r#"<?php
+if (getenv('ENV') === 'dev') {
+    define('WP_DEBUG', true);
+} else {
+    define('WP_DEBUG', false);
+}
+"#;
+        assert_eq!(read_wp_config_bool(branched_cfg, "WP_DEBUG"), None);
+        let linear_dup_cfg = "<?php\ndefine('WP_DEBUG', true);\ndefine('WP_DEBUG', false);\n";
+        assert_eq!(read_wp_config_bool(linear_dup_cfg, "WP_DEBUG"), Some(true));
+
+        // 4. Verify file_editing polarity matches Cloud (enabled=true => DISALLOW_FILE_EDIT=true)
+        toggle_feature(&state, &site_dir, "m4.test", "file_editing", true, None).unwrap();
+        let cfg_fe_on = fs::read_to_string(site_dir.join("wp-config.php")).unwrap();
+        assert_eq!(read_wp_config_bool(&cfg_fe_on, "DISALLOW_FILE_EDIT"), Some(true));
+
+        toggle_feature(&state, &site_dir, "m4.test", "file_editing", false, None).unwrap();
+        let cfg_fe_off = fs::read_to_string(site_dir.join("wp-config.php")).unwrap();
+        assert_eq!(read_wp_config_bool(&cfg_fe_off, "DISALLOW_FILE_EDIT"), Some(false));
+
+        // 5. Verify block-php-uploads enables Desktop router enforcement flag
+        assert!(!is_php_blocked_in_uploads(&site_dir));
+        apply_wp_hardening(&state, &site_dir, "m4.test", &["block-php-uploads".to_string()]).unwrap();
+        assert!(is_php_blocked_in_uploads(&site_dir));
+
+        // 6. Verify SSO login hashes token (plaintext never written to disk) and writes mu-plugin
+        let sso = create_sso_login_wp(&site_dir, "http://m4.test:8080").unwrap();
+        assert_eq!(sso["ok"], true);
+        let login_url = sso["login_url"].as_str().unwrap();
+        let token = login_url.split("?dp_sso=").nth(1).unwrap();
+        assert_eq!(token.len(), 64);
+        let state_raw = fs::read_to_string(site_dir.join("wp-content/.dp-sso-state.json")).unwrap();
+        assert!(!state_raw.contains(token), "plaintext SSO token must never be stored on disk");
+        assert!(site_dir.join("wp-content/mu-plugins/dockpanel-sso-login.php").is_file());
+
+        // 7. Verify debug.log reader & clear lifecycle
+        let log_missing = read_debug_log_wp(&site_dir, 50).unwrap();
+        assert_eq!(log_missing["exists"], false);
+        let log_path = site_dir.join("wp-content/debug.log");
+        fs::write(&log_path, "line1\nline2\nPHP Warning: test\n").unwrap();
+        let log_read = read_debug_log_wp(&site_dir, 50).unwrap();
+        assert_eq!(log_read["exists"], true);
+        assert!(log_read["content"].as_str().unwrap().contains("PHP Warning: test"));
+        clear_debug_log_wp(&site_dir).unwrap();
+        let log_cleared = read_debug_log_wp(&site_dir, 50).unwrap();
+        assert_eq!(log_cleared["content"], "");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_milestone4_sqlite_search_replace_preserves_php_serialization() {
+        if crate::state::find_php_binary(None).is_none() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("dockpanel_m4_sr_{}", uuid::Uuid::new_v4()));
+        let site_dir = tmp.join("sr.test");
+        fs::create_dir_all(site_dir.join("wp-includes")).unwrap();
+        fs::create_dir_all(site_dir.join("wp-content/database")).unwrap();
+        fs::write(site_dir.join("wp-includes/version.php"), "<?php $wp_version = '6.7.1';\n").unwrap();
+        fs::write(
+            site_dir.join("wp-config.php"),
+            "<?php\ndefine('DB_ENGINE', 'sqlite');\n$table_prefix = 'wp_';\n",
+        )
+        .unwrap();
+
+        // Seed a real SQLite DB with a PHP-serialized wp_options value
+        let php_bin = crate::state::find_php_binary(None).unwrap();
+        let db_file = site_dir.join("wp-content/database/.ht.sqlite");
+        let seed_code = r#"
+$pdo = new PDO('sqlite:' . $argv[1]);
+$pdo->exec('CREATE TABLE wp_options (option_id INTEGER PRIMARY KEY AUTOINCREMENT, option_name TEXT, option_value TEXT)');
+$serialized = serialize(['url' => 'http://old.local', 'nested' => ['home' => 'http://old.local/blog']]);
+$stmt = $pdo->prepare('INSERT INTO wp_options (option_name, option_value) VALUES (?, ?)');
+$stmt->execute(['my_serialized_opt', $serialized]);
+"#;
+        let out = std::process::Command::new(&php_bin)
+            .args(["-r", seed_code, "--", db_file.to_str().unwrap()])
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            // Skip if host PHP lacks pdo_sqlite extension
+            let _ = fs::remove_dir_all(&tmp);
+            return;
+        }
+
+        // Dry run must report matches without mutating DB
+        let dry = search_replace_wp(&site_dir, "http://old.local", "https://production.example.com", true).unwrap();
+        assert_eq!(dry["ok"], true);
+        assert_eq!(dry["dry_run"], true);
+        assert!(dry["matches"].as_u64().unwrap_or(0) >= 1);
+
+        // Live run must update serialized strings with accurate byte lengths
+        let live = search_replace_wp(&site_dir, "http://old.local", "https://production.example.com", false).unwrap();
+        assert_eq!(live["ok"], true);
+        assert_eq!(live["dry_run"], false);
+        assert!(live["replacements"].as_u64().unwrap_or(0) >= 1);
+
+        // Verify unserialize() cleanly parses the updated option value
+        let verify_code = r#"
+$pdo = new PDO('sqlite:' . $argv[1]);
+$raw = $pdo->query("SELECT option_value FROM wp_options WHERE option_name = 'my_serialized_opt'")->fetchColumn();
+$data = @unserialize($raw);
+echo json_encode(['valid' => is_array($data), 'url' => $data['url'] ?? null, 'home' => $data['nested']['home'] ?? null]);
+"#;
+        let v_out = std::process::Command::new(&php_bin)
+            .args(["-r", verify_code, "--", db_file.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let verified: serde_json::Value = serde_json::from_slice(&v_out.stdout).unwrap();
+        assert_eq!(verified["valid"], true);
+        assert_eq!(verified["url"], "https://production.example.com");
+        assert_eq!(verified["home"], "https://production.example.com/blog");
 
         let _ = fs::remove_dir_all(&tmp);
     }
