@@ -1346,7 +1346,7 @@ pub fn start_site_router_checked(
                 let _ = axum::serve(listener, app).await;
             }
             Err(e) => {
-                eprintln!("Failed to bind site router on port {}: {}", port, e);
+                crate::logging::error("router", &format!("Failed to bind site router on port {}: {}", port, e));
                 let _ = tx.send(false);
             }
         }
@@ -1380,7 +1380,7 @@ pub fn start_ssl_site_router_checked(
                 l
             }
             Err(e) => {
-                eprintln!("Failed to bind HTTPS site router on port {}: {}", port, e);
+                crate::logging::error("router-ssl", &format!("Failed to bind HTTPS site router on port {}: {}", port, e));
                 let _ = tx.send(false);
                 return;
             }

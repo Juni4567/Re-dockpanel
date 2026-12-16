@@ -112,7 +112,7 @@ fn active_site_log_domains(state: &AppState) -> HashSet<String> {
 
 fn is_orphan_log_file(filename: &str, active_domains: &HashSet<String>) -> bool {
     let lower = filename.to_ascii_lowercase();
-    for suffix in [".access.log", ".php_errors.log", ".php_worker.log", ".app.log"] {
+    for suffix in crate::logging::SITE_LOG_SUFFIXES {
         if let Some(dom) = lower.strip_suffix(suffix) {
             return !active_domains.contains(dom);
         }

@@ -9,6 +9,7 @@ mod frameworks;
 mod git_repo;
 mod hosts_manager;
 pub mod live_sync;
+mod logging;
 pub mod mail_catcher;
 pub mod mariadb;
 pub mod router;
@@ -3709,13 +3710,13 @@ fn read_desktop_log_lines(
     filter: Option<&str>,
     site_domain: Option<&str>,
 ) -> Vec<String> {
-    let mut candidates: Vec<PathBuf> = if let Some(dom) = site_domain {
+    let candidates: Vec<PathBuf> = if let Some(dom) = site_domain {
         let wp_debug_log = state
             .get_site(dom)
             .map(|s| state.site_dir(&s).join("wp-content").join("debug.log"))
             .filter(|p| p.is_file());
         match log_type {
-            "php" | "php_errors" => {
+            "php" | "php_errors" | "error" | "nginx_error" | "php_fpm" => {
                 let mut v = vec![
                     state.php_error_log_path(dom),
                     state.php_worker_log_path(dom),
@@ -3723,24 +3724,12 @@ fn read_desktop_log_lines(
                 if let Some(dbg) = wp_debug_log {
                     v.push(dbg);
                 }
-                v.push(state.config_dir.join("php_errors.log"));
-                v
-            }
-            "error" | "nginx_error" | "php_fpm" => {
-                let mut v = vec![
-                    state.php_error_log_path(dom),
-                    state.php_worker_log_path(dom),
-                ];
-                if let Some(dbg) = wp_debug_log {
-                    v.push(dbg);
-                }
-                v.push(state.config_dir.join("php_errors.log"));
                 v
             }
             "access" | "nginx_access" => {
                 vec![
                     state.access_log_path(dom),
-                    state.config_dir.join("desktop_activity.log"),
+                    logging::activity_log_path(&state.config_dir),
                 ]
             }
             _ => {
@@ -3752,7 +3741,7 @@ fn read_desktop_log_lines(
                 if let Some(dbg) = wp_debug_log {
                     v.push(dbg);
                 }
-                v.push(state.config_dir.join("desktop_activity.log"));
+                v.push(logging::activity_log_path(&state.config_dir));
                 v
             }
         }
@@ -3760,46 +3749,30 @@ fn read_desktop_log_lines(
         match log_type {
             "error" | "nginx_error" | "php_fpm" | "php_errors" | "php" => {
                 vec![
-                    state.config_dir.join("php_errors.log"),
-                    state.config_dir.join("webview_console.log"),
+                    logging::desktop_log_path(&state.config_dir),
+                    logging::webview_log_path(&state.config_dir),
+                    logging::panic_log_path(&state.config_dir),
                 ]
             }
             "access" | "nginx_access" | "syslog" | "auth" | "service" => {
-                vec![state.config_dir.join("desktop_activity.log")]
+                vec![
+                    logging::activity_log_path(&state.config_dir),
+                    logging::desktop_log_path(&state.config_dir),
+                ]
             }
             _ => vec![
-                state.config_dir.join("desktop_activity.log"),
-                state.config_dir.join("php_errors.log"),
-                state.config_dir.join("webview_console.log"),
+                logging::activity_log_path(&state.config_dir),
+                logging::desktop_log_path(&state.config_dir),
+                logging::webview_log_path(&state.config_dir),
             ],
         }
     };
-
-    // WebView IPC handler also writes directly into %APPDATA%\DockPanel\webview_console.log
-    if site_domain.is_none() && (log_type == "error" || log_type == "nginx_error" || log_type == "php_fpm") {
-        if let Ok(app_data) = std::env::var("APPDATA") {
-            let global_webview = PathBuf::from(app_data)
-                .join("DockPanel")
-                .join("webview_console.log");
-            if !candidates.contains(&global_webview) {
-                candidates.push(global_webview);
-            }
-        }
-    }
 
     let filter_lower = filter.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
     let domain_lower = site_domain.map(|d| d.to_lowercase());
 
     let mut collected = Vec::new();
     for path in candidates {
-        // Only fall back to legacy global php_errors.log when per-site PHP logs have nothing yet
-        if site_domain.is_some()
-            && path.ends_with("php_errors.log")
-            && path.parent() == Some(state.config_dir.as_path())
-            && !collected.is_empty()
-        {
-            continue;
-        }
         // Only fall back to desktop_activity.log for access logs if no per-site HTTP access lines exist yet
         if site_domain.is_some()
             && path.ends_with("desktop_activity.log")
@@ -8544,18 +8517,62 @@ async fn logs_check_errors_handler(State(state): State<Arc<AppState>>) -> Json<s
 }
 
 fn known_log_files(state: &AppState) -> Vec<(&'static str, PathBuf)> {
-    let mut files = vec![
-        ("Desktop Activity Log", state.config_dir.join("desktop_activity.log")),
-        ("PHP Error Log", state.config_dir.join("php_errors.log")),
-        ("WebView Console Log", state.config_dir.join("webview_console.log")),
-    ];
-    if let Ok(app_data) = std::env::var("APPDATA") {
-        let global_wv = PathBuf::from(app_data).join("DockPanel").join("webview_console.log");
-        if global_wv != state.config_dir.join("webview_console.log") {
-            files.push(("Global WebView Log", global_wv));
-        }
+    logging::known_desktop_log_files(&state.config_dir)
+}
+
+#[derive(serde::Deserialize)]
+struct ClientLogPayload {
+    #[serde(default)]
+    level: String,
+    #[serde(default)]
+    correlation_id: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    stack: Option<String>,
+    #[serde(default)]
+    route: Option<String>,
+}
+
+async fn client_logs_handler(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<ClientLogPayload>,
+) -> Response {
+    let msg = payload.message.trim();
+    if msg.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Log message is required");
     }
-    files
+    let level = match payload.level.trim().to_ascii_lowercase().as_str() {
+        "error" => "ERROR",
+        "warn" | "warning" => "WARN",
+        _ => "INFO",
+    };
+    let cid = if payload.correlation_id.trim().is_empty() {
+        "none"
+    } else {
+        payload.correlation_id.trim()
+    };
+    let route_part = payload
+        .route
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|r| format!(" route={r}"))
+        .unwrap_or_default();
+    let stack_part = payload
+        .stack
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let first = s.lines().take(3).collect::<Vec<_>>().join(" | ");
+            format!(" stack=[{first}]")
+        })
+        .unwrap_or_default();
+
+    let combined = format!("[cid={cid}]{route_part} {msg}{stack_part}");
+    logging::log_to(&state.config_dir, level, "frontend", &combined);
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 async fn logs_sizes_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -8575,7 +8592,7 @@ async fn logs_sizes_handler(State(state): State<Arc<AppState>>) -> Json<serde_js
     Json(serde_json::json!({
         "total_mb": total_mb,
         "files": entries,
-        "logrotate": false
+        "logrotate": true
     }))
 }
 
@@ -10671,6 +10688,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/logs/sizes", get(logs_sizes_handler))
         .route("/logs/check-errors", post(logs_check_errors_handler))
         .route("/logs/truncate", post(logs_truncate_handler))
+        .route("/client-logs", post(client_logs_handler))
         .route("/logs/docker", get(|| async { Json(serde_json::json!({ "containers": [] })) }))
         .route(
             "/settings",
@@ -11074,7 +11092,7 @@ fn start_embedded_server(state: Arc<AppState>) -> (u16, String) {
                     }
                     Err(e) => {
                         state.set_startup_phase(None, None, None, Some("error"));
-                        eprintln!("Local Mail Catcher failed to start: {}", e);
+                        logging::error("mail-catcher", &format!("Local Mail Catcher failed to start: {}", e));
                     }
                 }
             }
@@ -11149,9 +11167,9 @@ fn start_embedded_server(state: Arc<AppState>) -> (u16, String) {
 }
 
 fn main() {
+    logging::init(&logging::default_config_dir());
     std::panic::set_hook(Box::new(|info| {
-        let msg = format!("PANIC: {:?}\n", info);
-        let _ = std::fs::write("dockpanel_panic.log", msg);
+        logging::log_panic(&format!("{:?}", info));
     }));
 
     let args: Vec<String> = std::env::args().collect();
@@ -11164,7 +11182,7 @@ fn main() {
     }
 
     if let Err(e) = run_app() {
-        let _ = std::fs::write("dockpanel_error.log", format!("RUN_APP_ERROR: {:?}\n", e));
+        logging::error("app", &format!("RUN_APP_ERROR: {:?}", e));
     }
 }
 
@@ -11366,13 +11384,14 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 match cmd {
                     "log_error" | "log_info" => {
                         if let Some(msg) = args.and_then(|a| a.get("message")).and_then(|m| m.as_str()) {
-                            use std::io::Write;
-                            let app_data = std::env::var("APPDATA")
-                                .unwrap_or_else(|_| std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()));
-                            let log_file = std::path::PathBuf::from(app_data).join("DockPanel").join("webview_console.log");
-                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_file) {
-                                let _ = writeln!(f, "[{}] {}", cmd, msg);
-                            }
+                            let level = if cmd == "log_error" { "ERROR" } else { "INFO" };
+                            let line = logging::format_log_line(level, "webview", msg);
+                            let cfg = logging::active_config_dir();
+                            logging::append_rotating_line(
+                                &logging::webview_log_path(&cfg),
+                                &line,
+                                logging::DEFAULT_MAX_LOG_BYTES,
+                            );
                         }
                     }
                     "open_url" | "open_external" => {
@@ -13927,6 +13946,56 @@ mod tests {
         assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
 
         r_srv.abort();
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_client_logs_endpoint_writes_unified_rotating_log() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dockpanel_client_logs_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = temp_dir.join("config");
+        let sites_dir = temp_dir.join("sites");
+        let state = Arc::new(AppState::new_with_dirs(config_dir.clone(), sites_dir));
+        let app = build_api_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://127.0.0.1:{}", port);
+        let c = reqwest::Client::new();
+
+        let resp = c
+            .post(format!("{}/client-logs", base))
+            .json(&serde_json::json!({
+                "level": "error",
+                "correlation_id": "cid-test-999",
+                "message": "Unhandled modal crash",
+                "route": "/sites",
+                "stack": "Error: boom\n    at Sites.tsx:42"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let log_path = logging::desktop_log_path(&config_dir);
+        let content = std::fs::read_to_string(&log_path).expect("desktop.log written");
+        assert!(content.contains("[ERROR] [frontend] [cid=cid-test-999] route=/sites Unhandled modal crash"));
+
+        let sizes: serde_json::Value = c
+            .get(format!("{}/logs/sizes", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sizes["logrotate"], serde_json::json!(true));
+
         srv.abort();
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

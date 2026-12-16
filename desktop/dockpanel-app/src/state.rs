@@ -308,21 +308,9 @@ fn access_log_sender() -> &'static std::sync::mpsc::Sender<AccessLogMsg> {
     })
 }
 
-/// Finds an available loopback TCP port.
+/// Opens a log file with size-based rotation (`rename .log -> .log.1`).
 fn open_log_file_append(path: &Path, max_bytes: u64) -> Option<fs::File> {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(meta) = fs::metadata(path) {
-        if meta.len() > max_bytes {
-            let _ = fs::write(path, "");
-        }
-    }
-    fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .ok()
+    crate::logging::open_rotating_append(path, max_bytes)
 }
 
 pub fn find_available_loopback_port() -> Option<u16> {
@@ -938,6 +926,8 @@ impl AppState {
     pub fn new_with_dirs(config_dir: PathBuf, sites_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&config_dir);
         let _ = fs::create_dir_all(&sites_dir);
+        #[cfg(not(test))]
+        crate::logging::init(&config_dir);
 
         let data = Self::load_data(&config_dir);
         let router_config = Self::load_router_config(&config_dir);
@@ -3292,7 +3282,7 @@ server.listen(port, '127.0.0.1', () => {{
                     spawned_ports.push(worker_port);
                 }
                 Err(e) => {
-                    eprintln!("Failed to spawn PHP worker for {}: {}", clean, e);
+                    crate::logging::error("php-worker", &format!("Failed to spawn PHP worker for {}: {}", clean, e));
                 }
             }
         }
@@ -3566,7 +3556,7 @@ return false;
         let tokens = match validate_node_app_command(command_line) {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("Refusing to spawn Node.js worker for '{}': {}", clean, e);
+                crate::logging::warn("node-worker", &format!("Refusing to spawn Node.js worker for '{}': {}", clean, e));
                 return None;
             }
         };
@@ -3687,7 +3677,7 @@ return false;
                 Some(worker_port)
             }
             Err(e) => {
-                eprintln!("Failed to spawn Node.js worker for {}: {}", clean, e);
+                crate::logging::error("node-worker", &format!("Failed to spawn Node.js worker for {}: {}", clean, e));
                 None
             }
         }
@@ -4207,11 +4197,16 @@ return false;
             notifs.truncate(50);
         }
 
-        let log_file = self.config_dir.join("desktop_activity.log");
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log_file) {
-            use std::io::Write;
-            let _ = writeln!(f, "[{}] [{}] {}: {}", now, action, target_name, message);
-        }
+        let activity_line = crate::logging::format_log_line(
+            severity,
+            action,
+            &format!("{}: {}", target_name, message),
+        );
+        crate::logging::append_rotating_line(
+            &crate::logging::activity_log_path(&self.config_dir),
+            &activity_line,
+            crate::logging::DEFAULT_MAX_LOG_BYTES,
+        );
     }
 
     pub fn get_settings(&self) -> HashMap<String, String> {

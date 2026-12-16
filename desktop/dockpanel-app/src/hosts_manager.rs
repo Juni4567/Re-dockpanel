@@ -176,9 +176,12 @@ where
                         "Direct hosts write failed (PermissionDenied) and PowerShell fallback failed: {}",
                         ps_err
                     );
-                    eprintln!(
-                        "Warning: failed to {} domain '{}' in hosts file: {}",
-                        action_label, clean_domain, msg
+                    crate::logging::warn(
+                        "hosts",
+                        &format!(
+                            "Failed to {} domain '{}' in hosts file: {}",
+                            action_label, clean_domain, msg
+                        ),
                     );
                     Err(msg)
                 }
@@ -186,9 +189,12 @@ where
         }
         Err(err) => {
             let msg = format!("Direct hosts write failed: {}", err);
-            eprintln!(
-                "Warning: failed to {} domain '{}' in hosts file: {}",
-                action_label, clean_domain, msg
+            crate::logging::warn(
+                "hosts",
+                &format!(
+                    "Failed to {} domain '{}' in hosts file: {}",
+                    action_label, clean_domain, msg
+                ),
             );
             Err(msg)
         }
