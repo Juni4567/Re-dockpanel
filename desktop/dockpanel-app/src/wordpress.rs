@@ -4326,8 +4326,6 @@ echo json_encode(['ok' => true]);
             fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
             #[cfg(windows)]
             {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
                 let suffix = clean_ver.unwrap_or("latest-stable");
                 let base_url = if kind == "theme" {
                     format!("https://downloads.wordpress.org/theme/{}.{}.zip", slug, suffix)
@@ -4336,24 +4334,48 @@ echo json_encode(['ok' => true]);
                 };
                 let zip_tmp = std::env::temp_dir()
                     .join(format!("wp_{}_{}_{}.zip", kind, slug, uuid::Uuid::new_v4()));
-                const PS_WP_DL: &str = "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri $env:DP_WP_URL -OutFile $env:DP_WP_ZIP -TimeoutSec 60 -UseBasicParsing; Expand-Archive -LiteralPath $env:DP_WP_ZIP -DestinationPath $env:DP_WP_DST -Force; Remove-Item -LiteralPath $env:DP_WP_ZIP -Force -ErrorAction SilentlyContinue";
-                let out = std::process::Command::new("powershell.exe")
-                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_WP_DL])
-                    .env("DP_WP_URL", &base_url)
-                    .env("DP_WP_ZIP", &zip_tmp)
-                    .env("DP_WP_DST", &parent)
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                let _ = fs::remove_file(&zip_tmp);
-                if !out.status.success() {
-                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let dl_res: Result<(), String> = (|| {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                    rt.block_on(async {
+                        let client = reqwest::Client::builder()
+                            .timeout(std::time::Duration::from_secs(60))
+                            .user_agent("DockPanel-Desktop/2.260")
+                            .build()
+                            .map_err(|e| e.to_string())?;
+                        let resp = client
+                            .get(&base_url)
+                            .send()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        if !resp.status().is_success() {
+                            return Err(format!("HTTP {}", resp.status()));
+                        }
+                        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+                        fs::write(&zip_tmp, &bytes).map_err(|e| e.to_string())?;
+                        Ok(())
+                    })
+                })();
+                if let Err(err_msg) = dl_res {
+                    let _ = fs::remove_file(&zip_tmp);
                     return Err(format!(
-                        "Could not {} '{}'{} from wordpress.org{}",
+                        "Could not {} '{}'{} from wordpress.org: {}",
                         action,
                         slug,
                         clean_ver.map(|v| format!(" v{v}")).unwrap_or_default(),
-                        if stderr.is_empty() { String::new() } else { format!(": {stderr}") }
+                        err_msg
+                    ));
+                }
+                let unzip_res = crate::files::unzip_to_dir_native(&zip_tmp, &parent);
+                let _ = fs::remove_file(&zip_tmp);
+                if let Err(err_msg) = unzip_res {
+                    return Err(format!(
+                        "Could not extract '{}'{} archive: {}",
+                        slug,
+                        clean_ver.map(|v| format!(" v{v}")).unwrap_or_default(),
+                        err_msg
                     ));
                 }
             }

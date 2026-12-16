@@ -346,6 +346,13 @@ pub fn build_mariadb_client_args(
 }
 
 fn install_exe_shim(cli_exe: &Path, dst_exe: &Path) -> Result<(), String> {
+    if let (Ok(src_meta), Ok(dst_meta)) = (fs::metadata(cli_exe), fs::metadata(dst_exe)) {
+        if src_meta.len() == dst_meta.len()
+            && src_meta.modified().ok() == dst_meta.modified().ok()
+        {
+            return Ok(());
+        }
+    }
     if dst_exe.exists() {
         let _ = fs::remove_file(dst_exe);
     }
@@ -452,8 +459,13 @@ pub fn sync_agent_shims(
             } else {
                 format!("@echo off\r\n\"{}\" %*\r\n", target_exe)
             };
-            fs::write(&cmd_path, body)
-                .map_err(|e| format!("Failed writing shim '{}': {}", cmd_path.display(), e))?;
+            let unchanged = fs::read_to_string(&cmd_path)
+                .map(|existing| existing == body)
+                .unwrap_or(false);
+            if !unchanged {
+                fs::write(&cmd_path, body)
+                    .map_err(|e| format!("Failed writing shim '{}': {}", cmd_path.display(), e))?;
+            }
             desired_files.insert(format!("{}.cmd", name).to_ascii_lowercase());
         }
         created_names.push(name.clone());

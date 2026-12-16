@@ -330,36 +330,183 @@ pub fn compress_paths(base_dir: &Path, sources: &[String], dest_rel: &str) -> Re
         resolved_sources.push(p);
     }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const PS_COMPRESS: &str = "$srcs = $env:DP_ZIP_SRCS -split \"`n\" | Where-Object { $_ -ne '' }; Compress-Archive -LiteralPath $srcs -DestinationPath $env:DP_ZIP_DEST -Force";
-        let srcs_joined: String = resolved_sources
-            .iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_COMPRESS])
-            .env("DP_ZIP_SRCS", &srcs_joined)
-            .env("DP_ZIP_DEST", &dst_path)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("Failed starting Compress-Archive: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if err.is_empty() { "Compression failed".to_string() } else { err });
+    zip_paths_native(&resolved_sources, &dst_path)?;
+    Ok(clean_dest)
+}
+
+fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    root_dir: &Path,
+    prefix: &str,
+    options: zip::write::SimpleFileOptions,
+) -> Result<usize, String> {
+    let mut count = 0usize;
+    let entries = fs::read_dir(root_dir)
+        .map_err(|e| format!("Failed reading '{}': {e}", root_dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            let dir_entry = format!("{rel}/");
+            zip.add_directory(&dir_entry, options)
+                .map_err(|e| format!("Failed adding zip dir '{dir_entry}': {e}"))?;
+            count += add_dir_to_zip(zip, &path, &rel, options)?;
+        } else if meta.is_file() {
+            zip.start_file(&rel, options)
+                .map_err(|e| format!("Failed starting zip file '{rel}': {e}"))?;
+            let mut f = fs::File::open(&path)
+                .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+            std::io::copy(&mut f, zip)
+                .map_err(|e| format!("Failed compressing '{rel}': {e}"))?;
+            count += 1;
         }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = resolved_sources;
-        fs::write(&dst_path, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0")
-            .map_err(|e| e.to_string())?;
-    }
+    Ok(count)
+}
 
-    Ok(clean_dest)
+/// Native Rust ZIP creator replacing slow PowerShell `Compress-Archive`.
+pub fn zip_paths_native(sources: &[PathBuf], dst_zip: &Path) -> Result<usize, String> {
+    if let Some(parent) = dst_zip.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed creating destination folder: {e}"))?;
+    }
+    let tmp_path = dst_zip.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
+    let file = fs::File::create(&tmp_path)
+        .map_err(|e| format!("Failed creating archive '{}': {e}", dst_zip.display()))?;
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(6));
+
+    let mut total_files = 0usize;
+    let res: Result<(), String> = (|| {
+        for src in sources {
+            let name = src
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("item")
+                .to_string();
+            if src.is_dir() {
+                let dir_entry = format!("{name}/");
+                zip.add_directory(&dir_entry, options)
+                    .map_err(|e| format!("Failed adding zip dir '{dir_entry}': {e}"))?;
+                total_files += add_dir_to_zip(&mut zip, src, &name, options)?;
+            } else if src.is_file() {
+                zip.start_file(&name, options)
+                    .map_err(|e| format!("Failed starting zip file '{name}': {e}"))?;
+                let mut f = fs::File::open(src)
+                    .map_err(|e| format!("Failed opening '{}': {e}", src.display()))?;
+                std::io::copy(&mut f, &mut zip)
+                    .map_err(|e| format!("Failed compressing '{name}': {e}"))?;
+                total_files += 1;
+            }
+        }
+        zip.finish().map_err(|e| format!("Failed finalizing archive: {e}"))?;
+        Ok(())
+    })();
+
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if dst_zip.exists() {
+        let _ = fs::remove_file(dst_zip);
+    }
+    fs::rename(&tmp_path, dst_zip).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Failed committing archive '{}': {e}", dst_zip.display())
+    })?;
+    Ok(total_files)
+}
+
+/// Zips the direct contents of `src_dir` (without wrapping in the parent folder name).
+pub fn zip_directory_contents_native(src_dir: &Path, dst_zip: &Path) -> Result<usize, String> {
+    if let Some(parent) = dst_zip.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed creating destination folder: {e}"))?;
+    }
+    let tmp_path = dst_zip.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
+    let file = fs::File::create(&tmp_path)
+        .map_err(|e| format!("Failed creating archive '{}': {e}", dst_zip.display()))?;
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(6));
+
+    let count_res = add_dir_to_zip(&mut zip, src_dir, "", options);
+    let total_files = match count_res {
+        Ok(n) if n > 0 => n,
+        Ok(_) => {
+            drop(zip);
+            let _ = fs::remove_file(&tmp_path);
+            return Err("Site folder is empty".to_string());
+        }
+        Err(e) => {
+            drop(zip);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+    };
+    if let Err(e) = zip.finish() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed finalizing archive: {e}"));
+    }
+    if dst_zip.exists() {
+        let _ = fs::remove_file(dst_zip);
+    }
+    fs::rename(&tmp_path, dst_zip).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("Failed committing archive '{}': {e}", dst_zip.display())
+    })?;
+    Ok(total_files)
+}
+
+/// Native Rust ZIP extractor with Zip-Slip path traversal protection.
+pub fn unzip_to_dir_native(src_zip: &Path, dst_dir: &Path) -> Result<usize, String> {
+    fs::create_dir_all(dst_dir).map_err(|e| format!("Failed creating target folder: {e}"))?;
+    let file = fs::File::open(src_zip)
+        .map_err(|e| format!("Failed opening archive '{}': {e}", src_zip.display()))?;
+    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))
+        .map_err(|e| format!("Corrupt or invalid ZIP archive: {e}"))?;
+
+    let mut extracted = 0usize;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Failed reading archive entry {i}: {e}"))?;
+        let Some(rel_path) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            return Err(format!(
+                "Archive contains unsafe traversal path: '{}'",
+                entry.name()
+            ));
+        };
+        let out_path = dst_dir.join(&rel_path);
+        if entry.is_dir() || entry.name().ends_with('/') {
+            fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Failed creating dir '{}': {e}", out_path.display()))?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed creating parent dir '{}': {e}", parent.display()))?;
+            }
+            let mut out_file = fs::File::create(&out_path)
+                .map_err(|e| format!("Failed writing '{}': {e}", out_path.display()))?;
+            std::io::copy(&mut entry, &mut out_file)
+                .map_err(|e| format!("Failed extracting '{}': {e}", out_path.display()))?;
+            extracted += 1;
+        }
+    }
+    Ok(extracted)
 }
 
 /// Extracts a ZIP archive inside `base_dir` to `dest_rel`.
@@ -369,29 +516,7 @@ pub fn extract_archive(base_dir: &Path, archive_rel: &str, dest_rel: &str) -> Re
         return Err("Archive file not found".to_string());
     }
     let dst_dir = resolve_safe_path(base_dir, dest_rel)?;
-    fs::create_dir_all(&dst_dir).map_err(|e| format!("Failed creating target folder: {e}"))?;
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const PS_EXPAND: &str = "Expand-Archive -LiteralPath $env:DP_ZIP_SRC -DestinationPath $env:DP_ZIP_DST -Force";
-        let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_EXPAND])
-            .env("DP_ZIP_SRC", &src_path)
-            .env("DP_ZIP_DST", &dst_dir)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("Failed starting Expand-Archive: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if err.is_empty() { "Extraction failed".to_string() } else { err });
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = dst_dir;
-    }
+    unzip_to_dir_native(&src_path, &dst_dir)?;
     Ok(())
 }
 
@@ -448,6 +573,40 @@ mod tests {
         assert!(!dst.join("wp-content/cache").exists());
         assert!(!dst.join("wp-content/debug.log").exists());
         assert!(!dst.join(".dockpanel-db").exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_native_zip_compress_extract_and_zip_slip_rejection() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_native_zip_{}", uuid::Uuid::new_v4()));
+        let src_dir = temp_dir.join("src");
+        let out_dir = temp_dir.join("out");
+        fs::create_dir_all(src_dir.join("sub")).unwrap();
+        fs::write(src_dir.join("root.txt"), "hello root").unwrap();
+        fs::write(src_dir.join("sub/nested.txt"), "hello nested").unwrap();
+
+        let archive_rel = compress_paths(&src_dir, &["root.txt".to_string(), "sub".to_string()], "bundle.zip").unwrap();
+        assert_eq!(archive_rel, "bundle.zip");
+        assert!(src_dir.join("bundle.zip").is_file());
+
+        unzip_to_dir_native(&src_dir.join("bundle.zip"), &out_dir).unwrap();
+        assert_eq!(fs::read_to_string(out_dir.join("root.txt")).unwrap(), "hello root");
+        assert_eq!(fs::read_to_string(out_dir.join("sub/nested.txt")).unwrap(), "hello nested");
+
+        // Build a malicious ZIP with ../evil.txt and verify unzip_to_dir_native rejects it
+        let evil_zip = temp_dir.join("evil.zip");
+        {
+            let f = fs::File::create(&evil_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            z.start_file("../evil.txt", zip::write::SimpleFileOptions::default()).unwrap();
+            use std::io::Write;
+            z.write_all(b"pwned").unwrap();
+            z.finish().unwrap();
+        }
+        let err = unzip_to_dir_native(&evil_zip, &out_dir).unwrap_err();
+        assert!(err.contains("unsafe traversal path"));
+        assert!(!temp_dir.join("evil.txt").exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

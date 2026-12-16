@@ -123,6 +123,183 @@ pub fn parse_tasklist_output(output: &str) -> Option<String> {
     None
 }
 
+/// Native Win32 TCP table & process name lookup (zero `netstat`/`tasklist` spawns).
+#[cfg(windows)]
+mod win_net {
+    use std::ffi::c_void;
+
+    const AF_INET: u32 = 2;
+    const AF_INET6: u32 = 23;
+    const TCP_TABLE_OWNER_PID_ALL: u32 = 5;
+    const MIB_TCP_STATE_LISTEN: u32 = 2;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const NO_ERROR: u32 = 0;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    #[repr(C)]
+    struct MibTcpRowOwnerPid {
+        state: u32,
+        local_addr: u32,
+        local_port: u32,
+        remote_addr: u32,
+        remote_port: u32,
+        owning_pid: u32,
+    }
+
+    #[repr(C)]
+    struct MibTcp6RowOwnerPid {
+        local_addr: [u8; 16],
+        local_scope_id: u32,
+        local_port: u32,
+        remote_addr: [u8; 16],
+        remote_scope_id: u32,
+        remote_port: u32,
+        state: u32,
+        owning_pid: u32,
+    }
+
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetExtendedTcpTable(
+            tcp_table: *mut c_void,
+            size: *mut u32,
+            order: i32,
+            ul_af: u32,
+            table_class: u32,
+            reserved: u32,
+        ) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            process: isize,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+
+    fn decode_win_port(raw: u32) -> u16 {
+        u16::from_be((raw & 0xFFFF) as u16)
+    }
+
+    pub fn find_pid_by_tcp_port(target_port: u16) -> Option<u32> {
+        let mut fallback: Option<u32> = None;
+
+        // 1. Check IPv4 TCP table
+        let mut size: u32 = 0;
+        let first = unsafe {
+            GetExtendedTcpTable(
+                std::ptr::null_mut(),
+                &mut size,
+                0,
+                AF_INET,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            )
+        };
+        if (first == ERROR_INSUFFICIENT_BUFFER || first == NO_ERROR) && size >= 4 {
+            let mut buf = vec![0u8; size as usize + 128];
+            let mut actual = buf.len() as u32;
+            let rc = unsafe {
+                GetExtendedTcpTable(
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut actual,
+                    0,
+                    AF_INET,
+                    TCP_TABLE_OWNER_PID_ALL,
+                    0,
+                )
+            };
+            if rc == NO_ERROR && actual >= 4 {
+                let count = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+                let row_size = std::mem::size_of::<MibTcpRowOwnerPid>();
+                let max_rows = (actual as usize - 4) / row_size;
+                let base = unsafe { buf.as_ptr().add(4) as *const MibTcpRowOwnerPid };
+                for i in 0..count.min(max_rows) {
+                    let row = unsafe { &*base.add(i) };
+                    if decode_win_port(row.local_port) == target_port {
+                        if row.state == MIB_TCP_STATE_LISTEN {
+                            return Some(row.owning_pid);
+                        } else if fallback.is_none() {
+                            fallback = Some(row.owning_pid);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Check IPv6 TCP table
+        let mut size6: u32 = 0;
+        let first6 = unsafe {
+            GetExtendedTcpTable(
+                std::ptr::null_mut(),
+                &mut size6,
+                0,
+                AF_INET6,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            )
+        };
+        if (first6 == ERROR_INSUFFICIENT_BUFFER || first6 == NO_ERROR) && size6 >= 4 {
+            let mut buf = vec![0u8; size6 as usize + 128];
+            let mut actual = buf.len() as u32;
+            let rc = unsafe {
+                GetExtendedTcpTable(
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut actual,
+                    0,
+                    AF_INET6,
+                    TCP_TABLE_OWNER_PID_ALL,
+                    0,
+                )
+            };
+            if rc == NO_ERROR && actual >= 4 {
+                let count = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+                let row_size = std::mem::size_of::<MibTcp6RowOwnerPid>();
+                let max_rows = (actual as usize - 4) / row_size;
+                let base = unsafe { buf.as_ptr().add(4) as *const MibTcp6RowOwnerPid };
+                for i in 0..count.min(max_rows) {
+                    let row = unsafe { &*base.add(i) };
+                    if decode_win_port(row.local_port) == target_port {
+                        if row.state == MIB_TCP_STATE_LISTEN {
+                            return Some(row.owning_pid);
+                        } else if fallback.is_none() {
+                            fallback = Some(row.owning_pid);
+                        }
+                    }
+                }
+            }
+        }
+
+        fallback
+    }
+
+    pub fn process_name_by_pid(pid: u32) -> Option<String> {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+        unsafe {
+            CloseHandle(handle);
+        }
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        std::path::Path::new(&full)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(String::from)
+    }
+}
+
 /// Retrieves the process executable name for a given PID.
 pub fn get_process_name_by_pid(pid: u32) -> Option<String> {
     if pid == 0 {
@@ -134,6 +311,9 @@ pub fn get_process_name_by_pid(pid: u32) -> Option<String> {
 
     #[cfg(windows)]
     {
+        if let Some(name) = win_net::process_name_by_pid(pid) {
+            return Some(name);
+        }
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -156,6 +336,10 @@ pub fn get_process_name_by_pid(pid: u32) -> Option<String> {
 pub fn find_process_for_port(port: u16) -> (Option<u32>, Option<String>) {
     #[cfg(windows)]
     {
+        if let Some(pid) = win_net::find_pid_by_tcp_port(port) {
+            let name = get_process_name_by_pid(pid);
+            return (Some(pid), name);
+        }
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -943,26 +1127,8 @@ async fn route_matched_site_request(
                 );
             }
         } else {
-            // Serve static file with appropriate Content-Type header
-            let mime = mime_guess::from_path(&target_path).first_or_octet_stream();
-            let content_type = if mime.as_ref() == "text/html" {
-                "text/html; charset=utf-8"
-            } else {
-                mime.as_ref()
-            };
-
-            return match std::fs::read(&target_path) {
-                Ok(content) => Response::builder()
-                    .status(StatusCode::OK)
-                    .header(axum::http::header::CONTENT_TYPE, content_type)
-                    .header(axum::http::header::CONTENT_LENGTH, content.len())
-                    .body(axum::body::Body::from(content))
-                    .unwrap(),
-                Err(_) => Response::builder()
-                    .status(StatusCode::NOT_FOUND)
-                    .body(axum::body::Body::from("File not found"))
-                    .unwrap(),
-            };
+            // Stream static file asynchronously with ETag / 304 / Range support
+            return serve_static_file_streaming(&target_path, req.headers(), None).await;
         }
     }
 
@@ -984,17 +1150,12 @@ async fn route_matched_site_request(
                 );
             }
         } else if index_html.is_file() {
-            return match std::fs::read(&index_html) {
-                Ok(content) => Response::builder()
-                    .status(StatusCode::OK)
-                    .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-                    .body(axum::body::Body::from(content))
-                    .unwrap(),
-                Err(_) => Response::builder()
-                    .status(StatusCode::NOT_FOUND)
-                    .body(axum::body::Body::from("File not found"))
-                    .unwrap(),
-            };
+            return serve_static_file_streaming(
+                &index_html,
+                req.headers(),
+                Some("text/html; charset=utf-8"),
+            )
+            .await;
         } else if let Some(port) = worker_port {
             return proxy_to_worker(port, &path_and_query_str, req).await;
         } else {
@@ -1021,6 +1182,148 @@ async fn route_matched_site_request(
             .body(axum::body::Body::from("<!DOCTYPE html><html><body><h1>404 Not Found</h1><p>The requested file does not exist.</p></body></html>"))
             .unwrap()
     }
+}
+
+/// Parses a single HTTP `Range: bytes=...` header against a file of `total_len` bytes.
+fn parse_single_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64)> {
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || total_len == 0 {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+    let start: u64 = start_s.parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        let parsed: u64 = end_s.parse().ok()?;
+        if parsed < start {
+            return None;
+        }
+        parsed.min(total_len - 1)
+    };
+    Some((start, end))
+}
+
+/// Streams a static file from disk using `tokio::fs::File` + `ReaderStream`
+/// with `ETag`, `304 Not Modified`, and single-range `206 Partial Content` support.
+async fn serve_static_file_streaming(
+    path: &Path,
+    req_headers: &axum::http::HeaderMap,
+    forced_content_type: Option<&str>,
+) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let meta = match tokio::fs::metadata(path).await {
+        Ok(m) if m.is_file() => m,
+        _ => {
+            return Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(axum::body::Body::from("File not found"))
+                .unwrap();
+        }
+    };
+    let total_len = meta.len();
+    let (mod_secs, mod_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    let etag = format!("\"dp-{total_len:x}-{mod_secs:x}-{mod_nanos:x}\"");
+
+    if let Some(inm) = req_headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        let matched = inm
+            .split(',')
+            .map(|t| t.trim().trim_start_matches("W/"))
+            .any(|t| t == "*" || t == etag);
+        if matched {
+            return Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(axum::http::header::ETAG, &etag)
+                .header(axum::http::header::ACCEPT_RANGES, "bytes")
+                .header(axum::http::header::CACHE_CONTROL, "no-cache")
+                .body(axum::body::Body::empty())
+                .unwrap();
+        }
+    }
+
+    let content_type = if let Some(ct) = forced_content_type {
+        ct.to_string()
+    } else {
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        if mime.as_ref() == "text/html" {
+            "text/html; charset=utf-8".to_string()
+        } else {
+            mime.as_ref().to_string()
+        }
+    };
+
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(f) => f,
+        Err(_) => {
+            return Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(axum::body::Body::from("File not found"))
+                .unwrap();
+        }
+    };
+
+    if let Some(range_val) = req_headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some((start, end)) = parse_single_byte_range(range_val, total_len) {
+            let chunk_len = end - start + 1;
+            if file.seek(std::io::SeekFrom::Start(start)).await.is_ok() {
+                let limited = file.take(chunk_len);
+                let stream = tokio_util::io::ReaderStream::with_capacity(limited, 64 * 1024);
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(axum::http::header::CONTENT_TYPE, &content_type)
+                    .header(axum::http::header::CONTENT_LENGTH, chunk_len)
+                    .header(
+                        axum::http::header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{total_len}"),
+                    )
+                    .header(axum::http::header::ACCEPT_RANGES, "bytes")
+                    .header(axum::http::header::ETAG, &etag)
+                    .body(axum::body::Body::from_stream(stream))
+                    .unwrap();
+            }
+        } else {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(axum::http::header::CONTENT_RANGE, format!("bytes */{total_len}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+        }
+    }
+
+    let stream = tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, &content_type)
+        .header(axum::http::header::CONTENT_LENGTH, total_len)
+        .header(axum::http::header::ACCEPT_RANGES, "bytes")
+        .header(axum::http::header::ETAG, &etag)
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap()
 }
 
 pub fn start_site_router_checked(
@@ -2070,5 +2373,70 @@ Active Connections
         assert!(crate::state::validate_custom_site_root(r"\\evil\share\site").is_err());
         assert!(crate::state::validate_custom_site_root(r"C:\Windows\System32\site").is_err());
         assert!(crate::state::validate_custom_site_root(r"C:\Users\dev\..\Windows").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_static_file_streaming_etag_304_and_byte_range() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_stream_static_{}", uuid::Uuid::new_v4()));
+        let state = Arc::new(AppState::new_with_dirs(temp_dir.join("cfg"), temp_dir.join("sites")));
+        let site = state.create_site("static-range.test", Some("8.3")).unwrap();
+        let site_dir = state.site_dir(&site);
+        std::fs::write(site_dir.join("sample.txt"), b"0123456789abcdef").unwrap();
+
+        // 1. Full GET returns 200 with ETag & Accept-Ranges
+        let req = axum::http::Request::builder()
+            .header("host", "static-range.test")
+            .uri("/sample.txt")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = handle_router_request(req, state.clone()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get("accept-ranges").unwrap(), "bytes");
+        let etag = resp.headers().get("etag").unwrap().to_str().unwrap().to_string();
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"0123456789abcdef");
+
+        // 2. If-None-Match returns 304 Not Modified with empty body
+        let req_304 = axum::http::Request::builder()
+            .header("host", "static-range.test")
+            .header("if-none-match", &etag)
+            .uri("/sample.txt")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp_304 = handle_router_request(req_304, state.clone()).await;
+        assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
+
+        // 3. Range: bytes=4-9 returns 206 Partial Content with exact slice
+        let req_range = axum::http::Request::builder()
+            .header("host", "static-range.test")
+            .header("range", "bytes=4-9")
+            .uri("/sample.txt")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp_range = handle_router_request(req_range, state.clone()).await;
+        assert_eq!(resp_range.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp_range.headers().get("content-range").unwrap(), "bytes 4-9/16");
+        let slice = axum::body::to_bytes(resp_range.into_body(), 1024).await.unwrap();
+        assert_eq!(&slice[..], b"456789");
+
+        // 4. Out-of-bounds Range returns 416 Range Not Satisfiable
+        let req_416 = axum::http::Request::builder()
+            .header("host", "static-range.test")
+            .header("range", "bytes=100-200")
+            .uri("/sample.txt")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp_416 = handle_router_request(req_416, state.clone()).await;
+        assert_eq!(resp_416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+        // 5. Native Win32 TCP table lookup finds our own ephemeral listener PID & process name
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bound_port = listener.local_addr().unwrap().port();
+        let (pid_opt, name_opt) = find_process_for_port(bound_port);
+        assert_eq!(pid_opt, Some(std::process::id()));
+        assert!(name_opt.is_some());
+        drop(listener);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

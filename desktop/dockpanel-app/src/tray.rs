@@ -13,19 +13,148 @@ pub fn startup_command_value() -> Option<String> {
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
+mod win_startup_reg {
+    const HKEY_CURRENT_USER: isize = -2147483647isize; // 0x80000001u32 as i32 as isize
+    const KEY_QUERY_VALUE: u32 = 0x0001;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const ERROR_SUCCESS: i32 = 0;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hkey: isize,
+            sub_key: *const u16,
+            options: u32,
+            sam_desired: u32,
+            result: *mut isize,
+        ) -> i32;
+        fn RegCreateKeyExW(
+            hkey: isize,
+            sub_key: *const u16,
+            reserved: u32,
+            class: *const u16,
+            options: u32,
+            sam_desired: u32,
+            security_attributes: *const std::ffi::c_void,
+            result: *mut isize,
+            disposition: *mut u32,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: isize,
+            value_name: *const u16,
+            reserved: *const u32,
+            val_type: *mut u32,
+            data: *mut u8,
+            data_len: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: isize,
+            value_name: *const u16,
+            reserved: u32,
+            val_type: u32,
+            data: *const u8,
+            data_len: u32,
+        ) -> i32;
+        fn RegDeleteValueW(hkey: isize, value_name: *const u16) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn is_enabled() -> bool {
+        let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let val_name = wide("DockPanel Desktop");
+        let mut hkey: isize = 0;
+        let opened = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_QUERY_VALUE,
+                &mut hkey,
+            )
+        };
+        if opened != ERROR_SUCCESS || hkey == 0 {
+            return false;
+        }
+        let mut reg_type: u32 = 0;
+        let mut data_len: u32 = 0;
+        let queried = unsafe {
+            RegQueryValueExW(
+                hkey,
+                val_name.as_ptr(),
+                std::ptr::null(),
+                &mut reg_type,
+                std::ptr::null_mut(),
+                &mut data_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        queried == ERROR_SUCCESS && data_len > 2
+    }
+
+    pub fn set_enabled(enabled: bool, exe_cmd: Option<&str>) -> Result<(), String> {
+        let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let val_name = wide("DockPanel Desktop");
+        let mut hkey: isize = 0;
+        let mut disposition: u32 = 0;
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                &mut disposition,
+            )
+        };
+        if status != ERROR_SUCCESS || hkey == 0 {
+            return Err(format!("Failed opening Windows startup registry (code {status})"));
+        }
+        let res = if enabled {
+            let cmd = exe_cmd.ok_or_else(|| "Could not resolve executable path".to_string())?;
+            let data_w = wide(cmd);
+            let byte_len = (data_w.len() * std::mem::size_of::<u16>()) as u32;
+            let set_status = unsafe {
+                RegSetValueExW(
+                    hkey,
+                    val_name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    data_w.as_ptr() as *const u8,
+                    byte_len,
+                )
+            };
+            if set_status == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("Failed writing Windows startup registry (code {set_status})"))
+            }
+        } else {
+            unsafe {
+                let _ = RegDeleteValueW(hkey, val_name.as_ptr());
+            }
+            Ok(())
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        res
+    }
+}
+
+#[cfg(windows)]
 pub fn is_launch_at_startup_enabled() -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let out = std::process::Command::new("reg.exe")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-            "/v",
-            "DockPanel Desktop",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    matches!(out, Ok(o) if o.status.success())
+    win_startup_reg::is_enabled()
 }
 
 #[cfg(not(windows))]
@@ -35,43 +164,15 @@ pub fn is_launch_at_startup_enabled() -> bool {
 
 #[cfg(windows)]
 pub fn set_launch_at_startup(enabled: bool) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-    if enabled {
-        let exe_cmd = startup_command_value()
-            .ok_or_else(|| "Could not resolve executable path".to_string())?;
-        let out = std::process::Command::new("reg.exe")
-            .args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "DockPanel Desktop",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &exe_cmd,
-                "/f",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("Failed updating Windows startup registry: {}", e))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
+    let exe_cmd = if enabled {
+        Some(
+            startup_command_value()
+                .ok_or_else(|| "Could not resolve executable path".to_string())?,
+        )
     } else {
-        let _ = std::process::Command::new("reg.exe")
-            .args([
-                "delete",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "DockPanel Desktop",
-                "/f",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-    }
-    Ok(())
+        None
+    };
+    win_startup_reg::set_enabled(enabled, exe_cmd.as_deref())
 }
 
 #[cfg(not(windows))]

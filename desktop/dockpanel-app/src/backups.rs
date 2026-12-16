@@ -180,29 +180,8 @@ pub fn create_archive_with_db(
         None
     };
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const PS_COMPRESS: &str = "$items = Get-ChildItem -LiteralPath $env:DP_BACKUP_SRC -Force | Select-Object -ExpandProperty FullName; if (-not $items) { throw 'Site folder is empty' }; Compress-Archive -LiteralPath $items -DestinationPath $env:DP_BACKUP_DST -Force";
-        let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_COMPRESS])
-            .env("DP_BACKUP_SRC", site_dir)
-            .env("DP_BACKUP_DST", &archive_path)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("Failed starting Compress-Archive: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(format!("Backup compression failed: {err}"));
-        }
-    }
-
-    #[cfg(not(windows))]
-    {
-        fs::write(&archive_path, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0")
-            .map_err(|e| e.to_string())?;
-    }
+    crate::files::zip_directory_contents_native(site_dir, &archive_path)
+        .map_err(|e| format!("Backup compression failed: {e}"))?;
 
     let sidecar = BackupSidecarMeta {
         databases_included,
@@ -238,23 +217,8 @@ pub fn restore_archive_with_db(
     }
     fs::create_dir_all(site_dir).map_err(|e| e.to_string())?;
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const PS_RESTORE: &str = "Expand-Archive -LiteralPath $env:DP_RESTORE_SRC -DestinationPath $env:DP_RESTORE_DST -Force";
-        let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_RESTORE])
-            .env("DP_RESTORE_SRC", archive_path)
-            .env("DP_RESTORE_DST", site_dir)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("Failed starting Expand-Archive: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(format!("Backup restore failed: {err}"));
-        }
-    }
+    crate::files::unzip_to_dir_native(archive_path, site_dir)
+        .map_err(|e| format!("Backup restore failed: {e}"))?;
 
     // If the archive contained MariaDB SQL dumps, import them and always clean up the staging folder
     let dump_dir = site_dir.join(".dockpanel_backup_db");

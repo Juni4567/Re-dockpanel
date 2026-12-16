@@ -503,32 +503,10 @@ where
 
     let dest = mariadb_base_dir();
     fs::create_dir_all(&dest).map_err(|e| format!("Failed creating MariaDB dir: {}", e))?;
-    let zip_escaped = zip_path.to_string_lossy().replace('\'', "''");
-    let dest_escaped = dest.to_string_lossy().replace('\'', "''");
+    let zip_clone = zip_path.clone();
+    let dest_clone = dest.clone();
     let extract_res = tokio::task::spawn_blocking(move || {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let ps = format!(
-                "$ErrorActionPreference='Stop'; Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-                zip_escaped, dest_escaped
-            );
-            let out = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err(String::from_utf8_lossy(&out.stderr).to_string());
-            }
-            Ok::<(), String>(())
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (zip_escaped, dest_escaped);
-            Ok::<(), String>(())
-        }
+        crate::files::unzip_to_dir_native(&zip_clone, &dest_clone).map(|_| ())
     })
     .await
     .map_err(|e| e.to_string())?;

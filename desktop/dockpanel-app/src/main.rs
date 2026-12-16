@@ -808,11 +808,17 @@ async fn delete_site_handler(
         .map(|v| v == "true" || v == "1")
         .unwrap_or(false);
     let domain = state.get_site(&id).map(|s| s.domain).unwrap_or_else(|| id.clone());
-    let ok = if keep_files {
-        state.unregister_site_keep_files(&id)
-    } else {
-        state.delete_site(&id)
-    };
+    let st_del = state.clone();
+    let id_del = id.clone();
+    let ok = tokio::task::spawn_blocking(move || {
+        if keep_files {
+            st_del.unregister_site_keep_files(&id_del)
+        } else {
+            st_del.delete_site(&id_del)
+        }
+    })
+    .await
+    .unwrap_or(false);
     if ok {
         let thumb_dir = state.config_dir.join("thumbnails");
         let safe_dom: String = domain
@@ -2195,6 +2201,7 @@ Write-Output $phpExe
         match result {
             Ok(Ok(out)) if out.status.success() => {
                 let exe_out = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                state::invalidate_php_binary_cache();
                 let _ = bg_state.sync_agent_exposure();
                 bg_state.record_event(
                     "install_php",
@@ -2281,7 +2288,9 @@ async fn php_install_log_handler(
 
     tokio::spawn(async move {
         let mut last_sent: Vec<String> = Vec::new();
-        for _ in 0..12000 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1800);
+        loop {
+            let notified = state.install_progress_notify.notified();
             let (snapshot, done) = {
                 if let Ok(jobs) = state.php_installs.lock() {
                     if let Some(job) = jobs.get(&id) {
@@ -2317,10 +2326,14 @@ async fn php_install_log_handler(
                 }
             }
 
-            if done {
+            if done || std::time::Instant::now() >= deadline {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            tokio::select! {
+                _ = notified => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                _ = tx.closed() => return,
+            }
         }
     });
 
@@ -3318,9 +3331,11 @@ async fn files_compress_handler(
     let dest = payload
         .get("destination")
         .and_then(|v| v.as_str())
-        .unwrap_or("archive.zip");
-    match files::compress_paths(&site_dir, &sources, dest) {
-        Ok(archive) => {
+        .unwrap_or("archive.zip")
+        .to_string();
+    let res = tokio::task::spawn_blocking(move || files::compress_paths(&site_dir, &sources, &dest)).await;
+    match res {
+        Ok(Ok(archive)) => {
             state.record_event(
                 "files_compress",
                 "file",
@@ -3331,7 +3346,8 @@ async fn files_compress_handler(
             );
             Json(serde_json::json!({ "ok": true, "archive": archive })).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
     }
 }
 
@@ -3344,10 +3360,13 @@ async fn files_extract_handler(
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
     };
     let site_dir = state.site_dir(&site);
-    let archive = payload.get("archive").and_then(|v| v.as_str()).unwrap_or("");
-    let dest = payload.get("destination").and_then(|v| v.as_str()).unwrap_or(".");
-    match files::extract_archive(&site_dir, archive, dest) {
-        Ok(()) => {
+    let archive = payload.get("archive").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let dest = payload.get("destination").and_then(|v| v.as_str()).unwrap_or(".").to_string();
+    let arch_cl = archive.clone();
+    let dest_cl = dest.clone();
+    let res = tokio::task::spawn_blocking(move || files::extract_archive(&site_dir, &arch_cl, &dest_cl)).await;
+    match res {
+        Ok(Ok(())) => {
             state.record_event(
                 "files_extract",
                 "file",
@@ -3358,7 +3377,8 @@ async fn files_extract_handler(
             );
             Json(serde_json::json!({ "ok": true })).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
     }
 }
 
@@ -3375,37 +3395,39 @@ async fn files_download_handler(
     let Ok(target) = files::resolve_safe_path(&site_dir, rel) else {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Invalid path"}))).into_response();
     };
-    match std::fs::read(&target) {
-        Ok(bytes) => {
-            let raw_filename = target
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("download.bin");
-            let safe_filename: String = raw_filename
-                .chars()
-                .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | ';'))
-                .collect();
-            let filename = if safe_filename.trim().is_empty() {
-                "download.bin".to_string()
-            } else {
-                safe_filename
-            };
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "application/octet-stream".to_string()),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{}\"", filename),
-                    ),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                ],
-                bytes,
-            )
-                .into_response()
-        }
-        Err(_) => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "File not found"}))).into_response(),
-    }
+    let meta = match tokio::fs::metadata(&target).await {
+        Ok(m) if m.is_file() => m,
+        _ => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "File not found"}))).into_response(),
+    };
+    let file = match tokio::fs::File::open(&target).await {
+        Ok(f) => f,
+        Err(_) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "File not found"}))).into_response(),
+    };
+    let raw_filename = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download.bin");
+    let safe_filename: String = raw_filename
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | ';'))
+        .collect();
+    let filename = if safe_filename.trim().is_empty() {
+        "download.bin".to_string()
+    } else {
+        safe_filename
+    };
+    let stream = tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, meta.len())
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"", filename),
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn wordpress_sites_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -7185,7 +7207,12 @@ async fn list_backups_handler(
     let Some(site) = state.get_site(&id) else {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
     };
-    Json(backups::list_site_backups(&site.id, &site.domain)).into_response()
+    let sid = site.id.clone();
+    let dom = site.domain.clone();
+    let entries = tokio::task::spawn_blocking(move || backups::list_site_backups(&sid, &dom))
+        .await
+        .unwrap_or_default();
+    Json(entries).into_response()
 }
 
 async fn create_backup_handler(
@@ -7360,8 +7387,12 @@ async fn download_backup_handler(
         Ok(p) => p,
         Err(e) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": e}))).into_response(),
     };
-    let bytes = match std::fs::read(&archive_path) {
-        Ok(b) => b,
+    let meta = match tokio::fs::metadata(&archive_path).await {
+        Ok(m) if m.is_file() => m,
+        _ => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Backup file missing"}))).into_response(),
+    };
+    let file = match tokio::fs::File::open(&archive_path).await {
+        Ok(f) => f,
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -7374,17 +7405,17 @@ async fn download_backup_handler(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("backup.zip");
-    (
-        [
-            (header::CONTENT_TYPE, "application/zip".to_string()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{}\"", fname),
-            ),
-        ],
-        bytes,
-    )
-        .into_response()
+    let stream = tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_LENGTH, meta.len())
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"", fname),
+        )
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn delete_backup_handler(

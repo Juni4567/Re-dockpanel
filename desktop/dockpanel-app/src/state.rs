@@ -83,6 +83,7 @@ pub struct AppData {
 pub struct PhpInstallJob {
     pub steps: Vec<serde_json::Value>,
     pub done: bool,
+    pub updated_at: Option<std::time::Instant>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -237,11 +238,15 @@ pub struct AppState {
     pub mail_catcher: Arc<crate::mail_catcher::MailCatcherStore>,
     pub mariadb_process: Arc<Mutex<Option<(std::process::Child, u16)>>>,
     pub php_installs: Arc<Mutex<HashMap<String, PhpInstallJob>>>,
+    pub install_progress_notify: Arc<tokio::sync::Notify>,
     pub notifications: Arc<Mutex<Vec<LocalNotification>>>,
     pub activity_log: Arc<Mutex<Vec<LocalActivity>>>,
     pub site_stats: Arc<Mutex<HashMap<String, SiteTrafficStats>>>,
     pub metrics_history: Arc<Mutex<Vec<serde_json::Value>>>,
     pub update_cache: Arc<Mutex<Option<(std::time::Instant, serde_json::Value)>>>,
+    pub settings_cache: Arc<Mutex<Option<HashMap<String, String>>>>,
+    pub site_security_cache: Arc<Mutex<HashMap<String, Option<(String, String)>>>>,
+    pub agent_sync_gen: Arc<std::sync::atomic::AtomicU64>,
     pub approved_db_scan_dirs: Arc<Mutex<Vec<PathBuf>>>,
     pub db_session_passwords: Arc<Mutex<HashMap<String, String>>>,
     pub startup_readiness: Arc<Mutex<StartupReadiness>>,
@@ -251,6 +256,56 @@ pub struct AppState {
     pub started_at: std::time::Instant,
     pub config_dir: PathBuf,
     pub sites_dir: PathBuf,
+}
+
+enum AccessLogMsg {
+    Write { path: PathBuf, line: String },
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+fn access_log_sender() -> &'static std::sync::mpsc::Sender<AccessLogMsg> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<AccessLogMsg>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<AccessLogMsg>();
+        let _ = std::thread::Builder::new()
+            .name("dockpanel-access-log".to_string())
+            .spawn(move || {
+                use std::io::Write;
+                while let Ok(first) = rx.recv() {
+                    let mut batch: HashMap<PathBuf, String> = HashMap::new();
+                    let mut flushers: Vec<std::sync::mpsc::SyncSender<()>> = Vec::new();
+                    let mut handle = |msg: AccessLogMsg| match msg {
+                        AccessLogMsg::Write { path, line } => {
+                            let buf = batch.entry(path).or_default();
+                            buf.push_str(&line);
+                            buf.push('\n');
+                        }
+                        AccessLogMsg::Flush(ack) => flushers.push(ack),
+                    };
+                    let mut drained = 1usize;
+                    handle(first);
+                    while drained < 64 {
+                        match rx.try_recv() {
+                            Ok(more) => {
+                                handle(more);
+                                drained += 1;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    drop(handle);
+                    for (path, payload) in batch {
+                        if let Some(mut f) = open_log_file_append(&path, 5 * 1024 * 1024) {
+                            let _ = f.write_all(payload.as_bytes());
+                        }
+                    }
+                    for ack in flushers {
+                        let _ = ack.send(());
+                    }
+                }
+            });
+        tx
+    })
 }
 
 /// Finds an available loopback TCP port.
@@ -531,38 +586,103 @@ pub fn get_node_version() -> Option<String> {
     None
 }
 
-pub fn find_php_binary_exact(version: &str) -> Option<PathBuf> {
-    let dirs = collect_versioned_php_dirs();
-    if let Some((_, exe)) = dirs.iter().find(|(name, _)| dir_matches_version(name, version)) {
-        return Some(exe.clone());
-    }
+struct PhpBinaryCache {
+    fetched_at: std::time::Instant,
+    versioned_dirs: Vec<(String, PathBuf)>,
+    exact_hits: HashMap<String, Option<PathBuf>>,
+}
 
-    // Check standalone paths by inspecting parent dir name or invoking `php -v`
-    for exe in collect_standalone_php_paths() {
-        if let Some(parent) = exe.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
-            if dir_matches_version(parent, version) {
-                return Some(exe);
+fn php_binary_cache() -> &'static Mutex<Option<PhpBinaryCache>> {
+    static CACHE: std::sync::OnceLock<Mutex<Option<PhpBinaryCache>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Clears the cached PHP binary scan so newly installed or removed PHP versions appear immediately.
+pub fn invalidate_php_binary_cache() {
+    if let Ok(mut guard) = php_binary_cache().lock() {
+        *guard = None;
+    }
+}
+
+fn cached_versioned_php_dirs() -> Vec<(String, PathBuf)> {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(15);
+    if let Ok(guard) = php_binary_cache().lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.fetched_at.elapsed() < TTL {
+                return entry.versioned_dirs.clone();
             }
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            if let Ok(out) = std::process::Command::new(&exe)
-                .args(["-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-            {
-                if out.status.success() {
-                    let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if ver == version.trim() {
-                        return Some(exe);
+    }
+    let dirs = collect_versioned_php_dirs();
+    if let Ok(mut guard) = php_binary_cache().lock() {
+        *guard = Some(PhpBinaryCache {
+            fetched_at: std::time::Instant::now(),
+            versioned_dirs: dirs.clone(),
+            exact_hits: HashMap::new(),
+        });
+    }
+    dirs
+}
+
+pub fn find_php_binary_exact(version: &str) -> Option<PathBuf> {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(15);
+    let key = version.trim().to_string();
+    if let Ok(guard) = php_binary_cache().lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.fetched_at.elapsed() < TTL {
+                if let Some(cached) = entry.exact_hits.get(&key) {
+                    if cached.as_ref().map(|p| p.is_file()).unwrap_or(true) {
+                        return cached.clone();
                     }
                 }
             }
         }
     }
-    None
+
+    let dirs = cached_versioned_php_dirs();
+    let mut found = dirs
+        .iter()
+        .find(|(name, _)| dir_matches_version(name, &key))
+        .map(|(_, exe)| exe.clone());
+
+    if found.is_none() {
+        for exe in collect_standalone_php_paths() {
+            if let Some(parent) = exe.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+                if dir_matches_version(parent, &key) {
+                    found = Some(exe);
+                    break;
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                if let Ok(out) = std::process::Command::new(&exe)
+                    .args(["-r", "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                {
+                    if out.status.success() {
+                        let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if ver == key {
+                            found = Some(exe);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(mut guard) = php_binary_cache().lock() {
+        let entry = guard.get_or_insert_with(|| PhpBinaryCache {
+            fetched_at: std::time::Instant::now(),
+            versioned_dirs: dirs,
+            exact_hits: HashMap::new(),
+        });
+        entry.exact_hits.insert(key, found.clone());
+    }
+    found
 }
 
 /// Finds a PHP CLI binary on the host machine, preferring `version_hint` if installed,
@@ -574,7 +694,7 @@ pub fn find_php_binary(version_hint: Option<&str>) -> Option<PathBuf> {
         }
     }
 
-    let dirs = collect_versioned_php_dirs();
+    let dirs = cached_versioned_php_dirs();
     if let Some((_, exe)) = dirs.first() {
         return Some(exe.clone());
     }
@@ -860,11 +980,15 @@ impl AppState {
             mail_catcher,
             mariadb_process: Arc::new(Mutex::new(None)),
             php_installs: Arc::new(Mutex::new(HashMap::new())),
+            install_progress_notify: Arc::new(tokio::sync::Notify::new()),
             notifications: Arc::new(Mutex::new(Vec::new())),
             activity_log: Arc::new(Mutex::new(Vec::new())),
             site_stats: Arc::new(Mutex::new(HashMap::new())),
             metrics_history: Arc::new(Mutex::new(Vec::new())),
             update_cache: Arc::new(Mutex::new(None)),
+            settings_cache: Arc::new(Mutex::new(None)),
+            site_security_cache: Arc::new(Mutex::new(HashMap::new())),
+            agent_sync_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             approved_db_scan_dirs: Arc::new(Mutex::new(Vec::new())),
             db_session_passwords: Arc::new(Mutex::new(HashMap::new())),
             startup_readiness: Arc::new(Mutex::new(StartupReadiness {
@@ -899,14 +1023,42 @@ impl AppState {
 
     fn save_data(&self) {
         let file = self.config_dir.join("sites.json");
-        {
-            if let Ok(data) = self.data.lock() {
-                if let Ok(json) = serde_json::to_string_pretty(&*data) {
-                    let _ = fs::write(file, json);
+        let serialized = self
+            .data
+            .lock()
+            .ok()
+            .and_then(|data| serde_json::to_string_pretty(&*data).ok());
+        if let Some(json) = serialized {
+            let tmp = file.with_extension("json.tmp");
+            if fs::write(&tmp, &json).is_ok() {
+                if fs::rename(&tmp, &file).is_err() {
+                    let _ = fs::write(&file, &json);
+                    let _ = fs::remove_file(&tmp);
                 }
+            } else {
+                let _ = fs::write(&file, &json);
             }
         }
-        let _ = self.sync_agent_exposure();
+        self.schedule_agent_exposure_sync();
+    }
+
+    /// Debounces `sync_agent_exposure()` onto a background worker so rapid site mutations
+    /// coalesce into a single manifest/shim write without blocking request handlers.
+    pub fn schedule_agent_exposure_sync(&self) {
+        use std::sync::atomic::Ordering;
+        let gen = self.agent_sync_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let st = self.clone();
+            handle.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if st.agent_sync_gen.load(Ordering::SeqCst) == gen {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = st.sync_agent_exposure();
+                    })
+                    .await;
+                }
+            });
+        }
     }
 
     fn load_router_config(config_dir: &Path) -> RouterConfig {
@@ -1228,6 +1380,14 @@ impl AppState {
 
     pub fn push_php_install_step(&self, install_id: &str, step: serde_json::Value, done: bool) {
         if let Ok(mut jobs) = self.php_installs.lock() {
+            if jobs.len() > 32 {
+                let cutoff = std::time::Duration::from_secs(600);
+                jobs.retain(|k, v| {
+                    k == install_id
+                        || !v.done
+                        || v.updated_at.map(|t| t.elapsed() < cutoff).unwrap_or(false)
+                });
+            }
             let job = jobs.entry(install_id.to_string()).or_default();
             if let Some(step_key) = step.get("step").and_then(|v| v.as_str()) {
                 if let Some(existing) = job.steps.iter_mut().find(|s| {
@@ -1243,7 +1403,9 @@ impl AppState {
             if done {
                 job.done = true;
             }
+            job.updated_at = Some(std::time::Instant::now());
         }
+        self.install_progress_notify.notify_waiters();
     }
 
     pub fn push_install_progress(
@@ -1349,18 +1511,35 @@ impl AppState {
     }
 
     pub fn get_default_sites_dir(&self) -> PathBuf {
-        let path = self.config_dir.join("desktop_settings.json");
-        if let Ok(content) = fs::read_to_string(path) {
-            if let Ok(saved) = serde_json::from_str::<HashMap<String, String>>(&content) {
-                if let Some(custom) = saved.get("default_sites_dir").map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                    let candidate = PathBuf::from(custom);
-                    if candidate.is_absolute() && candidate.parent().is_some() {
-                        return candidate;
-                    }
-                }
+        let saved_opt = self.get_cached_saved_settings();
+        if let Some(custom) = saved_opt
+            .get("default_sites_dir")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            let candidate = PathBuf::from(custom);
+            if candidate.is_absolute() && candidate.parent().is_some() {
+                return candidate;
             }
         }
         self.sites_dir.clone()
+    }
+
+    fn get_cached_saved_settings(&self) -> HashMap<String, String> {
+        if let Ok(guard) = self.settings_cache.lock() {
+            if let Some(cached) = guard.as_ref() {
+                return cached.clone();
+            }
+        }
+        let path = self.config_dir.join("desktop_settings.json");
+        let saved = fs::read_to_string(path)
+            .ok()
+            .and_then(|content| serde_json::from_str::<HashMap<String, String>>(&content).ok())
+            .unwrap_or_default();
+        if let Ok(mut guard) = self.settings_cache.lock() {
+            *guard = Some(saved.clone());
+        }
+        saved
     }
 
     pub fn site_dir(&self, site: &LocalSite) -> PathBuf {
@@ -1424,18 +1603,31 @@ impl AppState {
 
     /// Returns `Some((username, sha256_password_hex))` when site password protection is active.
     pub fn get_site_pass_protect(&self, domain: &str) -> Option<(String, String)> {
-        let path = self.site_security_path(domain);
-        let content = fs::read_to_string(path).ok()?;
-        let val: serde_json::Value = serde_json::from_str(&content).ok()?;
-        if val.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
-            return None;
+        let clean = domain.trim().to_lowercase();
+        if let Ok(cache) = self.site_security_cache.lock() {
+            if let Some(cached) = cache.get(&clean) {
+                return cached.clone();
+            }
         }
-        let user = val.get("user").and_then(|v| v.as_str()).unwrap_or("admin").to_string();
-        let hash = val.get("password_hash").and_then(|v| v.as_str())?.to_string();
-        if hash.is_empty() {
-            return None;
+        let path = self.site_security_path(&clean);
+        let parsed = fs::read_to_string(path)
+            .ok()
+            .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+            .and_then(|val| {
+                if val.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
+                    return None;
+                }
+                let user = val.get("user").and_then(|v| v.as_str()).unwrap_or("admin").to_string();
+                let hash = val.get("password_hash").and_then(|v| v.as_str())?.to_string();
+                if hash.is_empty() {
+                    return None;
+                }
+                Some((user, hash))
+            });
+        if let Ok(mut cache) = self.site_security_cache.lock() {
+            cache.insert(clean, parsed.clone());
         }
-        Some((user, hash))
+        parsed
     }
 
     pub fn set_site_pass_protect(
@@ -1445,7 +1637,8 @@ impl AppState {
         user: Option<&str>,
         password: Option<&str>,
     ) -> Result<(), String> {
-        let path = self.site_security_path(domain);
+        let clean = domain.trim().to_lowercase();
+        let path = self.site_security_path(&clean);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -1467,7 +1660,22 @@ impl AppState {
         }
 
         let serialized = serde_json::to_string_pretty(&current).map_err(|e| e.to_string())?;
-        fs::write(&path, serialized).map_err(|e| e.to_string())
+        fs::write(&path, serialized).map_err(|e| e.to_string())?;
+
+        let cached_val = if enabled {
+            let u = current.get("user").and_then(|v| v.as_str()).unwrap_or("admin").to_string();
+            current
+                .get("password_hash")
+                .and_then(|v| v.as_str())
+                .filter(|h| !h.is_empty())
+                .map(|h| (u, h.to_string()))
+        } else {
+            None
+        };
+        if let Ok(mut cache) = self.site_security_cache.lock() {
+            cache.insert(clean, cached_val);
+        }
+        Ok(())
     }
 
     pub fn toggle_site_enabled(&self, id_or_domain: &str, enabled: bool) -> Result<LocalSite, String> {
@@ -2504,15 +2712,17 @@ impl AppState {
 
     pub fn stop_domain_workers(&self, domain: &str) {
         let clean = domain.trim().to_lowercase();
-        if let Ok(mut procs) = self.worker_processes.lock() {
-            if let Some(children) = procs.remove(&clean) {
-                for mut child in children {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
-        }
+        let children = self
+            .worker_processes
+            .lock()
+            .ok()
+            .and_then(|mut procs| procs.remove(&clean))
+            .unwrap_or_default();
         self.remove_site_worker_port(&clean);
+        for mut child in children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     pub fn restart_sites_for_php_version(&self, version: &str) {
@@ -2782,9 +2992,25 @@ server.listen(port, '127.0.0.1', () => {{
             if sec_file.is_file() {
                 let _ = fs::remove_file(sec_file);
             }
+            self.prune_site_runtime_maps(&clean);
             true
         } else {
             false
+        }
+    }
+
+    fn prune_site_runtime_maps(&self, clean_domain: &str) {
+        if let Ok(mut guard) = self.site_stats.lock() {
+            guard.remove(clean_domain);
+        }
+        if let Ok(mut guard) = self.site_last_activity.lock() {
+            guard.remove(clean_domain);
+        }
+        if let Ok(mut guard) = self.wake_locks.lock() {
+            guard.remove(clean_domain);
+        }
+        if let Ok(mut guard) = self.site_security_cache.lock() {
+            guard.remove(clean_domain);
         }
     }
 
@@ -2814,6 +3040,7 @@ server.listen(port, '127.0.0.1', () => {{
             if sec_file.is_file() {
                 let _ = fs::remove_file(sec_file);
             }
+            self.prune_site_runtime_maps(&clean);
             true
         } else {
             false
@@ -3073,11 +3300,16 @@ server.listen(port, '127.0.0.1', () => {{
     }
 
     pub fn append_site_access_log(&self, domain: &str, entry: &str) {
-        use std::io::Write;
         let path = self.access_log_path(domain);
-        if let Some(mut f) = open_log_file_append(&path, 5 * 1024 * 1024) {
-            let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-            let _ = writeln!(f, "[{}] {}", ts, entry);
+        let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let line = format!("[{}] {}", ts, entry);
+        let tx = access_log_sender();
+        let _ = tx.send(AccessLogMsg::Write { path, line });
+        #[cfg(test)]
+        {
+            let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+            let _ = tx.send(AccessLogMsg::Flush(ack_tx));
+            let _ = ack_rx.recv_timeout(std::time::Duration::from_secs(2));
         }
     }
 
@@ -3844,23 +4076,25 @@ return false;
     pub fn stop_mariadb(&self) {
         let active_port = self.get_mariadb_port();
         if let Some(port) = active_port {
-            // Request a clean SQL shutdown first so InnoDB flushes tablespaces/redo logs.
             let _ = crate::mariadb::run_mysql_query(port, None, "SHUTDOWN;");
         }
-        if let Ok(mut guard) = self.mariadb_process.lock() {
-            if let Some((mut child, _)) = guard.take() {
-                let mut exited = false;
-                for _ in 0..32 {
-                    if matches!(child.try_wait(), Ok(Some(_))) {
-                        exited = true;
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(250));
+        let taken = self
+            .mariadb_process
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some((mut child, _)) = taken {
+            let mut exited = false;
+            for _ in 0..32 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    exited = true;
+                    break;
                 }
-                if !exited {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            if !exited {
+                let _ = child.kill();
+                let _ = child.wait();
             }
         }
         let mdb_state = if crate::mariadb::find_mariadbd_binary().is_some() {
@@ -3869,20 +4103,22 @@ return false;
             "not_installed"
         };
         self.set_startup_phase(Some(mdb_state), None, None, None);
-        let _ = self.sync_agent_exposure();
+        self.schedule_agent_exposure_sync();
     }
 
     pub fn stop_all_workers(&self) {
-        if let Ok(mut procs) = self.worker_processes.lock() {
-            for (_dom, children) in procs.drain() {
-                for mut child in children {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
-        }
+        let drained: Vec<std::process::Child> = self
+            .worker_processes
+            .lock()
+            .ok()
+            .map(|mut procs| procs.drain().flat_map(|(_, v)| v).collect())
+            .unwrap_or_default();
         if let Ok(mut ports) = self.worker_ports.lock() {
             ports.clear();
+        }
+        for mut child in drained {
+            let _ = child.kill();
+            let _ = child.wait();
         }
         self.stop_mariadb();
     }
@@ -3980,13 +4216,8 @@ return false;
         );
         defaults.insert("site_idle_sleep_minutes".to_string(), "15".to_string());
 
-        let path = self.config_dir.join("desktop_settings.json");
-        if let Ok(content) = fs::read_to_string(path) {
-            if let Ok(saved) = serde_json::from_str::<HashMap<String, String>>(&content) {
-                for (k, v) in saved {
-                    defaults.insert(k, v);
-                }
-            }
+        for (k, v) in self.get_cached_saved_settings() {
+            defaults.insert(k, v);
         }
         defaults
     }
@@ -3999,6 +4230,9 @@ return false;
         let path = self.config_dir.join("desktop_settings.json");
         if let Ok(json) = serde_json::to_string_pretty(&current) {
             let _ = fs::write(path, json);
+        }
+        if let Ok(mut cache) = self.settings_cache.lock() {
+            *cache = Some(current.clone());
         }
         let _ = self.sync_agent_exposure();
         current
