@@ -1596,6 +1596,37 @@ impl AppState {
         *self.ssl_port.lock().unwrap() = port;
     }
 
+    /// Formats the canonical browser URL for a local site using the active HTTP/HTTPS router ports.
+    pub fn format_site_url(&self, site: &LocalSite) -> String {
+        Self::format_site_url_with_ports(
+            &site.domain,
+            site.ssl_enabled,
+            self.get_router_config().active_port,
+            self.get_ssl_port(),
+        )
+    }
+
+    /// Pure site URL formatter taking explicit router ports (avoids repeated lock lookups inside loops).
+    pub fn format_site_url_with_ports(
+        domain: &str,
+        ssl_enabled: bool,
+        active_port: u16,
+        ssl_port: Option<u16>,
+    ) -> String {
+        if ssl_enabled {
+            match ssl_port {
+                Some(443) => format!("https://{}", domain),
+                Some(p) => format!("https://{}:{}", domain, p),
+                None if active_port == 80 => format!("http://{}", domain),
+                None => format!("http://{}:{}", domain, active_port),
+            }
+        } else if active_port == 80 {
+            format!("http://{}", domain)
+        } else {
+            format!("http://{}:{}", domain, active_port)
+        }
+    }
+
     fn site_security_path(&self, domain: &str) -> PathBuf {
         let clean = domain.trim().to_lowercase();
         self.config_dir.join("site_security").join(format!("{}.json", clean))
@@ -4343,18 +4374,7 @@ return false;
         for s in sites_list {
             let s_dir = self.site_dir(&s);
             let db_name = crate::wordpress::read_wp_mysql_db_name(&s_dir);
-            let url = if s.ssl_enabled {
-                match ssl_port {
-                    Some(443) => format!("https://{}", s.domain),
-                    Some(p) => format!("https://{}:{}", s.domain, p),
-                    None if active_port == 80 => format!("http://{}", s.domain),
-                    None => format!("http://{}:{}", s.domain, active_port),
-                }
-            } else if active_port == 80 {
-                format!("http://{}", s.domain)
-            } else {
-                format!("http://{}:{}", s.domain, active_port)
-            };
+            let url = Self::format_site_url_with_ports(&s.domain, s.ssl_enabled, active_port, ssl_port);
             sites.push(SiteRuntimeEntry {
                 id: s.id,
                 domain: s.domain,

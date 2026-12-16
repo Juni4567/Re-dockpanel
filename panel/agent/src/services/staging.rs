@@ -3,14 +3,7 @@ use crate::safe_cmd::safe_command;
 
 const WEB_ROOT: &str = "/var/www";
 
-fn validate_domain(domain: &str) -> Result<(), String> {
-    if domain.is_empty() || domain.contains("..") || domain.contains('/')
-        || domain.contains('\\') || domain.contains('\0')
-        || !domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-        return Err("Invalid domain format".to_string());
-    }
-    Ok(())
-}
+use crate::routes::validate_domain;
 
 /// Clone site files from source to target domain using rsync.
 /// Creates the target directory if it doesn't exist.

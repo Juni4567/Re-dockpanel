@@ -1,6 +1,6 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -390,116 +390,117 @@ fn html_escape(s: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
-fn sanitize_path(raw_path: &str) -> PathBuf {
-    let mut safe = PathBuf::new();
-    let trimmed = raw_path.trim_start_matches('/');
-    for comp in Path::new(trimmed).components() {
-        if let std::path::Component::Normal(c) = comp {
-            safe.push(c);
-        }
+struct StatusPageOptions<'a> {
+    status: StatusCode,
+    title: &'a str,
+    heading: &'a str,
+    subtitle: Option<&'a str>,
+    body_html: &'a str,
+    badge: Option<&'a str>,
+    heading_color: &'a str,
+    badge_bg: &'a str,
+    extra_header: Option<(axum::http::header::HeaderName, &'static str)>,
+}
+
+fn render_status_page(opts: StatusPageOptions<'_>) -> Response {
+    let subtitle_html = opts
+        .subtitle
+        .map(|s| format!("<h2>{}</h2>", html_escape(s)))
+        .unwrap_or_default();
+    let badge_html = opts
+        .badge
+        .map(|b| format!(r#"<span class="badge">{}</span>"#, html_escape(b)))
+        .unwrap_or_default();
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{title}</title>
+    <style>
+        body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
+        .card {{ background: #1e293b; padding: 2.5rem; border-radius: 1rem; border: 1px solid #334155; text-align: center; max-width: 500px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }}
+        h1 {{ color: {heading_color}; margin-top: 0; font-size: 1.6rem; word-break: break-word; }}
+        h2 {{ color: #fbbf24; font-size: 1.25rem; margin-top: 0.5rem; }}
+        p {{ color: #94a3b8; font-size: 1rem; line-height: 1.6; }}
+        .domain {{ color: #e2e8f0; font-weight: 600; font-family: monospace; background: #0f172a; padding: 0.2rem 0.5rem; border-radius: 0.375rem; }}
+        .badge {{ background: {badge_bg}; color: white; padding: 0.35rem 0.75rem; border-radius: 9999px; font-size: 0.875rem; font-weight: 600; display: inline-block; margin-top: 1rem; }}
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h1>{heading}</h1>
+        {subtitle_html}
+        <p>{body_html}</p>
+        {badge_html}
+    </div>
+</body>
+</html>"#,
+        title = html_escape(opts.title),
+        heading_color = opts.heading_color,
+        badge_bg = opts.badge_bg,
+        heading = html_escape(opts.heading),
+        subtitle_html = subtitle_html,
+        body_html = opts.body_html,
+        badge_html = badge_html,
+    );
+    let mut builder = Response::builder()
+        .status(opts.status)
+        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8");
+    if let Some((name, val)) = opts.extra_header {
+        builder = builder.header(name, val);
     }
-    safe
+    builder.body(axum::body::Body::from(html)).unwrap()
 }
 
 fn render_not_found_page(domain: &str) -> Response {
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Domain Not Registered - DockPanel</title>
-    <style>
-        body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
-        .card {{ background: #1e293b; padding: 2.5rem; border-radius: 1rem; border: 1px solid #334155; text-align: center; max-width: 500px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }}
-        h1 {{ color: #f87171; margin-top: 0; font-size: 1.5rem; }}
-        p {{ color: #94a3b8; font-size: 1rem; line-height: 1.6; }}
-        .domain {{ color: #e2e8f0; font-weight: 600; font-family: monospace; background: #0f172a; padding: 0.2rem 0.5rem; border-radius: 0.375rem; }}
-        .badge {{ background: #dc2626; color: white; padding: 0.35rem 0.75rem; border-radius: 9999px; font-size: 0.875rem; font-weight: 600; display: inline-block; margin-top: 1rem; }}
-    </style>
-</head>
-<body>
-    <div class="card">
-        <h1>Domain not registered in DockPanel</h1>
-        <p>The domain <span class="domain">{domain}</span> is not mapped to any site in DockPanel Desktop.</p>
-        <span class="badge">404 Not Found</span>
-    </div>
-</body>
-</html>"#,
-        domain = html_escape(domain)
+    let body = format!(
+        r#"The domain <span class="domain">{}</span> is not mapped to any site in DockPanel Desktop."#,
+        html_escape(domain)
     );
-    Response::builder()
-        .status(StatusCode::NOT_FOUND)
-        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(axum::body::Body::from(html))
-        .unwrap()
+    render_status_page(StatusPageOptions {
+        status: StatusCode::NOT_FOUND,
+        title: "Domain Not Registered - DockPanel",
+        heading: "Domain not registered in DockPanel",
+        subtitle: None,
+        body_html: &body,
+        badge: Some("404 Not Found"),
+        heading_color: "#f87171",
+        badge_bg: "#dc2626",
+        extra_header: None,
+    })
 }
 
 fn render_stopped_page(domain: &str) -> Response {
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{domain} - Site is Stopped</title>
-    <style>
-        body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
-        .card {{ background: #1e293b; padding: 2.5rem; border-radius: 1rem; border: 1px solid #334155; text-align: center; max-width: 500px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }}
-        h1 {{ color: #f59e0b; margin-top: 0; font-size: 1.8rem; word-break: break-all; }}
-        h2 {{ color: #fbbf24; font-size: 1.25rem; margin-top: 0.5rem; }}
-        p {{ color: #94a3b8; font-size: 1rem; line-height: 1.6; margin-top: 1rem; }}
-        .badge {{ background: #d97706; color: white; padding: 0.35rem 0.75rem; border-radius: 9999px; font-size: 0.875rem; font-weight: 600; display: inline-block; margin-top: 1rem; }}
-    </style>
-</head>
-<body>
-    <div class="card">
-        <h1>{domain}</h1>
-        <h2>Site is Stopped</h2>
-        <p>This site is currently stopped in DockPanel Desktop. Click <strong>Start Site</strong> in DockPanel to activate.</p>
-        <span class="badge">Stopped</span>
-    </div>
-</body>
-</html>"#,
-        domain = html_escape(domain)
-    );
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(axum::body::Body::from(html))
-        .unwrap()
+    let title = format!("{} - Site is Stopped", domain);
+    render_status_page(StatusPageOptions {
+        status: StatusCode::OK,
+        title: &title,
+        heading: domain,
+        subtitle: Some("Site is Stopped"),
+        body_html: "This site is currently stopped in DockPanel Desktop. Click <strong>Start Site</strong> in DockPanel to activate.",
+        badge: Some("Stopped"),
+        heading_color: "#f59e0b",
+        badge_bg: "#d97706",
+        extra_header: None,
+    })
 }
 
 fn render_error_page(status: StatusCode, title: &str, message: &str) -> Response {
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{title} - DockPanel</title>
-    <style>
-        body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }}
-        .card {{ background: #1e293b; padding: 2.5rem; border-radius: 1rem; border: 1px solid #334155; text-align: center; max-width: 500px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }}
-        h1 {{ color: #f87171; margin-top: 0; font-size: 1.5rem; }}
-        p {{ color: #94a3b8; font-size: 1rem; line-height: 1.6; }}
-    </style>
-</head>
-<body>
-    <div class="card">
-        <h1>{title}</h1>
-        <p>{message}</p>
-    </div>
-</body>
-</html>"#,
-        title = html_escape(title),
-        message = html_escape(message)
-    );
-    Response::builder()
-        .status(status)
-        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(axum::body::Body::from(html))
-        .unwrap()
+    let page_title = format!("{} - DockPanel", title);
+    let escaped_msg = html_escape(message);
+    render_status_page(StatusPageOptions {
+        status,
+        title: &page_title,
+        heading: title,
+        subtitle: None,
+        body_html: &escaped_msg,
+        badge: None,
+        heading_color: "#f87171",
+        badge_bg: "#dc2626",
+        extra_header: None,
+    })
 }
 
 fn is_hop_by_hop_or_framing_header(name: &str) -> bool {
@@ -813,14 +814,11 @@ async fn proxy_to_worker(
                 .body(axum::body::Body::from_stream(resp.bytes_stream()))
                 .unwrap()
         }
-        Err(e) => Response::builder()
-            .status(StatusCode::BAD_GATEWAY)
-            .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-            .body(axum::body::Body::from(format!(
-                "<!DOCTYPE html><html><body><h1>502 Bad Gateway</h1><p>Error connecting to worker: {}</p></body></html>",
-                html_escape(&e.to_string())
-            )))
-            .unwrap(),
+        Err(e) => render_error_page(
+            StatusCode::BAD_GATEWAY,
+            "502 Bad Gateway",
+            &format!("Error connecting to worker: {}", e),
+        ),
     }
 }
 
@@ -1022,17 +1020,20 @@ async fn route_matched_site_request(
             .unwrap_or(false);
 
         if !authorized {
-            return Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
-                .header(
+            return render_status_page(StatusPageOptions {
+                status: StatusCode::UNAUTHORIZED,
+                title: "401 Unauthorized - DockPanel",
+                heading: "401 Unauthorized",
+                subtitle: None,
+                body_html: "Authentication required.",
+                badge: Some("401 Unauthorized"),
+                heading_color: "#f87171",
+                badge_bg: "#dc2626",
+                extra_header: Some((
                     axum::http::header::WWW_AUTHENTICATE,
                     "Basic realm=\"DockPanel Protected Site\"",
-                )
-                .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-                .body(axum::body::Body::from(
-                    "<!DOCTYPE html><html><body><h1>401 Unauthorized</h1><p>Authentication required.</p></body></html>",
-                ))
-                .unwrap();
+                )),
+            });
         }
     }
 
@@ -1052,18 +1053,17 @@ async fn route_matched_site_request(
             .body(axum::body::Body::empty())
             .unwrap();
     }
-    let safe_rel = sanitize_path(&uri_path);
     let doc_root = state.effective_php_doc_root(&site);
-    let target_path = doc_root.join(&safe_rel);
-    if let (Ok(canon_root), Ok(canon_target)) = (doc_root.canonicalize(), target_path.canonicalize()) {
-        if !canon_target.starts_with(&canon_root) {
+    let target_path = match crate::files::resolve_safe_path(&doc_root, &uri_path) {
+        Ok(p) => p,
+        Err(_) => {
             return render_error_page(
                 StatusCode::FORBIDDEN,
                 "Forbidden",
                 "Access outside the site document root is not allowed.",
             );
         }
-    }
+    };
 
     let worker_port = state.get_site_worker_port(&site.domain);
 
@@ -1159,11 +1159,11 @@ async fn route_matched_site_request(
         } else if let Some(port) = worker_port {
             return proxy_to_worker(port, &path_and_query_str, req).await;
         } else {
-            return Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-                .body(axum::body::Body::from("<!DOCTYPE html><html><body><h1>404 Not Found</h1><p>No index.php or index.html found in directory.</p></body></html>"))
-                .unwrap();
+            return render_error_page(
+                StatusCode::NOT_FOUND,
+                "404 Not Found",
+                "No index.php or index.html found in directory.",
+            );
         }
     }
 
@@ -1176,11 +1176,11 @@ async fn route_matched_site_request(
     if let Some(port) = fallback_port {
         proxy_to_worker(port, &path_and_query_str, req).await
     } else {
-        Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-            .body(axum::body::Body::from("<!DOCTYPE html><html><body><h1>404 Not Found</h1><p>The requested file does not exist.</p></body></html>"))
-            .unwrap()
+        render_error_page(
+            StatusCode::NOT_FOUND,
+            "404 Not Found",
+            "The requested file does not exist.",
+        )
     }
 }
 

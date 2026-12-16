@@ -78,7 +78,7 @@ pub struct AppState {
 /// Grace period (in seconds) during which the old token remains valid after rotation.
 const TOKEN_ROTATION_GRACE_SECS: u64 = 60;
 
-/// Validate a domain name format (shared across route modules).
+/// Validate a domain name format (shared across route and service modules).
 pub fn is_valid_domain(domain: &str) -> bool {
     if domain.is_empty() || domain.len() > 253 {
         return false;
@@ -92,6 +92,15 @@ pub fn is_valid_domain(domain: &str) -> bool {
             && !part.starts_with('-')
             && !part.ends_with('-')
     }) && domain.contains('.')
+}
+
+/// Validate a domain name format, returning a descriptive error for service callers.
+pub fn validate_domain(domain: &str) -> Result<(), String> {
+    if is_valid_domain(domain) {
+        Ok(())
+    } else {
+        Err("Invalid domain format".to_string())
+    }
 }
 
 /// Validate a resource name (database, app, container, etc.).

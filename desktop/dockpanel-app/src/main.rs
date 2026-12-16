@@ -68,6 +68,35 @@ pub fn open_external_url(url: &str) -> bool {
     }
 }
 
+#[derive(Debug)]
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: impl std::fmt::Display) -> Self {
+        Self {
+            status,
+            message: message.to_string(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(serde_json::json!({ "error": self.message })),
+        )
+            .into_response()
+    }
+}
+
+fn json_err(status: StatusCode, message: impl std::fmt::Display) -> Response {
+    ApiError::new(status, message).into_response()
+}
+
 fn resolve_desktop_path(raw: &str) -> String {
     if raw.contains("dockpanel-desktop") {
         if let Some(domain) = raw.split('\\').filter(|s| !s.is_empty()).last() {
@@ -128,7 +157,7 @@ async fn get_site_handler(
     if let Some(site) = state.get_site(&id) {
         Json(site).into_response()
     } else {
-        (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response()
+        json_err(StatusCode::NOT_FOUND, "Site not found")
     }
 }
 
@@ -179,13 +208,7 @@ async fn create_site_handler(
 
     #[cfg(not(test))]
     if runtime == "node" && state::find_node_binary().is_none() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "Node.js was not found on PATH or standard install folders. Install Node.js (https://nodejs.org) and try again."
-            })),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Node.js was not found on PATH or standard install folders. Install Node.js (https://nodejs.org) and try again.");
     }
 
     match state.create_site_with_options(domain, Some(runtime), php, custom_root, app_command, proxy_port) {
@@ -690,20 +713,7 @@ async fn create_site_handler(
                 let started_site = state
                     .start_site(&site.id)
                     .unwrap_or_else(|_| state.get_site(&site.id).unwrap_or(site.clone()));
-                let active_port = state.get_router_config().active_port;
-                let ssl_port = state.get_ssl_port();
-                let url = if started_site.ssl_enabled {
-                    match ssl_port {
-                        Some(443) => format!("https://{}", started_site.domain),
-                        Some(p) => format!("https://{}:{}", started_site.domain, p),
-                        None if active_port == 80 => format!("http://{}", started_site.domain),
-                        None => format!("http://{}:{}", started_site.domain, active_port),
-                    }
-                } else if active_port == 80 {
-                    format!("http://{}", started_site.domain)
-                } else {
-                    format!("http://{}:{}", started_site.domain, active_port)
-                };
+                let url = state.format_site_url(&started_site);
                 let runtime_desc = match started_site.runtime.as_str() {
                     "node" => format!(
                         "Node.js ({})",
@@ -793,7 +803,7 @@ async fn create_site_handler(
             } else {
                 StatusCode::BAD_REQUEST
             };
-            (status, Json(serde_json::json!({ "error": err }))).into_response()
+            json_err(status, err)
         }
     }
 }
@@ -1275,11 +1285,7 @@ async fn start_site_handler(
             );
             Json(site).into_response()
         }
-        Err(err) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": err })),
-        )
-            .into_response(),
+        Err(err) => json_err(StatusCode::NOT_FOUND, err),
     }
 }
 
@@ -1299,11 +1305,7 @@ async fn stop_site_handler(
             );
             Json(site).into_response()
         }
-        Err(err) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": err })),
-        )
-            .into_response(),
+        Err(err) => json_err(StatusCode::NOT_FOUND, err),
     }
 }
 
@@ -1322,11 +1324,7 @@ async fn get_wordpress_info_handler(
         .unwrap_or_else(|_| serde_json::json!({"installed": false}));
         Json(info).into_response()
     } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "Site not found"})),
-        )
-            .into_response()
+        json_err(StatusCode::NOT_FOUND, "Site not found")
     }
 }
 
@@ -1601,18 +1599,10 @@ async fn install_wordpress_handler(
                 );
                 (StatusCode::CREATED, Json(res)).into_response()
             }
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e})),
-            )
-                .into_response(),
+            Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
     } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "Site not found"})),
-        )
-            .into_response()
+        json_err(StatusCode::NOT_FOUND, "Site not found")
     }
 }
 
@@ -1752,23 +1742,11 @@ async fn reinstall_wordpress_core_handler(
                 );
                 Json(val).into_response()
             }
-            Ok(Err(e)) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e})),
-            )
-                .into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e.to_string()})),
-            )
-                .into_response(),
+            Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+            Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         }
     } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "Site not found"})),
-        )
-            .into_response()
+        json_err(StatusCode::NOT_FOUND, "Site not found")
     }
 }
 
@@ -1787,11 +1765,7 @@ async fn wordpress_plugins_handler(
             .unwrap_or_default();
         Json(serde_json::json!(plugins)).into_response()
     } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "Site not found"})),
-        )
-            .into_response()
+        json_err(StatusCode::NOT_FOUND, "Site not found")
     }
 }
 
@@ -1810,11 +1784,7 @@ async fn wordpress_themes_handler(
             .unwrap_or_default();
         Json(serde_json::json!(themes)).into_response()
     } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "Site not found"})),
-        )
-            .into_response()
+        json_err(StatusCode::NOT_FOUND, "Site not found")
     }
 }
 
@@ -1832,11 +1802,7 @@ async fn wordpress_db_info_handler(
         ))
         .into_response()
     } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "Site not found"})),
-        )
-            .into_response()
+        json_err(StatusCode::NOT_FOUND, "Site not found")
     }
 }
 
@@ -1858,11 +1824,7 @@ async fn wordpress_features_status_handler(
         .unwrap_or_else(|_| serde_json::json!({}));
         Json(res).into_response()
     } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "Site not found"})),
-        )
-            .into_response()
+        json_err(StatusCode::NOT_FOUND, "Site not found")
     }
 }
 
@@ -1885,19 +1847,11 @@ async fn switch_site_php_handler(
         .filter(|v| !v.is_empty());
 
     let Some(ver) = version else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "PHP version is required"})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "PHP version is required");
     };
 
     if state::find_php_binary_exact(ver).is_none() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": format!("PHP {} is not installed. Click Install PHP {} first.", ver, ver)})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, format!("PHP {} is not installed. Click Install PHP {} first.", ver, ver));
     }
 
     match state.update_site_php_version(&id, ver) {
@@ -1912,11 +1866,7 @@ async fn switch_site_php_handler(
             );
             Json(site).into_response()
         }
-        Err(err) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": err})),
-        )
-            .into_response(),
+        Err(err) => json_err(StatusCode::NOT_FOUND, err),
     }
 }
 
@@ -1925,7 +1875,7 @@ async fn site_app_status_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let ports = state.get_site_worker_ports(&site.domain);
     let port = ports.first().copied();
@@ -1961,7 +1911,7 @@ async fn site_app_restart_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let _ = state.stop_site(&site.id);
     match state.start_site(&site.id) {
@@ -1971,7 +1921,7 @@ async fn site_app_restart_handler(
             "port": state.get_site_worker_port(&updated.domain),
         }))
         .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
@@ -1980,7 +1930,7 @@ async fn site_app_logs_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let log_path = state.app_log_path(&site.domain);
     let content = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -2003,11 +1953,7 @@ async fn switch_site_runtime_handler(
     if runtime == "php" {
         if let Some(ver) = php_version {
             if state::find_php_binary_exact(ver).is_none() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": format!("PHP {} is not installed. Click Install PHP {} first.", ver, ver)})),
-                )
-                    .into_response();
+                return json_err(StatusCode::BAD_REQUEST, format!("PHP {} is not installed. Click Install PHP {} first.", ver, ver));
             }
         }
     }
@@ -2024,11 +1970,7 @@ async fn switch_site_runtime_handler(
             );
             Json(site).into_response()
         }
-        Err(err) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": err})),
-        )
-            .into_response(),
+        Err(err) => json_err(StatusCode::NOT_FOUND, err),
     }
 }
 
@@ -2043,14 +1985,10 @@ async fn php_install_handler(
         .unwrap_or("")
         .to_string();
 
-    const ALLOWED: &[&str] = &["8.6", "8.5", "8.4", "8.3", "8.2", "8.1", "8.0", "7.4"];
-    if !ALLOWED.contains(&version.as_str()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": format!("Unsupported PHP version: {}", version)})),
-        )
-            .into_response();
-    }
+    let version = match frameworks::validate_php_version(&version) {
+        Ok(v) => v,
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+    };
 
     let install_id = uuid::Uuid::new_v4().to_string();
     state.push_php_install_step(
@@ -2091,20 +2029,6 @@ async fn php_install_handler(
             return;
         }
 
-        let Some(base_dir) = state::dockpanel_php_dir() else {
-            bg_state.push_php_install_step(
-                &bg_id,
-                serde_json::json!({
-                    "step": "complete",
-                    "label": "Could not determine USERPROFILE directory",
-                    "status": "error"
-                }),
-                true,
-            );
-            return;
-        };
-
-        let target_dir = base_dir.join(format!("php{}", bg_ver));
         bg_state.push_php_install_step(
             &bg_id,
             serde_json::json!({
@@ -2124,84 +2048,9 @@ async fn php_install_handler(
             false,
         );
 
-        const PS_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$ver = $env:DP_PHP_VER
-$dest = $env:DP_PHP_DEST
-$zipPath = Join-Path $env:TEMP "dockpanel_php_$ver.zip"
-
-$downloadUrl = $null
-try {
-    $releases = Invoke-RestMethod -Uri 'https://windows.php.net/downloads/releases/releases.json' -TimeoutSec 20
-    $entry = $releases.$ver
-    if ($entry) {
-        $buildProp = $entry.PSObject.Properties | Where-Object { $_.Name -match '^(nts|ts)-vs\d+-x64$' } | Sort-Object Name | Select-Object -First 1
-        if ($buildProp -and $buildProp.Value.zip.path) {
-            $downloadUrl = 'https://windows.php.net/downloads/releases/' + $buildProp.Value.zip.path
-        }
-    }
-} catch {}
-
-if (-not $downloadUrl) {
-    $archHtml = (Invoke-WebRequest -Uri 'https://windows.php.net/downloads/releases/archives/' -TimeoutSec 20 -UseBasicParsing).Content
-    $escapedVer = [regex]::Escape($ver)
-    $matches = [regex]::Matches($archHtml, "php-$escapedVer\.\d+(?:-nts)?-Win32-v[sc]\d+-x64\.zip") | ForEach-Object { $_.Value } | Sort-Object -Descending -Unique
-    $picked = $matches | Select-Object -First 1
-    if ($picked) {
-        $downloadUrl = 'https://windows.php.net/downloads/releases/archives/' + $picked
-    }
-}
-
-if (-not $downloadUrl) {
-    throw "Could not find an official Windows x64 release package for PHP $ver on windows.php.net."
-}
-
-Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -TimeoutSec 180 -UseBasicParsing
-New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Expand-Archive -LiteralPath $zipPath -DestinationPath $dest -Force
-Remove-Item -Force -LiteralPath $zipPath -ErrorAction SilentlyContinue
-
-$devIni = Join-Path $dest 'php.ini-development'
-$targetIni = Join-Path $dest 'php.ini'
-if ((Test-Path -LiteralPath $devIni) -and -not (Test-Path -LiteralPath $targetIni)) {
-    $ini = Get-Content -Raw -LiteralPath $devIni
-    $ini = $ini -replace ';extension_dir = "ext"', 'extension_dir = "ext"'
-    foreach ($ext in @('curl','fileinfo','gd','mbstring','mysqli','openssl','pdo_mysql','pdo_sqlite','sqlite3','zip')) {
-        $ini = $ini -replace ";extension=$ext", "extension=$ext"
-    }
-    Set-Content -LiteralPath $targetIni -Value $ini -Encoding ASCII
-}
-
-$phpExe = Join-Path $dest 'php.exe'
-if (-not (Test-Path -LiteralPath $phpExe)) {
-    throw "php.exe was not found after extraction in $dest"
-}
-Write-Output $phpExe
-"#;
-
-        let env_ver = bg_ver.clone();
-        let env_dest = target_dir.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            #[cfg(windows)]
-            use std::os::windows::process::CommandExt;
-            #[cfg(windows)]
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-            let mut cmd = std::process::Command::new("powershell.exe");
-            cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_SCRIPT])
-                .env("DP_PHP_VER", &env_ver)
-                .env("DP_PHP_DEST", &env_dest);
-            #[cfg(windows)]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.output()
-        })
-        .await;
-
-        match result {
-            Ok(Ok(out)) if out.status.success() => {
-                let exe_out = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                state::invalidate_php_binary_cache();
+        match frameworks::ensure_php_version_installed(&bg_ver, |_, _, _, _| {}).await {
+            Ok(exe_path) => {
+                let exe_out = exe_path.to_string_lossy().to_string();
                 let _ = bg_state.sync_agent_exposure();
                 bg_state.record_event(
                     "install_php",
@@ -2230,10 +2079,7 @@ Write-Output $phpExe
                     true,
                 );
             }
-            Ok(Ok(out)) => {
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let msg = if !stderr.is_empty() { stderr } else { stdout };
+            Err(msg) => {
                 bg_state.record_event(
                     "install_php_error",
                     "runtime",
@@ -2259,17 +2105,6 @@ Write-Output $phpExe
                         "label": format!("PHP {} installation failed", bg_ver),
                         "status": "error",
                         "message": msg
-                    }),
-                    true,
-                );
-            }
-            _ => {
-                bg_state.push_php_install_step(
-                    &bg_id,
-                    serde_json::json!({
-                        "step": "complete",
-                        "label": format!("Failed to spawn PHP {} installer process", bg_ver),
-                        "status": "error"
                     }),
                     true,
                 );
@@ -2575,11 +2410,7 @@ async fn php_extension_install_handler(
         .map(str::trim)
         .unwrap_or("");
     if version.is_empty() || extension.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Both version and extension are required"})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Both version and extension are required");
     }
     match set_php_extension_enabled(version, extension, true) {
         Ok(ini_path) => {
@@ -2595,11 +2426,7 @@ async fn php_extension_install_handler(
             Json(serde_json::json!({"ok": true, "extension": extension, "ini_path": ini_path}))
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": e})),
-        )
-            .into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -2618,11 +2445,7 @@ async fn php_extension_disable_handler(
         .map(str::trim)
         .unwrap_or("");
     if version.is_empty() || extension.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Both version and extension are required"})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Both version and extension are required");
     }
     match set_php_extension_enabled(version, extension, false) {
         Ok(ini_path) => {
@@ -2638,11 +2461,7 @@ async fn php_extension_disable_handler(
             Json(serde_json::json!({"ok": true, "extension": extension, "ini_path": ini_path}))
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": e})),
-        )
-            .into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -2724,7 +2543,7 @@ async fn site_health_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let port = state.get_router_config().active_port;
     let start = std::time::Instant::now();
@@ -2768,7 +2587,7 @@ async fn site_health_summary_handler(
         }))
         .into_response()
     } else {
-        (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response()
+        json_err(StatusCode::NOT_FOUND, "Site not found")
     }
 }
 
@@ -2790,7 +2609,7 @@ async fn toggle_site_handler(
             );
             Json(site).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -2812,7 +2631,7 @@ async fn rename_site_handler(
             );
             Json(site).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -2824,8 +2643,8 @@ async fn clone_site_preview_handler(
     let res = tokio::task::spawn_blocking(move || st.preview_clone_site(&id)).await;
     match res {
         Ok(Ok(preview)) => Json(preview).into_response(),
-        Ok(Err(e)) => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -2898,8 +2717,8 @@ async fn clone_site_handler(
             );
             Json(result).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -2913,13 +2732,13 @@ async fn update_site_limits_handler(
     let php_workers = payload.get("php_max_workers").and_then(|v| v.as_i64()).map(|n| n as i32);
     match state.update_site_limits(&id, max_upload, php_memory, php_workers) {
         Ok(site) => Json(site).into_response(),
-        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::NOT_FOUND, e),
     }
 }
 
 async fn site_env_get_handler(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let env_path = state.site_dir(&site).join(".env");
     let mut vars = Vec::new();
@@ -2943,7 +2762,7 @@ async fn site_env_put_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let env_path = state.site_dir(&site).join(".env");
     let mut lines = Vec::new();
@@ -2970,7 +2789,7 @@ async fn site_redirects_get_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     Json(serde_json::json!({"redirects": site.redirects})).into_response()
 }
@@ -2989,7 +2808,7 @@ async fn site_redirects_add_handler(
         .unwrap_or("301");
     match state.add_site_redirect(&id, source, target, redirect_type) {
         Ok(redirects) => Json(serde_json::json!({"ok": true, "redirects": redirects})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3001,7 +2820,7 @@ async fn site_redirects_remove_handler(
     let source = payload.get("source").and_then(|v| v.as_str()).unwrap_or("");
     match state.remove_site_redirect(&id, source) {
         Ok(redirects) => Json(serde_json::json!({"ok": true, "redirects": redirects})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3010,7 +2829,7 @@ async fn site_aliases_get_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     Json(serde_json::json!({"aliases": site.aliases})).into_response()
 }
@@ -3023,7 +2842,7 @@ async fn site_aliases_add_handler(
     let alias = payload.get("alias").and_then(|v| v.as_str()).unwrap_or("");
     match state.add_site_alias(&id, alias) {
         Ok(aliases) => Json(serde_json::json!({"ok": true, "aliases": aliases})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3035,7 +2854,7 @@ async fn site_aliases_remove_handler(
     let alias = payload.get("alias").and_then(|v| v.as_str()).unwrap_or("");
     match state.remove_site_alias(&id, alias) {
         Ok(aliases) => Json(serde_json::json!({"ok": true, "aliases": aliases})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3044,7 +2863,7 @@ async fn site_pass_protect_get_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     if let Some((user, _hash)) = state.get_site_pass_protect(&site.domain) {
         Json(serde_json::json!({"paths": ["/"], "users": [user]})).into_response()
@@ -3059,13 +2878,13 @@ async fn site_pass_protect_add_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let user = payload.get("username").and_then(|v| v.as_str()).unwrap_or("admin");
     let pass = payload.get("password").and_then(|v| v.as_str()).unwrap_or("");
     match state.set_site_pass_protect(&site.domain, true, Some(user), Some(pass)) {
         Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3074,11 +2893,11 @@ async fn site_pass_protect_remove_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     match state.set_site_pass_protect(&site.domain, false, None, None) {
         Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3095,12 +2914,12 @@ async fn files_list_handler(
     Query(q): Query<FilePathQuery>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     match files::list_dir(&site_dir, q.path.as_deref().unwrap_or(".")) {
         Ok(entries) => Json(entries).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3110,12 +2929,12 @@ async fn files_tree_handler(
     Query(q): Query<FilePathQuery>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     match files::list_tree(&site_dir, q.path.as_deref().unwrap_or(".")) {
         Ok(items) => Json(items).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3125,12 +2944,12 @@ async fn files_read_handler(
     Query(q): Query<FilePathQuery>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     match files::read_file_content(&site_dir, q.path.as_deref().unwrap_or("")) {
         Ok(content) => Json(serde_json::json!({"content": content})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3140,14 +2959,14 @@ async fn files_write_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
     let content = payload.get("content").and_then(|v| v.as_str()).unwrap_or("");
     let site_dir = state.site_dir(&site);
     match files::write_file_content(&site_dir, path, content) {
         Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3158,7 +2977,7 @@ async fn files_upload_handler(
 ) -> Response {
     use base64::Engine as _;
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let dir_rel = payload.get("path").and_then(|v| v.as_str()).unwrap_or(".");
     let filename = payload
@@ -3173,26 +2992,18 @@ async fn files_upload_handler(
         || filename.contains('\\')
         || filename.contains('\0')
     {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Invalid filename"}))).into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Invalid filename");
     }
     let content_b64 = payload.get("content").and_then(|v| v.as_str()).unwrap_or("");
     let decoded = match base64::engine::general_purpose::STANDARD.decode(content_b64) {
         Ok(bytes) => bytes,
         Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": format!("Invalid base64 upload content: {e}")})),
-            )
-                .into_response();
+            return json_err(StatusCode::BAD_REQUEST, format!("Invalid base64 upload content: {e}"));
         }
     };
     const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
     if decoded.len() > MAX_UPLOAD_BYTES {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(serde_json::json!({"error": "Uploaded file exceeds 100 MB limit"})),
-        )
-            .into_response();
+        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "Uploaded file exceeds 100 MB limit");
     }
     let clean_dir = dir_rel.trim().trim_matches(['/', '\\']);
     let rel_target = if clean_dir.is_empty() || clean_dir == "." {
@@ -3214,8 +3025,8 @@ async fn files_upload_handler(
     .await;
     match res {
         Ok(Ok(size)) => Json(serde_json::json!({"ok": true, "path": rel_target, "size": size})).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -3225,7 +3036,7 @@ async fn files_create_handler(
     Query(q): Query<FilePathQuery>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     match files::create_entry(
@@ -3234,7 +3045,7 @@ async fn files_create_handler(
         q.entry_type.as_deref().unwrap_or("file"),
     ) {
         Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3244,14 +3055,14 @@ async fn files_rename_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let from = payload.get("from").and_then(|v| v.as_str()).unwrap_or("");
     let to = payload.get("to").and_then(|v| v.as_str()).unwrap_or("");
     let site_dir = state.site_dir(&site);
     match files::rename_entry(&site_dir, from, to) {
         Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3261,12 +3072,12 @@ async fn files_delete_handler(
     Query(q): Query<FilePathQuery>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     match files::delete_entry(&site_dir, q.path.as_deref().unwrap_or("")) {
         Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3276,7 +3087,7 @@ async fn files_delete_batch_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     if let Some(paths) = payload.get("paths").and_then(|v| v.as_array()) {
@@ -3294,7 +3105,7 @@ async fn files_copy_or_move_handler(
     move_items: bool,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dest = payload
@@ -3310,7 +3121,7 @@ async fn files_copy_or_move_handler(
         .unwrap_or_default();
     match files::copy_or_move(&site_dir, &sources, dest, move_items) {
         Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3320,7 +3131,7 @@ async fn files_compress_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let sources: Vec<String> = payload
@@ -3346,8 +3157,8 @@ async fn files_compress_handler(
             );
             Json(serde_json::json!({ "ok": true, "archive": archive })).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -3357,7 +3168,7 @@ async fn files_extract_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let archive = payload.get("archive").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -3377,8 +3188,8 @@ async fn files_extract_handler(
             );
             Json(serde_json::json!({ "ok": true })).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -3388,20 +3199,20 @@ async fn files_download_handler(
     Query(q): Query<FilePathQuery>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let rel = q.path.as_deref().unwrap_or("");
     let Ok(target) = files::resolve_safe_path(&site_dir, rel) else {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Invalid path"}))).into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Invalid path");
     };
     let meta = match tokio::fs::metadata(&target).await {
         Ok(m) if m.is_file() => m,
-        _ => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "File not found"}))).into_response(),
+        _ => return json_err(StatusCode::NOT_FOUND, "File not found"),
     };
     let file = match tokio::fs::File::open(&target).await {
         Ok(f) => f,
-        Err(_) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "File not found"}))).into_response(),
+        Err(_) => return json_err(StatusCode::NOT_FOUND, "File not found"),
     };
     let raw_filename = target
         .file_name()
@@ -3461,7 +3272,7 @@ async fn wordpress_toggle_feature_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -3494,8 +3305,8 @@ async fn wordpress_toggle_feature_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -3505,7 +3316,7 @@ async fn wordpress_maintenance_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let enabled = payload.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -3521,7 +3332,7 @@ async fn wordpress_maintenance_handler(
             );
             Json(res).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -3531,7 +3342,7 @@ async fn wordpress_setup_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -3576,8 +3387,8 @@ async fn wordpress_setup_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -3586,7 +3397,7 @@ async fn wordpress_clear_cache_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -3608,8 +3419,8 @@ async fn wordpress_clear_cache_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -4038,7 +3849,7 @@ async fn desktop_open_folder_handler(
     let domain = match validate_site_domain_param(raw_domain) {
         Ok(d) => d,
         Err(e) => {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response();
+            return json_err(StatusCode::BAD_REQUEST, e);
         }
     };
 
@@ -4056,11 +3867,7 @@ async fn desktop_open_folder_handler(
             .arg(&site_dir)
             .spawn()
         {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": format!("Failed to launch Explorer: {}", e)})),
-            )
-                .into_response();
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to launch Explorer: {}", e));
         }
     }
 
@@ -4132,7 +3939,7 @@ async fn desktop_open_vscode_handler(
     let domain = match validate_site_domain_param(raw_domain) {
         Ok(d) => d,
         Err(e) => {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response();
+            return json_err(StatusCode::BAD_REQUEST, e);
         }
     };
 
@@ -4149,24 +3956,14 @@ async fn desktop_open_vscode_handler(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         let Some(code_exe) = resolve_vscode_binary() else {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "VS Code executable ('Code.exe' / 'code') was not found. Install VS Code or enable 'Add to PATH'."
-                })),
-            )
-                .into_response();
+            return json_err(StatusCode::BAD_REQUEST, "VS Code executable ('Code.exe' / 'code') was not found. Install VS Code or enable 'Add to PATH'.");
         };
         if let Err(e) = std::process::Command::new(&code_exe)
             .arg(&site_dir)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
         {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": format!("Failed to open VS Code: {}", e)})),
-            )
-                .into_response();
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open VS Code: {}", e));
         }
     }
 
@@ -4261,16 +4058,8 @@ async fn desktop_migrate_db_storage_handler(State(state): State<Arc<AppState>>) 
             }))
             .into_response()
         }
-        Ok(Err(e)) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -4340,11 +4129,7 @@ async fn desktop_pick_folder_handler(
             .into_response()
         }
         Ok(None) => Json(serde_json::json!({ "cancelled": true })).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
@@ -4938,11 +4723,7 @@ async fn desktop_inspect_folder_handler(
         .trim()
         .to_string();
     if raw.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "path is required" })),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "path is required");
     }
     let st_clone = state.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -5039,11 +4820,7 @@ async fn desktop_scan_db_files_handler(
             Ok(Some(chosen)) => chosen,
             Ok(None) => return Json(serde_json::json!({ "cancelled": true })).into_response(),
             Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response();
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, e);
             }
         }
     } else {
@@ -5052,13 +4829,7 @@ async fn desktop_scan_db_files_handler(
 
     let target_dir = PathBuf::from(&scan_dir_str);
     if !target_dir.is_dir() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": format!("Directory '{}' does not exist", scan_dir_str)
-            })),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, format!("Directory '{}' does not exist", scan_dir_str));
     }
 
     let st_clone = state.clone();
@@ -5230,16 +5001,12 @@ async fn wordpress_import_database_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Site not found" })),
-        )
-            .into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
 
     let (filename, raw_bytes) = match read_uploaded_or_local_db_bytes(&state, &site, &payload) {
         Ok(v) => v,
-        Err((status, msg)) => return (status, Json(serde_json::json!({ "error": msg }))).into_response(),
+        Err((status, msg)) => return json_err(status, msg),
     };
 
     let lower_fn = filename.to_ascii_lowercase();
@@ -5247,20 +5014,7 @@ async fn wordpress_import_database_handler(
         || lower_fn.ends_with(".db")
         || raw_bytes.starts_with(b"SQLite format 3\0");
 
-    let active_port = state.get_router_config().active_port;
-    let ssl_port = state.get_ssl_port();
-    let default_target_url = if site.ssl_enabled {
-        match ssl_port {
-            Some(443) => format!("https://{}", site.domain),
-            Some(p) => format!("https://{}:{}", site.domain, p),
-            None if active_port == 80 => format!("http://{}", site.domain),
-            None => format!("http://{}:{}", site.domain, active_port),
-        }
-    } else if active_port == 80 {
-        format!("http://{}", site.domain)
-    } else {
-        format!("http://{}:{}", site.domain, active_port)
-    };
+    let default_target_url = state.format_site_url(&site);
 
     let target_url = payload
         .get("target_url")
@@ -5664,11 +5418,7 @@ async fn wordpress_import_database_handler(
     if !looks_sqlite && state.get_mariadb_port().is_none() {
         if mariadb::find_mariadbd_binary().is_none() {
             if let Err(e) = mariadb::install_mariadb_with_progress(|_, _, _, _| {}).await {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": format!("MariaDB auto-install failed: {}", e) })),
-                )
-                    .into_response();
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("MariaDB auto-install failed: {}", e));
             }
         }
         let start_res = tokio::task::spawn_blocking({
@@ -5679,18 +5429,10 @@ async fn wordpress_import_database_handler(
         match start_res {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": format!("Failed starting MariaDB: {}", e) })),
-                )
-                    .into_response();
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Failed starting MariaDB: {}", e));
             }
             Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e.to_string() })),
-                )
-                    .into_response();
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
             }
         }
     }
@@ -5781,16 +5523,12 @@ async fn site_import_database_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Site not found" })),
-        )
-            .into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
 
     let (filename, raw_bytes) = match read_uploaded_or_local_db_bytes(&state, &site, &payload) {
         Ok(v) => v,
-        Err((status, msg)) => return (status, Json(serde_json::json!({ "error": msg }))).into_response(),
+        Err((status, msg)) => return json_err(status, msg),
     };
 
     let source_domain_opt = payload
@@ -5852,7 +5590,7 @@ async fn site_import_database_handler(
             if rollback_on_failure {
                 state.unregister_site_keep_files(&rollback_id);
             }
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response();
+            return json_err(StatusCode::BAD_REQUEST, e);
         }
     };
 
@@ -6092,7 +5830,7 @@ async fn site_import_database_handler(
     if !is_sqlite && state.get_mariadb_port().is_none() {
         if mariadb::find_mariadbd_binary().is_none() {
             if let Err(e) = mariadb::install_mariadb_with_progress(|_, _, _, _| {}).await {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, e);
             }
         }
         let st_start = state.clone();
@@ -6101,7 +5839,7 @@ async fn site_import_database_handler(
             .map_err(|e| e.to_string())
             .and_then(|r| r.map(|_| ()))
         {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, e);
         }
     }
 
@@ -6147,7 +5885,7 @@ async fn site_import_database_handler(
                     .into_response(),
             }
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6156,7 +5894,7 @@ async fn site_git_status_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Site not found" }))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let st = tokio::task::spawn_blocking(move || git_repo::get_status(&site_dir))
@@ -6185,7 +5923,7 @@ async fn site_git_init_handler(
     Json(req): Json<git_repo::GitInitRequest>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Site not found" }))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -6194,8 +5932,8 @@ async fn site_git_init_handler(
             state.record_event("git_init", "site", &dom, "Initialized Git Repository", &output, "success");
             Json(serde_json::json!({ "ok": true, "status": status, "output": output })).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6205,7 +5943,7 @@ async fn site_git_connect_handler(
     Json(req): Json<git_repo::GitConnectRequest>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Site not found" }))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -6214,8 +5952,8 @@ async fn site_git_connect_handler(
             state.record_event("git_connect", "site", &dom, "Connected Git Repository", &output, "success");
             Json(serde_json::json!({ "ok": true, "status": status, "output": output })).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6225,7 +5963,7 @@ async fn site_git_pull_handler(
     Json(req): Json<git_repo::GitPullRequest>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Site not found" }))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -6234,8 +5972,8 @@ async fn site_git_pull_handler(
             state.record_event("git_pull", "site", &dom, "Git Pull Completed", &output, "success");
             Json(serde_json::json!({ "ok": true, "status": status, "output": output })).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6245,7 +5983,7 @@ async fn site_git_commit_push_handler(
     Json(req): Json<git_repo::GitCommitPushRequest>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Site not found" }))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -6254,8 +5992,8 @@ async fn site_git_commit_push_handler(
             state.record_event("git_commit_push", "site", &dom, "Git Commit/Push Completed", &output, "success");
             Json(serde_json::json!({ "ok": true, "status": status, "output": output })).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6264,7 +6002,7 @@ async fn site_git_disconnect_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Site not found" }))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -6273,8 +6011,8 @@ async fn site_git_disconnect_handler(
             state.record_event("git_disconnect", "site", &dom, "Disconnected Git Remote", "Removed origin remote", "info");
             Json(serde_json::json!({ "ok": true, "status": status })).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6284,7 +6022,7 @@ async fn wordpress_reset_admin_password_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let new_pw = payload
         .get("password")
@@ -6315,8 +6053,8 @@ async fn wordpress_reset_admin_password_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6325,7 +6063,7 @@ async fn wordpress_optimize_db_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let mdb_port = state.get_mariadb_port();
@@ -6343,8 +6081,8 @@ async fn wordpress_optimize_db_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6354,7 +6092,7 @@ async fn wordpress_plugin_action_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let version = payload.get("version").and_then(|v| v.as_str()).map(String::from);
@@ -6389,8 +6127,8 @@ async fn wordpress_plugin_action_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6400,7 +6138,7 @@ async fn wordpress_theme_action_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let version = payload.get("version").and_then(|v| v.as_str()).map(String::from);
@@ -6435,8 +6173,8 @@ async fn wordpress_theme_action_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6446,7 +6184,7 @@ async fn wordpress_harden_handler(
     payload: Option<Json<serde_json::Value>>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let fixes: Vec<String> = payload
         .and_then(|Json(v)| v.get("fixes").and_then(|a| a.as_array()).cloned())
@@ -6471,7 +6209,7 @@ async fn wordpress_harden_handler(
             );
             Json(serde_json::Value::Array(results)).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -6480,7 +6218,7 @@ async fn wordpress_vuln_scan_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -6503,8 +6241,8 @@ async fn wordpress_vuln_scan_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6513,12 +6251,12 @@ async fn wordpress_security_check_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     match wordpress::check_wp_security(&site_dir) {
         Ok(val) => Json(val).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -6527,7 +6265,7 @@ async fn wordpress_hardening_history_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     Json(serde_json::Value::Array(wordpress::get_hardening_history(&site_dir))).into_response()
@@ -6538,7 +6276,7 @@ async fn wordpress_update_handler(
     Path((id, target)): Path<(String, String)>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -6562,8 +6300,8 @@ async fn wordpress_update_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6573,7 +6311,7 @@ async fn wordpress_update_safe_handler(
     payload: Option<Json<serde_json::Value>>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let target = payload
         .and_then(|Json(v)| v.get("target").and_then(|s| s.as_str()).map(String::from))
@@ -6601,8 +6339,8 @@ async fn wordpress_update_safe_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6672,14 +6410,14 @@ async fn wordpress_bulk_update_handler(
 
 async fn site_stats_handler(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     Json(state.get_site_traffic_stats(&site.domain)).into_response()
 }
 
 async fn site_bandwidth_handler(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let stats = state.get_site_traffic_stats(&site.domain);
     let bytes = stats["bytes_sent"].as_u64().unwrap_or(0);
@@ -6696,7 +6434,7 @@ async fn wordpress_integrity_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let result = wordpress::check_wp_integrity(&site_dir).await;
@@ -6709,7 +6447,7 @@ async fn wordpress_cli_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let command = payload
         .get("command")
@@ -6718,7 +6456,7 @@ async fn wordpress_cli_handler(
         .trim()
         .to_string();
     if command.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Command is required"}))).into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Command is required");
     }
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -6747,20 +6485,7 @@ async fn wordpress_cli_handler(
 }
 
 fn desktop_site_base_url(state: &AppState, site: &state::LocalSite) -> String {
-    let active_port = state.get_router_config().active_port;
-    let ssl_port = state.get_ssl_port();
-    if site.ssl_enabled {
-        match ssl_port {
-            Some(443) => format!("https://{}", site.domain),
-            Some(p) => format!("https://{}:{}", site.domain, p),
-            None if active_port == 80 => format!("http://{}", site.domain),
-            None => format!("http://{}:{}", site.domain, active_port),
-        }
-    } else if active_port == 80 {
-        format!("http://{}", site.domain)
-    } else {
-        format!("http://{}:{}", site.domain, active_port)
-    }
+    state.format_site_url(site)
 }
 
 async fn wordpress_scan_all_handler(State(state): State<Arc<AppState>>) -> Response {
@@ -6800,7 +6525,7 @@ async fn wordpress_search_replace_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let search = payload.get("search").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let replace = payload.get("replace").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -6828,8 +6553,8 @@ async fn wordpress_search_replace_handler(
             }
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6838,7 +6563,7 @@ async fn wordpress_mitigate_vulns_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let dom = site.domain.clone();
@@ -6863,8 +6588,8 @@ async fn wordpress_mitigate_vulns_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6874,7 +6599,7 @@ async fn wordpress_change_db_password_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let new_password = payload
         .get("new_password")
@@ -6901,8 +6626,8 @@ async fn wordpress_change_db_password_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6911,7 +6636,7 @@ async fn wordpress_sso_login_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let base_url = desktop_site_base_url(&state, &site);
@@ -6935,8 +6660,8 @@ async fn wordpress_sso_login_handler(
             );
             Json(val).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -6951,13 +6676,13 @@ async fn wordpress_get_debug_log_handler(
     Query(q): Query<WpDebugLogQuery>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let lines = q.lines.unwrap_or(200);
     match wordpress::read_debug_log_wp(&site_dir, lines) {
         Ok(val) => Json(val).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -6966,12 +6691,12 @@ async fn wordpress_clear_debug_log_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     match wordpress::clear_debug_log_wp(&site_dir) {
         Ok(val) => Json(val).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -6989,30 +6714,18 @@ async fn wordpress_wporg_search_handler(Query(query): Query<DesktopWpOrgSearchQu
         .trim()
         .to_ascii_lowercase();
     if kind != "plugin" && kind != "theme" {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "kind must be 'plugin' or 'theme'"})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "kind must be 'plugin' or 'theme'");
     }
     let q = query.q.as_deref().unwrap_or("").trim();
     if q.len() > 100 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Search query too long"})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Search query too long");
     }
     let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .user_agent("DockPanel-Desktop/2.260")
         .build()
     else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "Failed to build HTTP client"})),
-        )
-            .into_response();
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to build HTTP client");
     };
     let mut url = match reqwest::Url::parse(if kind == "theme" {
         "https://api.wordpress.org/themes/info/1.2/"
@@ -7021,11 +6734,7 @@ async fn wordpress_wporg_search_handler(Query(query): Query<DesktopWpOrgSearchQu
     }) {
         Ok(u) => u,
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e.to_string()})),
-            )
-                .into_response();
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
         }
     };
     {
@@ -7041,28 +6750,16 @@ async fn wordpress_wporg_search_handler(Query(query): Query<DesktopWpOrgSearchQu
     let resp = match client.get(url).send().await {
         Ok(r) if r.status().is_success() => r,
         Ok(_) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({"error": "WordPress.org directory search failed"})),
-            )
-                .into_response();
+            return json_err(StatusCode::BAD_GATEWAY, "WordPress.org directory search failed");
         }
         Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({"error": format!("WordPress.org API unreachable: {e}")})),
-            )
-                .into_response();
+            return json_err(StatusCode::BAD_GATEWAY, format!("WordPress.org API unreachable: {e}"));
         }
     };
     let raw: serde_json::Value = match resp.json().await {
         Ok(v) => v,
         Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({"error": format!("Invalid WordPress.org response: {e}")})),
-            )
-                .into_response();
+            return json_err(StatusCode::BAD_GATEWAY, format!("Invalid WordPress.org response: {e}"));
         }
     };
     let list_key = if kind == "theme" { "themes" } else { "plugins" };
@@ -7114,33 +6811,21 @@ async fn wordpress_wporg_versions_handler(Query(query): Query<DesktopWpOrgVersio
         .trim()
         .to_ascii_lowercase();
     if kind != "plugin" && kind != "theme" {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "kind must be 'plugin' or 'theme'"})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "kind must be 'plugin' or 'theme'");
     }
     let slug = query.slug.trim();
     if slug.is_empty()
         || slug.len() > 128
         || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Invalid plugin/theme slug"})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Invalid plugin/theme slug");
     }
     let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .user_agent("DockPanel-Desktop/2.260")
         .build()
     else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "Failed to build HTTP client"})),
-        )
-            .into_response();
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed to build HTTP client");
     };
     let url = if kind == "theme" {
         format!("https://api.wordpress.org/themes/info/1.2/?action=theme_information&request[slug]={slug}&request[fields][versions]=true")
@@ -7150,28 +6835,16 @@ async fn wordpress_wporg_versions_handler(Query(query): Query<DesktopWpOrgVersio
     let resp = match client.get(&url).send().await {
         Ok(r) if r.status().is_success() => r,
         Ok(_) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error": "Not found in WordPress.org directory"})),
-            )
-                .into_response();
+            return json_err(StatusCode::NOT_FOUND, "Not found in WordPress.org directory");
         }
         Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({"error": format!("WordPress.org API unreachable: {e}")})),
-            )
-                .into_response();
+            return json_err(StatusCode::BAD_GATEWAY, format!("WordPress.org API unreachable: {e}"));
         }
     };
     let raw: serde_json::Value = match resp.json().await {
         Ok(v) => v,
         Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({"error": format!("Invalid WordPress.org response: {e}")})),
-            )
-                .into_response();
+            return json_err(StatusCode::BAD_GATEWAY, format!("Invalid WordPress.org response: {e}"));
         }
     };
     let mut versions: Vec<String> = raw
@@ -7205,7 +6878,7 @@ async fn list_backups_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let sid = site.id.clone();
     let dom = site.domain.clone();
@@ -7220,7 +6893,7 @@ async fn create_backup_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let site_dir = state.site_dir(&site);
     let backup_id = uuid::Uuid::new_v4().to_string();
@@ -7302,11 +6975,11 @@ async fn restore_backup_handler(
     Path((id, bid)): Path<(String, String)>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let archive_path = match backups::resolve_backup_file(&site.domain, &bid) {
         Ok(p) => p,
-        Err(e) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => return json_err(StatusCode::NOT_FOUND, e),
     };
     let site_dir = state.site_dir(&site);
     let restore_id = uuid::Uuid::new_v4().to_string();
@@ -7381,24 +7054,20 @@ async fn download_backup_handler(
     Path((id, bid)): Path<(String, String)>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let archive_path = match backups::resolve_backup_file(&site.domain, &bid) {
         Ok(p) => p,
-        Err(e) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => return json_err(StatusCode::NOT_FOUND, e),
     };
     let meta = match tokio::fs::metadata(&archive_path).await {
         Ok(m) if m.is_file() => m,
-        _ => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Backup file missing"}))).into_response(),
+        _ => return json_err(StatusCode::NOT_FOUND, "Backup file missing"),
     };
     let file = match tokio::fs::File::open(&archive_path).await {
         Ok(f) => f,
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e.to_string()})),
-            )
-                .into_response()
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
         }
     };
     let fname = archive_path
@@ -7423,11 +7092,11 @@ async fn delete_backup_handler(
     Path((id, bid)): Path<(String, String)>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let archive_path = match backups::resolve_backup_file(&site.domain, &bid) {
         Ok(p) => p,
-        Err(e) => return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => return json_err(StatusCode::NOT_FOUND, e),
     };
     match std::fs::remove_file(&archive_path) {
         Ok(()) => {
@@ -7442,11 +7111,7 @@ async fn delete_backup_handler(
             );
             Json(serde_json::json!({"ok": true})).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -7515,13 +7180,7 @@ async fn create_database_handler(
         let port = match state.get_mariadb_port().ok_or(()).or_else(|_| state.start_mariadb().map_err(|_| ())) {
             Ok(p) => p,
             Err(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "MariaDB is not installed or running. Install MariaDB in Settings -> PHP & Services or use SQLite."
-                    })),
-                )
-                    .into_response();
+                return json_err(StatusCode::BAD_REQUEST, "MariaDB is not installed or running. Install MariaDB in Settings -> PHP & Services or use SQLite.");
             }
         };
         let nm = name.to_string();
@@ -7554,8 +7213,8 @@ async fn create_database_handler(
                 };
                 (StatusCode::CREATED, Json(db)).into_response()
             }
-            Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+            Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+            Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         };
     }
 
@@ -7575,7 +7234,7 @@ async fn create_database_handler(
             );
             (StatusCode::CREATED, Json(db)).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -7584,20 +7243,14 @@ async fn delete_database_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     if id.starts_with("wp:") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "Site WordPress SQLite databases cannot be deleted independently; delete the site instead."
-            })),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Site WordPress SQLite databases cannot be deleted independently; delete the site instead.");
     }
     if db.engine == "mariadb" {
         let Some(port) = state.get_mariadb_port() else {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "MariaDB daemon is not running"}))).into_response();
+            return json_err(StatusCode::BAD_REQUEST, "MariaDB daemon is not running");
         };
         let db_name = db.name.clone();
         let nm_cl = db_name.clone();
@@ -7615,8 +7268,8 @@ async fn delete_database_handler(
                 );
                 Json(serde_json::json!({"ok": true})).into_response()
             }
-            Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+            Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+            Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         };
     }
     match std::fs::remove_file(&db.file_path) {
@@ -7632,11 +7285,7 @@ async fn delete_database_handler(
             );
             Json(serde_json::json!({"ok": true})).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -7676,7 +7325,7 @@ async fn database_credentials_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     if db.engine == "mariadb" {
         let port = db.port.unwrap_or(3306);
@@ -7729,11 +7378,11 @@ async fn database_schema_overview_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     if db.engine == "mariadb" {
         let Some(port) = state.get_mariadb_port() else {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "MariaDB daemon is not running"}))).into_response();
+            return json_err(StatusCode::BAD_REQUEST, "MariaDB daemon is not running");
         };
         let db_name = db.name.clone();
         let res = tokio::task::spawn_blocking(move || {
@@ -7756,8 +7405,8 @@ async fn database_schema_overview_handler(
                 }
             }))
             .into_response(),
-            Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+            Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+            Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         };
     }
 
@@ -7797,8 +7446,8 @@ async fn database_schema_overview_handler(
             }))
             .into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -7807,7 +7456,7 @@ async fn database_tables_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let mdb_port = state.get_mariadb_port();
     let res = tokio::task::spawn_blocking(move || {
@@ -7824,8 +7473,8 @@ async fn database_tables_handler(
     .await;
     match res {
         Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -7834,11 +7483,11 @@ async fn database_table_structure_handler(
     Path((id, table)): Path<(String, String)>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let clean = match validate_sqlite_ident(&table) {
         Ok(t) => t.to_string(),
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
     };
     let mdb_port = state.get_mariadb_port();
     let res = tokio::task::spawn_blocking(move || {
@@ -7877,8 +7526,8 @@ async fn database_table_structure_handler(
     .await;
     match res {
         Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -7887,11 +7536,11 @@ async fn database_table_indexes_handler(
     Path((id, table)): Path<(String, String)>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let clean = match validate_sqlite_ident(&table) {
         Ok(t) => t.to_string(),
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
     };
     let mdb_port = state.get_mariadb_port();
     let res = tokio::task::spawn_blocking(move || {
@@ -7905,8 +7554,8 @@ async fn database_table_indexes_handler(
     .await;
     match res {
         Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -7916,7 +7565,7 @@ async fn database_query_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let sql = payload
         .get("sql")
@@ -7924,7 +7573,7 @@ async fn database_query_handler(
         .unwrap_or("")
         .to_string();
     if sql.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "SQL query is empty"}))).into_response();
+        return json_err(StatusCode::BAD_REQUEST, "SQL query is empty");
     }
     let mdb_port = state.get_mariadb_port();
     let res = tokio::task::spawn_blocking(move || {
@@ -7938,8 +7587,8 @@ async fn database_query_handler(
     .await;
     match res {
         Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -7948,7 +7597,7 @@ async fn database_list_dumps_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     Json(serde_json::json!(databases::list_dumps(&db))).into_response()
 }
@@ -8160,11 +7809,11 @@ async fn database_export_handler(
     payload: Option<Json<serde_json::Value>>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let opts = match parse_db_rewrite_rename_options(payload.as_ref().map(|j| &j.0), &db.name) {
         Ok(o) => o,
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
     };
     let target_server = payload
         .as_ref()
@@ -8264,8 +7913,8 @@ async fn database_export_handler(
             }))
             .into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -8275,14 +7924,14 @@ async fn database_upload_dump_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let filename = payload.get("filename").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let content = payload.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let auto_import = payload.get("auto_import").and_then(|v| v.as_bool()).unwrap_or(false);
     let opts = match parse_db_rewrite_rename_options(Some(&payload), &db.name) {
         Ok(o) => o,
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
     };
     let db_name = db.name.clone();
     let st_clone = state.clone();
@@ -8314,8 +7963,8 @@ async fn database_upload_dump_handler(
             }))
             .into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -8325,12 +7974,12 @@ async fn database_import_dump_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let filename = payload.get("filename").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let opts = match parse_db_rewrite_rename_options(Some(&payload), &db.name) {
         Ok(o) => o,
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
     };
     let fname_log = filename.clone();
     let db_name = db.name.clone();
@@ -8353,8 +8002,8 @@ async fn database_import_dump_handler(
             }))
             .into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -8363,11 +8012,11 @@ async fn database_delete_dump_handler(
     Path((id, filename)): Path<(String, String)>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     match databases::delete_dump(&db, &filename) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -8376,23 +8025,13 @@ async fn database_reset_password_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     if db.engine != "mariadb" {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "SQLite databases are file-based and do not use passwords."
-            })),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "SQLite databases are file-based and do not use passwords.");
     }
     let Some(port) = state.get_mariadb_port() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "MariaDB daemon is not running"})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "MariaDB daemon is not running");
     };
     let new_password = uuid::Uuid::new_v4().simple().to_string();
     let db_name = db.name.clone();
@@ -8419,12 +8058,8 @@ async fn database_reset_password_handler(
             }))
             .into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -8433,7 +8068,7 @@ async fn database_download_dump_handler(
     Path((id, filename)): Path<(String, String)>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     if filename.trim().is_empty()
         || filename.contains("..")
@@ -8441,11 +8076,11 @@ async fn database_download_dump_handler(
         || filename.contains('\\')
         || filename.contains(':')
     {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Invalid dump filename"}))).into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Invalid dump filename");
     }
     let path = databases::database_dumps_dir(&db).join(filename.trim());
     let Ok(bytes) = tokio::fs::read(&path).await else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Dump file not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Dump file not found");
     };
     let disp = format!("attachment; filename=\"{}\"", filename.replace('"', ""));
     Response::builder()
@@ -8480,7 +8115,7 @@ async fn database_analyze_bloat_handler(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let keep_recent = q
         .get("keep_recent_orders")
@@ -8489,8 +8124,8 @@ async fn database_analyze_bloat_handler(
     let res = tokio::task::spawn_blocking(move || databases::analyze_database_deep_bloat(&db, keep_recent)).await;
     match res {
         Ok(Ok(report)) => Json(report).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -8499,13 +8134,13 @@ async fn database_health_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let res = tokio::task::spawn_blocking(move || databases::inspect_database_health(&db)).await;
     match res {
         Ok(Ok(report)) => Json(report).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -8515,7 +8150,7 @@ async fn database_optimize_handler(
     payload: Option<Json<databases::DbOptimizeRequest>>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let db_name = db.name.clone();
     let req = payload.map(|Json(v)| v).unwrap_or_default();
@@ -8535,8 +8170,8 @@ async fn database_optimize_handler(
             );
             Json(report).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -8546,7 +8181,7 @@ async fn database_prune_handler(
     payload: Option<Json<databases::DbPruneRequest>>,
 ) -> Response {
     let Some(db) = find_database_by_id(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Database not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
     };
     let db_name = db.name.clone();
     let req = payload.map(|Json(v)| v).unwrap_or_default();
@@ -8568,8 +8203,8 @@ async fn database_prune_handler(
             }
             Json(report).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -8782,7 +8417,7 @@ async fn site_logs_read_handler(
     Query(q): Query<LogQueryParams>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let lt = q.log_type.as_deref().unwrap_or("access");
     let limit = q.lines.or(q.max).unwrap_or(200).clamp(1, 5000);
@@ -8798,7 +8433,7 @@ async fn site_log_text_handler(
     limit: usize,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let lines = read_desktop_log_lines(&state, log_type, limit.clamp(1, 5000), None, Some(&site.domain));
     Json(serde_json::json!({ "logs": lines.join("\n") })).into_response()
@@ -8810,7 +8445,7 @@ async fn site_logs_stream_handler(
     Query(q): Query<LogQueryParams>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let lt = q.log_type.unwrap_or_else(|| "php".to_string());
     let limit = q.lines.or(q.max).unwrap_or(200).clamp(1, 2000);
@@ -8955,18 +8590,10 @@ async fn logs_truncate_handler(
         .find(|p| p.to_string_lossy() == target);
 
     let Some(path) = matched else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Only DockPanel desktop log files may be truncated"})),
-        )
-            .into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Only DockPanel desktop log files may be truncated");
     };
     if let Err(e) = std::fs::write(&path, "") {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response();
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
     state.record_event(
         "truncate_log",
@@ -9215,7 +8842,7 @@ async fn update_settings_handler(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     let Some(obj) = payload.as_object() else {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Invalid JSON object"}))).into_response();
+        return json_err(StatusCode::BAD_REQUEST, "Invalid JSON object");
     };
     let mut updates = std::collections::HashMap::new();
     for (k, v) in obj {
@@ -9225,7 +8852,7 @@ async fn update_settings_handler(
         let enabled = startup_val.eq_ignore_ascii_case("true") || startup_val == "1";
         #[cfg(not(test))]
         if let Err(e) = tray::set_launch_at_startup(enabled) {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response();
+            return json_err(StatusCode::BAD_REQUEST, e);
         }
         let _ = enabled;
     }
@@ -9238,11 +8865,7 @@ async fn update_settings_handler(
         .map(PathBuf::from);
     if let Some(ref new_dir) = new_sites_dir_opt {
         if !new_dir.is_absolute() || new_dir.parent().is_none() {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "Default Websites Directory must be an absolute path"})),
-            )
-                .into_response();
+            return json_err(StatusCode::BAD_REQUEST, "Default Websites Directory must be an absolute path");
         }
         if new_dir != &old_sites_dir {
             let st_mig = state.clone();
@@ -9293,18 +8916,10 @@ async fn update_settings_handler(
                         let st_start = state.clone();
                         let _ = tokio::task::spawn_blocking(move || st_start.start_mariadb()).await;
                     }
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({"error": format!("Could not move database files to new folder: {}", e)})),
-                    )
-                        .into_response();
+                    return json_err(StatusCode::BAD_REQUEST, format!("Could not move database files to new folder: {}", e));
                 }
                 Err(e) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({"error": e.to_string()})),
-                    )
-                        .into_response();
+                    return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
                 }
             }
         }
@@ -9346,7 +8961,7 @@ async fn desktop_update_install_handler(State(state): State<Arc<AppState>>) -> R
             );
             Json(val).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -9397,11 +9012,7 @@ async fn agent_shims_sync_handler(State(state): State<Arc<AppState>>) -> Respons
             }
             Json(payload).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
@@ -9626,7 +9237,7 @@ async fn site_ssl_get_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let clean = site.domain.trim().to_lowercase();
     let cert_exists = state.certs_dir().join(&clean).join("cert.pem").is_file();
@@ -9647,7 +9258,7 @@ async fn site_ssl_provision_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let st = state.clone();
     let dom = site.domain.clone();
@@ -9677,8 +9288,8 @@ async fn site_ssl_provision_handler(
             }))
             .into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -9687,7 +9298,7 @@ async fn site_ssl_renew_handler(
     Path(id): Path<String>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Site not found"}))).into_response();
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
     let st = state.clone();
     let dom = site.domain.clone();
@@ -9717,8 +9328,8 @@ async fn site_ssl_renew_handler(
             }))
             .into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": e}))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -9856,8 +9467,8 @@ async fn mariadb_start_handler(State(state): State<Arc<AppState>>) -> Response {
             );
             Json(serde_json::json!({ "ok": true, "running": true, "port": port })).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -9961,11 +9572,7 @@ async fn desktop_mail_get_handler(
             updated.read = true;
             Json(updated).into_response()
         }
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Message not found" })),
-        )
-            .into_response(),
+        None => json_err(StatusCode::NOT_FOUND, "Message not found"),
     }
 }
 
@@ -9982,11 +9589,7 @@ async fn desktop_mail_mark_read_handler(
     if state.mail_catcher.mark_read(&id, read) {
         Json(serde_json::json!({ "ok": true, "read": read })).into_response()
     } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Message not found" })),
-        )
-            .into_response()
+        json_err(StatusCode::NOT_FOUND, "Message not found")
     }
 }
 
@@ -10002,11 +9605,7 @@ async fn desktop_mail_delete_handler(
     if state.mail_catcher.delete_message(&id) {
         Json(serde_json::json!({ "ok": true })).into_response()
     } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Message not found" })),
-        )
-            .into_response()
+        json_err(StatusCode::NOT_FOUND, "Message not found")
     }
 }
 
@@ -10020,11 +9619,7 @@ async fn desktop_mail_test_handler(
     Json(payload): Json<Option<serde_json::Value>>,
 ) -> Response {
     let Some(port) = state.mail_catcher.smtp_port() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "Local SMTP catcher is not running" })),
-        )
-            .into_response();
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "Local SMTP catcher is not running");
     };
     let site_domain = payload
         .as_ref()
@@ -10074,11 +9669,7 @@ async fn desktop_mail_test_handler(
     );
     match mail_catcher::send_test_email_smtp(port, &from, to, &subject, &text, Some(&html)).await {
         Ok(()) => Json(serde_json::json!({ "ok": true, "smtp_port": port })).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
@@ -10959,7 +10550,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
                     Ok(resp) => (StatusCode::OK, Json(serde_json::to_value(resp).unwrap())).into_response(),
                     Err((code, msg)) => {
                         let st = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
-                        (st, Json(serde_json::json!({ "error": msg }))).into_response()
+                        json_err(st, msg)
                     }
                 }
             }),
@@ -10971,7 +10562,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
                     Ok(resp) => (StatusCode::OK, Json(serde_json::to_value(resp).unwrap())).into_response(),
                     Err((code, msg)) => {
                         let st = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
-                        (st, Json(serde_json::json!({ "error": msg }))).into_response()
+                        json_err(st, msg)
                     }
                 }
             }),
@@ -11094,7 +10685,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
                     .and_then(|v| v.as_object())
                     .or_else(|| payload.as_object());
                 let Some(map) = obj else {
-                    return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "Invalid config"}))).into_response();
+                    return json_err(StatusCode::BAD_REQUEST, "Invalid config");
                 };
                 let mut updates = std::collections::HashMap::new();
                 for (k, v) in map {

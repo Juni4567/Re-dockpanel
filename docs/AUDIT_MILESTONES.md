@@ -91,7 +91,7 @@
 **Status:** In Progress
 
 - [x] Collapse `panel/agent/src/templates/nginx/{http,https,proxy}.conf` into `vhost.conf` + Tera partials (`_zones`, `_bot_protection` with domain-suffixed `$bad_bot_{{ domain_slug }}`, `_security_headers` preserving HSTS/CSP on asset locations, `_runtime_*`) + shared `/etc/nginx/conf.d/dockpanel-maps.conf`; fix Symfony dotfile deny & proxy WAF/gzip drift.
-- [ ] Deduplicate Desktop 70-line PHP installer script (`main.rs` → `frameworks.rs`), share `hosts_manager` core via `dockpanel-runtime`, unify 8 domain validators & `safe_cmd` via shared crate/modules, reuse `files::resolve_safe_path` in Desktop `router.rs`, add `ApiError`/`json_err` helpers (eliminating 475 inline JSON error tuples), and extract `AppState::format_site_url` + unified status HTML renderer.
+- [x] Deduplicate Desktop 70-line PHP installer script (`main.rs` → `frameworks.rs`), share `hosts_manager` core via `dockpanel-runtime`, unify 8 domain validators & `safe_cmd` via shared crate/modules, reuse `files::resolve_safe_path` in Desktop `router.rs`, add `ApiError`/`json_err` helpers (eliminating 475 inline JSON error tuples), and extract `AppState::format_site_url` + unified status HTML renderer.
 - [ ] Consolidate Frontend formatters (10 byte, 6 date, 3 uptime, 2 `safeHttpUrl`) into `utils/format.ts`; add `types/site.ts`, `hooks/useCopyToClipboard.ts`, `hooks/useDesktopPorts.ts`, `utils/password.ts` (CSPRNG), `services/wordpressApi.ts` + `<WpExtensionTable />`; replace inline WP install form in `WordPress.tsx` with `<InstallWordPressModal />`.
 
 ---

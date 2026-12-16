@@ -78,14 +78,7 @@ fn split_host_port(db_host: &str) -> (&str, &str) {
     }
 }
 
-fn validate_domain(domain: &str) -> Result<(), String> {
-    if domain.is_empty() || domain.contains("..") || domain.contains('/')
-        || domain.contains('\\') || domain.contains('\0')
-        || !domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-        return Err("Invalid domain format".to_string());
-    }
-    Ok(())
-}
+use crate::routes::validate_domain;
 
 /// Resolve the PHP CLI binary matching the site's selected PHP version
 /// (e.g. `/usr/bin/php8.3` on Debian/Ubuntu or `/usr/bin/php83` / Remi on RHEL),

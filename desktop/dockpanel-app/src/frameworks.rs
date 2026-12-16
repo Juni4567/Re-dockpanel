@@ -143,6 +143,7 @@ Write-Output $phpExe
     if !exe_path.is_file() {
         return Err(format!("Installed PHP binary not found at {}", exe_path.display()));
     }
+    state::invalidate_php_binary_cache();
     on_progress(
         "php",
         &format!("PHP {} installed ({})", clean_ver, exe_path.display()),

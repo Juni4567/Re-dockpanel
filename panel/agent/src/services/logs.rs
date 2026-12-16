@@ -57,22 +57,7 @@ pub fn resolve_log_path(log_type: &str) -> Result<String, String> {
     }
 }
 
-/// Validate a domain name — no slashes, no `..`, only alphanumeric, hyphens, dots.
-fn validate_domain(domain: &str) -> Result<(), String> {
-    if domain.is_empty() {
-        return Err("Domain cannot be empty".into());
-    }
-    if domain.contains('/') || domain.contains('\\') || domain.contains("..") {
-        return Err("Invalid domain: path traversal denied".into());
-    }
-    if !domain
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-    {
-        return Err("Invalid domain: only alphanumeric, hyphens, and dots allowed".into());
-    }
-    Ok(())
-}
+use crate::routes::validate_domain;
 
 /// Read the last N lines from a log file, with an optional case-insensitive text filter.
 pub async fn read_log(
