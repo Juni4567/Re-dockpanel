@@ -678,18 +678,61 @@ pub fn detect_bind_ip() -> String {
     String::new()
 }
 
-/// Initialize Tera templates with embedded nginx templates.
+/// Shared global Nginx map directives written once to `/etc/nginx/conf.d/dockpanel-maps.conf`
+/// so multiple proxy/HTTPS vhosts never collide on `duplicate "connection_upgrade" variable`.
+pub const DOCKPANEL_MAPS_CONF: &str = "\
+# Managed by DockPanel — shared global map definitions
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+";
+
+/// Ensures `/etc/nginx/conf.d/dockpanel-maps.conf` exists and is up-to-date when nginx conf.d is present.
+pub fn ensure_dockpanel_maps_conf() {
+    let conf_dir = std::path::Path::new("/etc/nginx/conf.d");
+    if !conf_dir.is_dir() {
+        return;
+    }
+    let path = conf_dir.join("dockpanel-maps.conf");
+    let unchanged = std::fs::read_to_string(&path)
+        .map(|s| s == DOCKPANEL_MAPS_CONF)
+        .unwrap_or(false);
+    if !unchanged {
+        if let Err(e) = std::fs::write(&path, DOCKPANEL_MAPS_CONF) {
+            tracing::warn!("Failed writing {}: {e}", path.display());
+        }
+    }
+}
+
+/// Converts a domain into a safe Nginx zone/variable slug (alphanumeric + `_`).
+pub fn domain_slug_for(domain: &str) -> String {
+    domain
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Initialize Tera templates with embedded unified nginx vhost + partials.
 pub fn init_templates() -> Arc<Tera> {
     let mut tera = Tera::default();
 
-    tera.add_raw_template("http.conf", include_str!("../templates/nginx/http.conf"))
-        .expect("Failed to load http.conf template");
-
-    tera.add_raw_template("https.conf", include_str!("../templates/nginx/https.conf"))
-        .expect("Failed to load https.conf template");
-
-    tera.add_raw_template("proxy.conf", include_str!("../templates/nginx/proxy.conf"))
-        .expect("Failed to load proxy.conf template");
+    tera.add_raw_templates(vec![
+        ("_zones.conf", include_str!("../templates/nginx/_zones.conf")),
+        ("_bot_protection.conf", include_str!("../templates/nginx/_bot_protection.conf")),
+        ("_security_headers.conf", include_str!("../templates/nginx/_security_headers.conf")),
+        ("_runtime_static.conf", include_str!("../templates/nginx/_runtime_static.conf")),
+        ("_runtime_php.conf", include_str!("../templates/nginx/_runtime_php.conf")),
+        ("_runtime_proxy.conf", include_str!("../templates/nginx/_runtime_proxy.conf")),
+        ("vhost.conf", include_str!("../templates/nginx/vhost.conf")),
+    ])
+    .expect("Failed to load embedded nginx Tera templates");
 
     Arc::new(tera)
 }
@@ -906,7 +949,9 @@ pub fn render_site_config(
     }
 
     let mut ctx = Context::new();
+    let domain_slug = domain_slug_for(domain);
     ctx.insert("domain", domain);
+    ctx.insert("domain_slug", &domain_slug);
     let counterpart = if domain.starts_with("www.") {
         Some(domain.trim_start_matches("www.").to_string())
     } else if domain.split('.').count() == 2 {
@@ -984,16 +1029,12 @@ pub fn render_site_config(
         );
     }
 
+    ensure_dockpanel_maps_conf();
+
     match config.runtime.as_str() {
         "proxy" | "node" | "python" => {
             ctx.insert("proxy_port", &config.proxy_port.unwrap_or(3000));
-            // Node/Python use same proxy template as "proxy" runtime
             ctx.insert("runtime", &"proxy");
-            if ssl {
-                templates.render("https.conf", &ctx)
-            } else {
-                templates.render("proxy.conf", &ctx)
-            }
         }
         "php" => {
             ctx.insert(
@@ -1004,21 +1045,13 @@ pub fn render_site_config(
                     .unwrap_or("unix:/run/php/php-fpm.sock"),
             );
             ctx.insert("php_preset", &config.php_preset.as_deref().unwrap_or("generic"));
-            if ssl {
-                templates.render("https.conf", &ctx)
-            } else {
-                templates.render("http.conf", &ctx)
-            }
         }
         _ => {
-            // Static site
-            if ssl {
-                templates.render("https.conf", &ctx)
-            } else {
-                templates.render("http.conf", &ctx)
-            }
+            ctx.insert("runtime", &"static");
         }
     }
+
+    templates.render("vhost.conf", &ctx)
 }
 
 /// Write a per-site PHP-FPM pool config with resource limits.
@@ -1592,5 +1625,57 @@ mod tests {
         assert_eq!(sanitize_header_value("x\" always; location /p { }"), "x always; location /p  ");
         assert!(!sanitize_header_value("a\"b\\c{d}").contains('"'));
         assert!(!sanitize_header_value("a\"b\\c{d}").contains('\\'));
+    }
+
+    #[test]
+    fn unified_vhost_templates_fix_bad_bot_symfony_hsts_and_proxy_drift() {
+        let templates = init_templates();
+        let make_cfg = |runtime: &str, preset: Option<&str>, ssl: bool, waf: bool, bot: &str| SiteConfig {
+            runtime: runtime.to_string(),
+            root: None,
+            proxy_port: Some(3000),
+            php_socket: Some("unix:/run/php/php8.3-fpm.sock".to_string()),
+            ssl: Some(ssl),
+            ssl_cert: Some("/etc/dockpanel/ssl/app.example.com/fullchain.pem".to_string()),
+            ssl_key: Some("/etc/dockpanel/ssl/app.example.com/privkey.pem".to_string()),
+            rate_limit: Some(20),
+            max_upload_mb: Some(64),
+            php_memory_mb: None,
+            php_max_workers: None,
+            custom_nginx: None,
+            php_preset: preset.map(String::from),
+            app_command: None,
+            fastcgi_cache: Some(false),
+            redis_cache: Some(false),
+            redis_db: None,
+            waf_enabled: Some(waf),
+            waf_mode: None,
+            csp_policy: Some("default-src 'self'".to_string()),
+            permissions_policy: None,
+            bot_protection: Some(bot.to_string()),
+            pool_user: None,
+            pool_group: None,
+        };
+
+        // 1. Domain-scoped $bad_bot_<slug> prevents duplicate variable collision across vhosts
+        let wp = render_site_config(&templates, "my-shop.example.com", &make_cfg("php", Some("wordpress"), true, true, "block")).unwrap();
+        assert!(wp.contains("map $http_user_agent $bad_bot_my_shop_example_com"));
+        assert!(wp.contains("if ($bad_bot_my_shop_example_com) { return 403; }"));
+        // HSTS & CSP preserved inside static asset location block AND server block (>= 2 occurrences)
+        assert!(wp.matches("Strict-Transport-Security").count() >= 2);
+        assert!(wp.matches("Content-Security-Policy").count() >= 2);
+        // Shared connection_upgrade map must NOT be duplicated in individual vhosts
+        assert!(!wp.contains("map $http_upgrade $connection_upgrade"));
+
+        // 2. Symfony denies all dotfiles except .well-known
+        let sym = render_site_config(&templates, "sym.example.com", &make_cfg("php", Some("symfony"), false, false, "off")).unwrap();
+        assert!(sym.contains("location ~ /\\.(?!well-known)"));
+        assert!(!sym.contains("location ~ /\\.(env|git)"));
+
+        // 3. Proxy HTTP inherits WAF and gzip parity
+        let proxy = render_site_config(&templates, "api.example.com", &make_cfg("proxy", None, false, true, "off")).unwrap();
+        assert!(proxy.contains("modsecurity on;"));
+        assert!(proxy.contains("gzip on;"));
+        assert!(proxy.contains("proxy_pass http://127.0.0.1:3000;"));
     }
 }
