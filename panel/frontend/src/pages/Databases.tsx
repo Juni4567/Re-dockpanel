@@ -1487,7 +1487,7 @@ function AdvancedDatabaseManager({
                                       className={`px-3 py-2 whitespace-nowrap max-w-sm truncate relative transition-colors ${
                                         isEditing
                                           ? "p-1 bg-dark-900 border border-rust-500 rounded"
-                                          : "text-dark-200 cursor-pointer hover:bg-dark-700/50 hover:text-white"
+                                          : "text-dark-200 cursor-pointer hover:bg-dark-700/50 hover:text-dark-50"
                                       }`}
                                       title={isEditing ? undefined : `Double-click to edit (current: ${val})`}
                                     >
@@ -1505,7 +1505,7 @@ function AdvancedDatabaseManager({
                                               if (e.key === "Escape") setEditingCell(null);
                                             }}
                                             disabled={savingCell}
-                                            className="flex-1 bg-dark-950 border border-dark-600 rounded px-2 py-0.5 text-xs text-white focus:outline-none focus:border-rust-500 font-mono"
+                                            className="flex-1 bg-dark-950 border border-dark-600 rounded px-2 py-0.5 text-xs text-dark-50 focus:outline-none focus:border-rust-500 font-mono"
                                           />
                                           <button
                                             type="button"

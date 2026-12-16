@@ -127,7 +127,7 @@ export default function PublicStatusPage() {
           {data.logo_url && /^https?:\/\/[a-z0-9.-]+\//i.test(data.logo_url) && (
             <img src={data.logo_url} alt="" className="h-10 mx-auto mb-4" />
           )}
-          <h1 className="text-2xl font-bold font-mono text-white">{data.title}</h1>
+          <h1 className="text-2xl font-bold font-mono text-dark-50">{data.title}</h1>
           <p className="text-sm text-dark-400 font-mono mt-1">{data.description}</p>
         </div>
 
@@ -149,7 +149,7 @@ export default function PublicStatusPage() {
                   <span className={`text-xs font-mono uppercase font-medium ${incStatusColors[inc.status] || "text-dark-400"}`}>{inc.status}</span>
                   <span className="text-xs text-dark-400 font-mono">{formatDate(inc.started_at)}</span>
                 </div>
-                <h3 className="text-sm font-mono text-white font-medium mb-2">{inc.title}</h3>
+                <h3 className="text-sm font-mono text-dark-50 font-medium mb-2">{inc.title}</h3>
                 {inc.updates.length > 0 && (
                   <div className="border-l-2 border-dark-600 ml-1 pl-3 space-y-2">
                     {inc.updates.map(u => (
@@ -178,7 +178,7 @@ export default function PublicStatusPage() {
                   {comps.map(comp => (
                     <div key={comp.id} className="px-4 py-3 flex items-center justify-between">
                       <div>
-                        <span className="text-sm font-mono text-white">{comp.name}</span>
+                        <span className="text-sm font-mono text-dark-50">{comp.name}</span>
                         {comp.description && <span className="text-xs text-dark-400 ml-2 font-mono">{comp.description}</span>}
                       </div>
                       <div className="flex items-center gap-2">
@@ -201,7 +201,7 @@ export default function PublicStatusPage() {
               {pastIncidents.slice(0, 10).map(inc => (
                 <div key={inc.id} className="bg-dark-900 rounded-lg border border-dark-700 p-4">
                   <div className="flex items-center justify-between mb-1">
-                    <h3 className="text-sm font-mono text-white">{inc.title}</h3>
+                    <h3 className="text-sm font-mono text-dark-50">{inc.title}</h3>
                     <span className="text-xs text-dark-400 font-mono">{formatDate(inc.started_at)}</span>
                   </div>
                   <span className={`text-xs font-mono ${incStatusColors[inc.status]}`}>{inc.status}</span>
@@ -224,7 +224,7 @@ export default function PublicStatusPage() {
               {data.auto_incidents.map(ai => (
                 <div key={ai.id} className="bg-dark-900 rounded-lg border border-dark-700 px-4 py-3 flex items-center justify-between">
                   <div>
-                    <span className="text-sm font-mono text-white">{ai.monitor_name}</span>
+                    <span className="text-sm font-mono text-dark-50">{ai.monitor_name}</span>
                     {ai.cause && <span className="text-xs text-dark-400 font-mono ml-2">{ai.cause}</span>}
                   </div>
                   <div className="text-xs text-dark-400 font-mono">
@@ -247,7 +247,7 @@ export default function PublicStatusPage() {
                 <p className="text-sm text-dark-300 font-mono mb-3">Subscribe to incident updates</p>
                 <div className="flex gap-2 max-w-md mx-auto">
                   <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com"
-                    className="flex-1 px-3 py-2 bg-dark-950 border border-dark-600 rounded-lg text-sm font-mono text-white outline-none focus:border-rust-500" />
+                    className="flex-1 px-3 py-2 bg-dark-950 border border-dark-600 rounded-lg text-sm font-mono text-dark-50 outline-none focus:border-rust-500" />
                   <button onClick={subscribe}
                     className="px-4 py-2 bg-rust-600 text-white rounded-lg text-sm font-mono font-medium hover:bg-rust-700">
                     Subscribe

@@ -915,7 +915,7 @@ export default function SiteDetail() {
               }
               target="_blank"
               rel="noreferrer"
-              className="absolute inset-0 bg-dark-950/60 opacity-0 group-hover/thumb:opacity-100 flex items-center justify-center transition-opacity text-white text-xs font-medium gap-1"
+              className="absolute inset-0 bg-black/65 opacity-0 group-hover/thumb:opacity-100 flex items-center justify-center transition-opacity text-white text-xs font-medium gap-1"
               title="Open site in new tab"
             >
               <span>Visit</span>

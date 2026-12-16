@@ -950,7 +950,7 @@ export default function Settings() {
                     value={panelDomainInput}
                     onChange={(e) => setPanelDomainInput(e.target.value)}
                     placeholder="panel.example.com"
-                    className="flex-1 px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 bg-dark-900/50 text-white placeholder-dark-400"
+                    className="flex-1 px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500 bg-dark-900/50 text-dark-50 placeholder-dark-400"
                   />
                   <button
                     type="submit"

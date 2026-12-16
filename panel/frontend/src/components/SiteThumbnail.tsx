@@ -127,7 +127,7 @@ export default function SiteThumbnail({
       type="button"
       onClick={handleRefresh}
       disabled={refreshing}
-      className="absolute bottom-1.5 right-1.5 p-1.5 bg-dark-900/85 hover:bg-dark-900 text-white rounded-md shadow-md opacity-85 hover:opacity-100 transition-opacity z-20 disabled:opacity-60"
+      className="absolute bottom-1.5 right-1.5 p-1.5 bg-black/75 hover:bg-black/90 text-white rounded-md shadow-md opacity-85 hover:opacity-100 transition-opacity z-20 disabled:opacity-60"
       title="Refresh cached website preview"
       aria-label={`Refresh preview for ${cleanDomain}`}
     >

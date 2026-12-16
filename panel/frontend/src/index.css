@@ -1,5 +1,4 @@
 @import "tailwindcss";
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300..700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 /* ═══════════════════════════════════════════════════════
    BASE THEME (Terminal) — @theme defines Tailwind utilities
@@ -47,6 +46,7 @@
   /* Dark surfaces — Zinc-tinted for depth and separation */
   --color-dark-950: #09090b;
   --color-dark-900: #111113;
+  --color-dark-850: #141417;
   --color-dark-800: #18181b;
   --color-dark-700: #27272a;
   --color-dark-600: #3f3f46;
@@ -115,7 +115,9 @@ body {
   /* Navy surfaces */
   --color-dark-950: #050a18;
   --color-dark-900: #0a1628;
+  --color-dark-850: #0c1a31;
   --color-dark-800: #0f1f3a;
+  --status-dot-glow-rgb: 59, 130, 246;
   --color-dark-700: #182d50;
   --color-dark-600: #243d66;
   --color-dark-500: #3a5785;
@@ -184,7 +186,9 @@ body {
   /* Cool white surfaces (inverted: 950=lightest, 50=darkest) */
   --color-dark-950: #ffffff;
   --color-dark-900: #f7f9fc;
+  --color-dark-850: #f2f5fa;
   --color-dark-800: #edf1f7;
+  --status-dot-glow-rgb: 13, 121, 112;
   --color-dark-700: #dce3ed;
   --color-dark-600: #c3cdd9;
   --color-dark-500: #8d9bb0;
@@ -303,7 +307,9 @@ body {
   /* Warm stone surfaces */
   --color-dark-950: #100e0d;
   --color-dark-900: #1c1917;
+  --color-dark-850: #221f1d;
   --color-dark-800: #292524;
+  --status-dot-glow-rgb: 251, 146, 60;
   --color-dark-700: #3b3533;
   --color-dark-600: #57534e;
   --color-dark-500: #78716c;
@@ -392,7 +398,12 @@ body {
   /* Clean white/slate surfaces (inverted: 950=white, 50=near-black) */
   --color-dark-950: #ffffff;
   --color-dark-900: #f8fafc;
+  --color-dark-850: #f4f7fb;
   --color-dark-800: #f1f5f9;
+  --dp-input-bg: #ffffff;
+  --dp-input-fg: #111827;
+  --dp-input-border: #64748b;
+  --status-dot-glow-rgb: 37, 99, 235;
   --color-dark-700: #e2e8f0;
   --color-dark-600: #cbd5e1;
   --color-dark-500: #94a3b8;
@@ -483,8 +494,8 @@ body {
   border-color: #e2e8f0 !important;
 }
 
-/* Card shadows for depth */
-[data-theme="clean"] [class*="bg-dark-950"] {
+/* Card shadows for depth — exact token selector (excludes translucent overlays like bg-dark-950/60) */
+[data-theme="clean"] .bg-dark-950 {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
 }
 
@@ -584,28 +595,29 @@ body {
    rather than "inverted dark theme".
    ─────────────────────────────────────────────────────── */
 
-/* Cards/panels in content area: white bg, subtle border, rounded, light shadow */
-[data-theme="clean"] main [class*="bg-dark-950"],
-[data-theme="clean"] main [class*="bg-dark-900"] {
-  background-color: #ffffff !important;
-  border-color: #e2e8f0 !important;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.02) !important;
-  border-radius: var(--radius-lg) !important;
+/* Cards/panels in content area: exact surface utility selectors (never match bg-dark-950/60 overlays) */
+[data-theme="clean"] main .bg-dark-950,
+[data-theme="clean"] main .bg-dark-900 {
+  background-color: #ffffff;
+  border-color: #e2e8f0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.02);
+  border-radius: var(--radius-lg);
 }
 
 /* Inner card tint in content area */
-[data-theme="clean"] main [class*="bg-dark-800"] {
-  background-color: #f9fafb !important;
+[data-theme="clean"] main .bg-dark-800,
+[data-theme="clean"] main .bg-dark-850 {
+  background-color: #f9fafb;
 }
 
-/* Keep all form fields uniform white in Clean theme (override bg-dark-800 / bg-dark-900 card rules above) */
-[data-theme="clean"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
-[data-theme="clean"] select,
-[data-theme="clean"] textarea {
-  background-color: #ffffff !important;
-  color: #111827 !important;
-  border-color: var(--color-dark-400) !important;
-  box-shadow: none !important;
+/* Keep form fields uniform white in Clean theme unless explicitly transparent */
+[data-theme="clean"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]):not(.bg-transparent),
+[data-theme="clean"] select:not(.bg-transparent),
+[data-theme="clean"] textarea:not(.bg-transparent) {
+  background-color: var(--dp-input-bg, #ffffff);
+  color: var(--dp-input-fg, #111827);
+  border-color: var(--dp-input-border, var(--color-dark-400));
+  box-shadow: none;
 }
 
 /* Round all bordered containers in content area */
@@ -915,7 +927,9 @@ body {
   /* GitHub-dark inspired surfaces — clear layering for depth */
   --color-dark-950: #0d1117;  /* page background (darkest) */
   --color-dark-900: #161b22;  /* sidebar, header, elevated surfaces */
+  --color-dark-850: #191f2a;  /* intermediate surface */
   --color-dark-800: #1c2333;  /* cards, panels (visibly lighter than bg) */
+  --status-dot-glow-rgb: 59, 130, 246;
   --color-dark-700: #2d333b;  /* borders, dividers */
   --color-dark-600: #444c56;  /* subtle borders, separators */
   --color-dark-500: #636e7b;  /* muted text, placeholders */
@@ -995,10 +1009,10 @@ body {
 
 /* ── Clean-Dark: rounding & structural overrides (parity with Clean) ── */
 
-/* Cards/panels in content area: enforce round corners */
-[data-theme="clean-dark"] main [class*="bg-dark-950"],
-[data-theme="clean-dark"] main [class*="bg-dark-900"] {
-  border-radius: var(--radius-lg) !important;
+/* Cards/panels in content area: enforce round corners via exact surface tokens */
+[data-theme="clean-dark"] main .bg-dark-950,
+[data-theme="clean-dark"] main .bg-dark-900 {
+  border-radius: var(--radius-lg);
 }
 
 /* Round all bordered containers in content area */
@@ -1213,26 +1227,34 @@ body {
    SHARED RULES — form elements, scrollbar, focus, etc.
    ═══════════════════════════════════════════════════════ */
 
-/* Form elements — uniform background/text/border across all themes and pages.
-   the resting border is the one control users have to find before they can type.
-   dark-500 measured 2.56-2.82 against the field in four of the six themes, under
-   the 3.0 non-text floor; dark-400 clears it in all six. */
-input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
-select,
-textarea {
-  background-color: var(--color-dark-900) !important;
-  color: var(--color-dark-50) !important;
-  border-color: var(--color-dark-400);
+/* Form elements — driven by CSS custom properties inside @layer base so Tailwind
+   utilities like bg-transparent or per-modal overrides work cleanly without !important wars.
+   Resting border uses dark-400 so every field clears the 3.0 WCAG non-text contrast floor. */
+@layer base {
+  :root {
+    --dp-input-bg: var(--color-dark-900);
+    --dp-input-fg: var(--color-dark-50);
+    --dp-input-border: var(--color-dark-400);
+    --status-dot-glow-rgb: 34, 197, 94;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+  select,
+  textarea {
+    background-color: var(--dp-input-bg);
+    color: var(--dp-input-fg);
+    border-color: var(--dp-input-border);
+  }
 }
 
 /* Native select */
 select {
   appearance: none;
-  background-color: var(--color-dark-900) !important;
-  border: 1px solid var(--color-dark-400);
+  background-color: var(--dp-input-bg);
+  border: 1px solid var(--dp-input-border);
   border-radius: var(--radius-md);
   padding: 0.625rem 2.5rem 0.625rem 0.75rem;
-  color: var(--color-dark-50) !important;
+  color: var(--dp-input-fg);
   font-size: 0.875rem;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%2371717a' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
   background-position: right 0.5rem center;
@@ -1314,14 +1336,32 @@ select:focus-visible {
 
 /* ── Page & component animations ── */
 
-/* Fade up on mount */
+/* Fade up / fade in / scale in animations */
 .animate-fade-up {
   animation: fadeUp 0.3s ease-out both;
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.18s ease-out both;
+}
+
+.animate-scale-in {
+  animation: scaleIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @keyframes fadeUp {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes scaleIn {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 .animate-alert-in {
@@ -1441,48 +1481,15 @@ select:focus-visible {
   box-shadow: 0 0 8px rgba(37, 99, 235, 0.3);
 }
 
-/* ── Bolder status indicators ──
-   Make status dots larger and add subtle glow */
-/* Status dots — per-theme glow colors */
-[data-theme="terminal"] [class*="rounded-full"][class*="bg-rust-"][class*="w-2"] {
-  width: 10px !important;
-  height: 10px !important;
-  box-shadow: 0 0 6px rgba(34, 197, 94, 0.4);
+/* ── Status dot glow (exact .w-2.h-2 dot classes only; never crushes w-20/w-24/w-28 pills!) ── */
+.rounded-full.w-2.h-2[class*="bg-rust-"] {
+  box-shadow: 0 0 6px rgba(var(--status-dot-glow-rgb, 34, 197, 94), 0.45);
 }
-[data-theme="midnight"] [class*="rounded-full"][class*="bg-rust-"][class*="w-2"] {
-  width: 10px !important;
-  height: 10px !important;
-  box-shadow: 0 0 6px rgba(59, 130, 246, 0.4);
+.rounded-full.w-2.h-2[class*="bg-danger-"] {
+  box-shadow: 0 0 6px rgba(236, 70, 70, 0.45);
 }
-[data-theme="ember"] [class*="rounded-full"][class*="bg-rust-"][class*="w-2"] {
-  width: 10px !important;
-  height: 10px !important;
-  box-shadow: 0 0 6px rgba(251, 146, 60, 0.4);
-}
-[data-theme="arctic"] [class*="rounded-full"][class*="bg-rust-"][class*="w-2"] {
-  width: 10px !important;
-  height: 10px !important;
-  box-shadow: 0 0 6px rgba(13, 121, 112, 0.4);
-}
-[data-theme="clean"] [class*="rounded-full"][class*="bg-rust-"][class*="w-2"] {
-  width: 10px !important;
-  height: 10px !important;
-  box-shadow: 0 0 6px rgba(37, 99, 235, 0.4);
-}
-[data-theme="clean-dark"] [class*="rounded-full"][class*="bg-rust-"][class*="w-2"] {
-  width: 10px !important;
-  height: 10px !important;
-  box-shadow: 0 0 6px rgba(59, 130, 246, 0.4);
-}
-[class*="rounded-full"][class*="bg-danger-"][class*="w-2"] {
-  width: 10px !important;
-  height: 10px !important;
-  box-shadow: 0 0 6px rgba(236, 70, 70, 0.4);
-}
-[class*="rounded-full"][class*="bg-warn-"][class*="w-2"] {
-  width: 10px !important;
-  height: 10px !important;
-  box-shadow: 0 0 6px rgba(236, 175, 70, 0.4);
+.rounded-full.w-2.h-2[class*="bg-warn-"] {
+  box-shadow: 0 0 6px rgba(236, 175, 70, 0.45);
 }
 
 /* Progress bar upgrade */
