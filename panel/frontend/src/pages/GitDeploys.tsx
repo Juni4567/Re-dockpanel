@@ -1,5 +1,5 @@
 import { useAuth } from "../context/AuthContext";
-import { Navigate, Link } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError } from "../api";
@@ -138,7 +138,6 @@ function statusBadge(status: string) {
 
 export default function GitDeploys() {
   const { user } = useAuth();
-  if (!user || user.role !== "admin") return <Navigate to="/" replace />;
   const [deploys, setDeploys] = useState<GitDeploy[]>([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<GitDeploy | null>(null);
@@ -437,7 +436,7 @@ export default function GitDeploys() {
       }
       // The server calls both outcomes "rejected"; for your own request the honest
       // word is withdrawn, and the operator just pressed a button that said so.
-      const withdrew = action === "reject" && approval?.requested_by === user.id;
+      const withdrew = action === "reject" && approval?.requested_by === user?.id;
       setMessage({
         text: withdrew ? "Your deploy request was withdrawn." : (result.message || "Request resolved."),
         type: "success",
@@ -803,7 +802,7 @@ export default function GitDeploys() {
           </div>
           <div className="divide-y divide-dark-600">
             {approvals.map((a) => {
-              const own = a.requested_by === user.id;
+              const own = a.requested_by === user?.id;
               return (
                 <div key={a.id} className="px-5 py-3 flex items-center justify-between gap-4">
                   {/* The deployment list is scoped to its owner, so the approving

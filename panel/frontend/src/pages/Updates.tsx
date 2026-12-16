@@ -1,6 +1,4 @@
 import { useState, useEffect, useRef } from "react";
-import { Navigate } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
 import { api, withDesktopToken } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
 
@@ -38,7 +36,6 @@ function colorLine(line: string): string {
 }
 
 export default function Updates() {
-  const { user } = useAuth();
   const [packages, setPackages] = useState<PackageUpdate[]>([]);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -52,24 +49,36 @@ export default function Updates() {
   const [confirmReboot, setConfirmReboot] = useState(false);
   const [confirmApply, setConfirmApply] = useState(false);
   const termRef = useRef<HTMLDivElement>(null);
+  const esRef = useRef<EventSource | null>(null);
 
-  if (user?.role !== "admin") return <Navigate to="/" replace />;
+  // Close any active SSE stream on unmount so navigating away never leaks connections
+  useEffect(() => {
+    return () => {
+      esRef.current?.close();
+      esRef.current = null;
+    };
+  }, []);
 
   // Auto-load updates on mount
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
     Promise.all([
-      api.get<{ count: number; security: number; reboot_required: boolean }>("/system/updates/count"),
-      api.get<PackageUpdate[]>("/system/updates"),
+      api.get<{ count: number; security: number; reboot_required: boolean }>("/system/updates/count", { signal: controller.signal }),
+      api.get<PackageUpdate[]>("/system/updates", { signal: controller.signal }),
     ])
       .then(([countData, listData]) => {
+        if (controller.signal.aborted) return;
         setRebootRequired(countData.reboot_required);
         setPackages(Array.isArray(listData) ? listData : []);
         setChecked(true);
         setLastChecked(new Date());
       })
       .catch(() => {})
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
   }, []);
 
   // Auto-scroll terminal to bottom
@@ -120,7 +129,9 @@ export default function Updates() {
         // terminal, and a momentary drop stops being a dead end. `replaying`
         // makes the next frame reset the buffer so the replay does not print
         // every line twice.
+        esRef.current?.close();
         const es = new EventSource(withDesktopToken(`/api/services/install/${result.install_id}/log`));
+        esRef.current = es;
         const MAX_RECONNECTS = 10;
         let reconnects = 0;
         let replaying = false;
@@ -150,6 +161,7 @@ export default function Updates() {
             }
             if (step.step === "complete") {
               es.close();
+              if (esRef.current === es) esRef.current = null;
               const success = step.status === "done";
               setUpdateDone(success ? "success" : "error");
               setAptOutput(prev => [
@@ -185,6 +197,7 @@ export default function Updates() {
           // flight, so say so and wait rather than tearing the terminal down.
           if (es.readyState === EventSource.CLOSED || reconnects >= MAX_RECONNECTS) {
             es.close();
+            if (esRef.current === es) esRef.current = null;
             setApplying(false);
             setAptOutput(prev => [
               ...(prev || []),

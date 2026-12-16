@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, Link } from "react-router-dom";
-import { api } from "../api";
+import { api, withDesktopToken } from "../api";
 import { UPLOAD_MAX_FILE_BYTES, uploadTooLargeMessage } from "../constants";
 import { showGlobalNotification } from "../context/NotificationContext";
 import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
+import ConfirmDialog from "../components/ConfirmDialog";
 
 interface FileEntry {
   name: string;
@@ -94,10 +95,34 @@ export default function Files() {
   // Editor
   const [editing, setEditing] = useState<string | null>(null);
   const [editorContent, setEditorContent] = useState("");
+  const [savedContent, setSavedContent] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [editorFullscreen, setEditorFullscreen] = useState(false);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const isDirty = editing !== null && editorContent !== savedContent;
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isDirty]);
+
+  const guardUnsavedEdits = useCallback(
+    (action: () => void) => {
+      if (isDirty) {
+        setPendingDiscardAction(() => action);
+        return;
+      }
+      action();
+    },
+    [isDirty]
+  );
 
   // Create Modal
   const [showCreate, setShowCreate] = useState(false);
@@ -287,40 +312,70 @@ export default function Files() {
 
   const navigateTo = (name: string) => {
     const newPath = currentPath === "." ? name : `${currentPath}/${name}`;
-    loadDir(newPath);
-    setEditing(null);
+    guardUnsavedEdits(() => {
+      loadDir(newPath);
+      setEditing(null);
+      setEditorContent("");
+      setSavedContent("");
+      setEditorFullscreen(false);
+    });
   };
 
   const goUp = () => {
     if (currentPath === ".") return;
     const parts = currentPath.split("/");
     parts.pop();
-    loadDir(parts.length === 0 ? "." : parts.join("/"));
-    setEditing(null);
+    const targetPath = parts.length === 0 ? "." : parts.join("/");
+    guardUnsavedEdits(() => {
+      loadDir(targetPath);
+      setEditing(null);
+      setEditorContent("");
+      setSavedContent("");
+      setEditorFullscreen(false);
+    });
   };
 
-  const openFile = async (name: string) => {
-    const filePath = currentPath === "." ? name : `${currentPath}/${name}`;
+  const doOpenFile = async (filePath: string) => {
     try {
       const data = await api.get<{ content: string }>(
         `/sites/${id}/files/read?path=${encodeURIComponent(filePath)}`
       );
       setEditorContent(data.content);
+      setSavedContent(data.content);
       setEditing(filePath);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to read file");
     }
   };
 
+  const openFile = (name: string) => {
+    const filePath = currentPath === "." ? name : `${currentPath}/${name}`;
+    if (editing === filePath) return;
+    guardUnsavedEdits(() => {
+      void doOpenFile(filePath);
+    });
+  };
+
+  const closeEditor = () => {
+    guardUnsavedEdits(() => {
+      setEditing(null);
+      setEditorContent("");
+      setSavedContent("");
+      setEditorFullscreen(false);
+    });
+  };
+
   const saveFile = async () => {
     if (!editing) return;
     setSaving(true);
     setSaveSuccess(false);
+    const contentToSave = editorContent;
     try {
       await api.put(`/sites/${id}/files/write`, {
         path: editing,
-        content: editorContent,
+        content: contentToSave,
       });
+      setSavedContent(contentToSave);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
       loadDir(currentPath);
@@ -1250,9 +1305,11 @@ export default function Files() {
                             {/* Download Button */}
                             {!entry.is_dir && (
                               <a
-                                href={`/api/sites/${id}/files/download?path=${encodeURIComponent(
-                                  (currentPath === "." ? "" : currentPath + "/") + entry.name
-                                )}`}
+                                href={withDesktopToken(
+                                  `/api/sites/${id}/files/download?path=${encodeURIComponent(
+                                    (currentPath === "." ? "" : currentPath + "/") + entry.name
+                                  )}`
+                                )}
                                 className="p-1 text-dark-300 hover:text-dark-50 hover:bg-dark-700 rounded transition-colors"
                                 title="Download"
                                 download
@@ -1316,7 +1373,12 @@ export default function Files() {
                 <span className="text-dark-100 font-semibold truncate">
                   {editing}
                 </span>
-                {saveSuccess && (
+                {isDirty && (
+                  <span className="text-warn-400 font-semibold text-[11px] shrink-0">
+                    • Unsaved
+                  </span>
+                )}
+                {saveSuccess && !isDirty && (
                   <span className="text-emerald-400 font-semibold text-[11px] animate-fade-in">
                     ✓ Saved
                   </span>
@@ -1353,10 +1415,7 @@ export default function Files() {
                 </button>
 
                 <button
-                  onClick={() => {
-                    setEditing(null);
-                    setEditorFullscreen(false);
-                  }}
+                  onClick={closeEditor}
                   className="p-1 text-dark-300 hover:text-dark-100 rounded transition-colors"
                   title="Close editor"
                 >
@@ -1875,6 +1934,21 @@ export default function Files() {
             </div>
           </div>
         </div>
+      )}
+      {/* Unsaved Edits Guard */}
+      {pendingDiscardAction && (
+        <ConfirmDialog
+          title="Discard Unsaved Changes?"
+          label={`You have unsaved changes in "${editing}". Switching files or closing the editor will discard your edits.`}
+          confirmLabel="Discard Changes"
+          tone="warn"
+          onConfirm={() => {
+            const next = pendingDiscardAction;
+            setPendingDiscardAction(null);
+            next();
+          }}
+          onCancel={() => setPendingDiscardAction(null)}
+        />
       )}
     </div>
   );

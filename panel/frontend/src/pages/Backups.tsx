@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useParams, Link } from "react-router-dom";
-import { api } from "../api";
+import { api, withDesktopToken } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { formatSize, formatDate } from "../utils/format";
 import { isDesktopApp } from "../utils/desktop";
@@ -526,7 +526,9 @@ export default function Backups() {
                   <td className="px-5 py-4 text-right">
                     <div className="flex items-center justify-end gap-2 flex-wrap">
                       <a
-                        href={`/api/sites/${id}/backups/${encodeURIComponent(backup.id)}/download`}
+                        href={withDesktopToken(
+                          `/api/sites/${id}/backups/${encodeURIComponent(backup.id)}/download`
+                        )}
                         download={backup.filename}
                         className="px-3 py-1 bg-dark-700 text-dark-100 rounded-md text-xs font-medium hover:bg-dark-600 transition-colors"
                       >

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from "react";
 import { api } from "../api";
 import { useAuth } from "./AuthContext";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 export interface Server {
   id: string;
@@ -99,13 +100,15 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const controller = new AbortController();
     fetchServers(controller.signal);
-    // Refresh server list every 60s
-    const interval = setInterval(() => fetchServers(controller.signal), 60000);
     return () => {
       controller.abort();
-      clearInterval(interval);
     };
   }, [fetchServers, user?.id]);
+
+  // Visibility-aware 60s server refresh (pauses when tab is hidden)
+  useVisibilityInterval(() => {
+    fetchServers();
+  }, user?.id ? 60_000 : null);
 
   const setActiveServerId = useCallback((id: string | null) => {
     if (id) {

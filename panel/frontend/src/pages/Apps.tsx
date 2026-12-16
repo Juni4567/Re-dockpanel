@@ -1,12 +1,11 @@
-import { useAuth } from "../context/AuthContext";
 import { useServer } from "../context/ServerContext";
-import { Navigate } from "react-router-dom";
 import { useState, useEffect, useRef, useCallback, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
 import { PrereqList, usePrereqs } from "../components/Prerequisite";
 import { FieldHelp } from "../components/FieldHelp";
 import { timeAgo } from "../utils/format";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 /// What the agent substitutes for an environment value it will not show. The
 /// edit dialog is seeded from that response, so this is what an untouched
@@ -367,9 +366,7 @@ const statusColors: Record<string, string> = {
 };
 
 export default function Apps() {
-  const { user } = useAuth();
   const { activeServer } = useServer();
-  if (!user || user.role !== "admin") return <Navigate to="/" replace />;
 
   // Where a port-only app can actually be reached.
   //
@@ -471,7 +468,6 @@ export default function Apps() {
   const [logAutoRefresh, setLogAutoRefresh] = useState(false);
   const [logAutoScroll, setLogAutoScroll] = useState(true);
   const logEndRef = useRef<HTMLDivElement>(null);
-  const logIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Env vars state
   const [envTarget, setEnvTarget] = useState<string | null>(null);
   const [envVars, setEnvVars] = useState<{ key: string; value: string }[]>([]);
@@ -806,7 +802,6 @@ export default function Apps() {
     setLogSearch("");
     setLogAutoRefresh(false);
     setLogAutoScroll(true);
-    if (logIntervalRef.current) clearInterval(logIntervalRef.current);
     await fetchLogs(containerId);
   };
 
@@ -815,18 +810,15 @@ export default function Apps() {
     setLogLines([]);
     setLogSearch("");
     setLogAutoRefresh(false);
-    if (logIntervalRef.current) { clearInterval(logIntervalRef.current); logIntervalRef.current = null; }
   };
 
-  // Auto-refresh effect
-  useEffect(() => {
-    if (logAutoRefresh && logsTarget) {
-      logIntervalRef.current = setInterval(() => fetchLogs(logsTarget), 3000);
-      return () => { if (logIntervalRef.current) clearInterval(logIntervalRef.current); };
-    } else {
-      if (logIntervalRef.current) { clearInterval(logIntervalRef.current); logIntervalRef.current = null; }
-    }
-  }, [logAutoRefresh, logsTarget, fetchLogs]);
+  // Auto-refresh effect (visibility-aware)
+  useVisibilityInterval(
+    () => {
+      if (logsTarget) void fetchLogs(logsTarget);
+    },
+    logAutoRefresh && logsTarget ? 3000 : null
+  );
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -1286,14 +1278,19 @@ export default function Apps() {
     } catch { /* ignore */ }
   };
 
-  // Poll stats history when stats panel is open
+  // Poll stats history when stats panel is open (visibility-aware)
   useEffect(() => {
     if (!statsTarget) return;
-    fetchAndRecordStats(statsTarget);
-    const interval = setInterval(() => fetchAndRecordStats(statsTarget), 10000);
-    return () => clearInterval(interval);
+    void fetchAndRecordStats(statsTarget);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statsTarget]);
+
+  useVisibilityInterval(
+    () => {
+      if (statsTarget) void fetchAndRecordStats(statsTarget);
+    },
+    statsTarget ? 10000 : null
+  );
 
   // Stack templates (Feature #11)
   const stackTemplates = [

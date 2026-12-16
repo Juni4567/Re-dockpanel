@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useServer } from "../context/ServerContext";
 import { useAuth } from "../context/AuthContext";
 import { isNavVisible, navFlagsFor } from "../data/navItems";
@@ -8,6 +8,11 @@ import { formatSize, formatRate, formatUptime, timeAgo, safeHttpUrl } from "../u
 import ConfirmDialog from "../components/ConfirmDialog";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { isDesktopApp } from "../utils/desktop";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+
+function isAbortError(e: unknown): boolean {
+  return e instanceof DOMException && e.name === "AbortError";
+}
 
 interface SiteDetail {
   id: string;
@@ -286,7 +291,22 @@ export default function Dashboard() {
   const [dbCount, setDbCount] = useState(0);
   const [processes, setProcesses] = useState<Process[]>([]);
   const [network, setNetwork] = useState<NetworkIface[]>([]);
-  const [error, setError] = useState("");
+  const [fetchErrors, setFetchErrors] = useState<Record<string, string>>({});
+  const error = Object.values(fetchErrors)[0] || "";
+  const slowAbortRef = useRef<AbortController | null>(null);
+  const realtimeAbortRef = useRef<AbortController | null>(null);
+  const setSourceError = useCallback((source: string, msg: string | null) => {
+    setFetchErrors((prev) => {
+      if (msg === null) {
+        if (!(source in prev)) return prev;
+        const next = { ...prev };
+        delete next[source];
+        return next;
+      }
+      if (prev[source] === msg) return prev;
+      return { ...prev, [source]: msg };
+    });
+  }, []);
   const [intel, setIntel] = useState<Intelligence | null>(null);
   const [appCount, setAppCount] = useState(0);
   const [updateCount, setUpdateCount] = useState(0);
@@ -351,29 +371,65 @@ export default function Dashboard() {
 
   // Fetch endpoints NOT covered by WebSocket (slow-changing data)
   const fetchSlowData = useCallback(() => {
+    slowAbortRef.current?.abort();
+    const ac = new AbortController();
+    slowAbortRef.current = ac;
+    const opts = { signal: ac.signal };
+
     api
-      .get<SiteDetail[]>("/sites")
+      .get<SiteDetail[]>("/sites", opts)
       .then((list) => {
         setSitesList(list);
         setSites({
           total: list.length,
           active: list.filter((s) => s.status === "active" && s.enabled !== false).length,
         });
+        setSourceError("sites", null);
       })
-      .catch(() => setError("Failed to load sites. Please try again."));
+      .catch((e) => {
+        if (isAbortError(e)) return;
+        setSourceError(
+          "sites",
+          e instanceof ApiError && e.message.includes("Agent offline")
+            ? e.message
+            : "Failed to load sites. Please try again."
+        );
+      });
     api
-      .get<{ id: string }[]>("/databases")
-      .then((list) => setDbCount(list.length))
-      .catch(() => setError("Failed to load databases. Please try again."));
+      .get<{ id: string }[]>("/databases", opts)
+      .then((list) => {
+        setDbCount(list.length);
+        setSourceError("databases", null);
+      })
+      .catch((e) => {
+        if (isAbortError(e)) return;
+        setSourceError(
+          "databases",
+          e instanceof ApiError && e.message.includes("Agent offline")
+            ? e.message
+            : "Failed to load databases. Please try again."
+        );
+      });
     api
-      .get<Intelligence>("/dashboard/intelligence")
-      .then(setIntel)
-      .catch(() => setError("Failed to load dashboard intelligence"));
+      .get<Intelligence>("/dashboard/intelligence", opts)
+      .then((data) => {
+        setIntel(data);
+        setSourceError("intel", null);
+      })
+      .catch((e) => {
+        if (isAbortError(e)) return;
+        setSourceError(
+          "intel",
+          e instanceof ApiError && e.message.includes("Agent offline")
+            ? e.message
+            : "Failed to load dashboard intelligence"
+        );
+      });
     // Any authenticated user — this is the one on-call surface that isn't
     // admin-gated, built specifically so a non-admin operator can self-check
     // without seeing the schedule layout.
     api
-      .get<{ schedule_id: string; schedule_name: string }[]>("/on-call/whoami")
+      .get<{ schedule_id: string; schedule_name: string }[]>("/on-call/whoami", opts)
       .then(setOnCallSchedules)
       .catch(() => {});
     // Every handler in `routes/docker_apps.rs` calls `require_admin`, this one
@@ -381,7 +437,7 @@ export default function Dashboard() {
     // no tenant view of them to ask for. Same reasoning as the reads below.
     if (isAdmin && !desktop) {
       api
-        .get<{ container_id: string }[]>("/apps")
+        .get<{ container_id: string }[]>("/apps", opts)
         .then((list) => setAppCount(list.length))
         .catch(() => {});
     }
@@ -389,29 +445,41 @@ export default function Dashboard() {
     // page's second error banner, beside the one from `/system/info`.
     if (isAdmin && !desktop) {
       api
-        .get<{ count: number; security: number; reboot_required: boolean }>("/system/updates/count")
-        .then((d) => { setUpdateCount(d.count); setRebootRequired(d.reboot_required); })
-        .catch(() => setError("Failed to load system update status"));
+        .get<{ count: number; security: number; reboot_required: boolean }>("/system/updates/count", opts)
+        .then((d) => {
+          setUpdateCount(d.count);
+          setRebootRequired(d.reboot_required);
+          setSourceError("updates", null);
+        })
+        .catch((e) => {
+          if (isAbortError(e)) return;
+          setSourceError(
+            "updates",
+            e instanceof ApiError && e.message.includes("Agent offline")
+              ? e.message
+              : "Failed to load system update status"
+          );
+        });
     }
     api
-      .get<{ points: MetricPoint[] }>("/dashboard/metrics-history")
+      .get<{ points: MetricPoint[] }>("/dashboard/metrics-history", opts)
       .then((d) => setMetricsHistory(d.points || []))
       .catch(() => {});
     if (!desktop) {
       api
-        .get<{ enabled: boolean }>("/auth/2fa/status")
+        .get<{ enabled: boolean }>("/auth/2fa/status", opts)
         .then((d) => setTwoFaEnabled(d.enabled))
         .catch(() => {});
     }
     api
-      .get<{ has_schedule: boolean; has_backup: boolean }>("/backup-setup-status")
+      .get<{ has_schedule: boolean; has_backup: boolean }>("/backup-setup-status", opts)
       .then(setBackupSetup)
       .catch(() => {});
     // Feature #1: Docker container overview. Admin-gated in the backend since
     // v2.77.0 — it asks the agent for the same `/apps` the list above does.
     if (isAdmin && !desktop) {
       api
-        .get<{ total: number; running: number; stopped: number }>("/dashboard/docker")
+        .get<{ total: number; running: number; stopped: number }>("/dashboard/docker", opts)
         .then(setDockerInfo)
         .catch(() => {});
     }
@@ -420,27 +488,27 @@ export default function Dashboard() {
     // every 5s that this page then swallows (activity feed).
     if (isAdmin) {
       api
-        .get<ActivityItem[]>("/activity?limit=5")
+        .get<ActivityItem[]>("/activity?limit=5", opts)
         .then(setRecentActivity)
         .catch(() => {});
     }
     // Unified timeline — scoped to the caller's own resources server-side
     // (AuthUser, not AdminUser), so safe to fetch for every role.
     api
-      .get<TimelineEvent[]>("/dashboard/timeline")
+      .get<TimelineEvent[]>("/dashboard/timeline", opts)
       .then(setTimeline)
       .catch(() => {});
     // Fleet-wide health overview — admin only in the backend (AdminUser).
     if (isAdmin && !desktop) {
       api
-        .get<FleetOverview>("/dashboard/fleet")
+        .get<FleetOverview>("/dashboard/fleet", opts)
         .then(setFleetOverview)
         .catch(() => {});
     }
     // Feature #8: Docker image disk usage — `docker_apps` again, so admin only.
     if (isAdmin && !desktop) {
       api
-        .get<DockerImage[] | DockerImagesResponse>("/apps/images")
+        .get<DockerImage[] | DockerImagesResponse>("/apps/images", opts)
         .then((d) => {
           const images: DockerImage[] = Array.isArray(d) ? d : ((d as DockerImagesResponse).images || []);
           const totalMb = images.reduce((sum: number, img: DockerImage) => {
@@ -463,7 +531,7 @@ export default function Dashboard() {
     // Admin-gated in `routes/system.rs` like the rest of that module.
     if (isAdmin && !desktop) {
       api
-        .get<DiskIoResponse>("/system/disk-io")
+        .get<DiskIoResponse>("/system/disk-io", opts)
         .then(setDiskIo)
         .catch(() => {});
     }
@@ -472,14 +540,14 @@ export default function Dashboard() {
     // every 5s that this page then swallows (mail queue).
     if (isAdmin) {
       api
-        .get<MailQueueResponse>("/mail/queue")
+        .get<MailQueueResponse>("/mail/queue", opts)
         .then((d) => {
           const count = d.count ?? (Array.isArray(d.queue) ? d.queue.length : 0);
           setMailQueue(count);
         })
         .catch(() => {});
     }
-  }, [isAdmin, desktop]);
+  }, [isAdmin, desktop, setSourceError]);
 
   // Update check. Refetched every time the tab regains focus, because the row
   // behind this banner is cleared server-side — on the first boot after an
@@ -511,22 +579,37 @@ export default function Dashboard() {
     // asking is the fix; swallowing the error would leave the tiles pretending
     // to load for ever.
     if (!isAdmin) return;
+    realtimeAbortRef.current?.abort();
+    const ac = new AbortController();
+    realtimeAbortRef.current = ac;
+    const opts = { signal: ac.signal };
+
     api
-      .get<SystemInfo>("/system/info")
-      .then(setSystem)
-      // Deliberately NOT the API's own message. This is the only catch on the
-      // page that forwarded it, and what it forwarded was an authorization
-      // refusal aimed at the operator rather than the reader.
-      .catch(() => setError("Failed to load system info"));
+      .get<SystemInfo>("/system/info", opts)
+      .then((info) => {
+        setSystem(info);
+        setSourceError("system", null);
+      })
+      // Deliberately NOT the API's own message unless it's an agent-offline
+      // status, so authorization refusals are never surfaced raw.
+      .catch((e) => {
+        if (isAbortError(e)) return;
+        setSourceError(
+          "system",
+          e instanceof ApiError && e.message.includes("Agent offline")
+            ? e.message
+            : "Failed to load system info"
+        );
+      });
     api
-      .get<Process[]>("/system/processes")
+      .get<Process[]>("/system/processes", opts)
       .then(setProcesses)
       .catch(() => {});
     api
-      .get<NetworkIface[]>("/system/network")
+      .get<NetworkIface[]>("/system/network", opts)
       .then(setNetwork)
       .catch(() => {});
-  }, [isAdmin]);
+  }, [isAdmin, setSourceError]);
 
   // WebSocket connection for live metrics — PANEL HOST ONLY, deliberately.
   //
@@ -581,7 +664,10 @@ export default function Dashboard() {
         try {
           const data = JSON.parse(event.data);
           if (data.type === "metrics") {
-            if (data.system) setSystem(data.system);
+            if (data.system) {
+              setSystem(data.system);
+              setSourceError("system", null);
+            }
             if (data.processes) setProcesses(data.processes);
             if (data.network) {
               setNetwork(data.network);
@@ -635,18 +721,25 @@ export default function Dashboard() {
   // call time from the stored selection — without it a server switch would
   // leave the previous machine's numbers on screen until the next tick.
   useEffect(() => {
+    setFetchErrors({});
     fetchSlowData();
-    const slow = setInterval(fetchSlowData, 15000);
-    return () => clearInterval(slow);
+    return () => {
+      slowAbortRef.current?.abort();
+    };
   }, [activeServerId, fetchSlowData]);
+
+  useVisibilityInterval(fetchSlowData, 15000);
 
   // Live tiles — 5s, and only when the socket is not already supplying them.
   useEffect(() => {
     if (wsConnected) return;
     fetchRealtimeData();
-    const fast = setInterval(fetchRealtimeData, 5000);
-    return () => clearInterval(fast);
+    return () => {
+      realtimeAbortRef.current?.abort();
+    };
   }, [wsConnected, activeServerId, fetchRealtimeData]);
+
+  useVisibilityInterval(fetchRealtimeData, wsConnected ? null : 5000);
 
   // Feature #7: Disk full prediction based on historical usage trend
   const diskForecast = useMemo(() => {
@@ -1041,7 +1134,7 @@ export default function Dashboard() {
             <svg className="w-5 h-5 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" />
             </svg>
-            <div>
+            <div className="flex-1">
               <p className="font-medium">{error}</p>
               {error.includes("Agent offline") && (
                 <p className="text-xs text-dark-300 mt-1 font-mono">
@@ -1049,6 +1142,16 @@ export default function Dashboard() {
                 </p>
               )}
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                fetchSlowData();
+                if (!wsConnected) fetchRealtimeData();
+              }}
+              className="shrink-0 px-2.5 py-1 rounded bg-danger-500/15 hover:bg-danger-500/25 text-danger-300 text-xs font-medium transition-colors"
+            >
+              Retry
+            </button>
           </div>
         </div>
       )}

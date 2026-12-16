@@ -1,6 +1,4 @@
 import { useState, useEffect } from "react";
-import { Navigate } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
 import { api } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
 
@@ -102,11 +100,6 @@ const quota = (used: number, max: number | null): string =>
   max === null ? `${used} / ∞` : `${used} / ${max}`;
 
 export default function Resellers() {
-  const { user } = useAuth();
-  // Ahead of the loader effect: a redirect is an effect too, so a guard below it
-  // lets the mount spend its requests on a 403 first.
-  if (!user || user.role !== "admin") return <Navigate to="/" replace />;
-
   const [resellers, setResellers] = useState<ResellerListItem[]>([]);
   const [users, setUsers] = useState<UserRow[]>([]);
   const [servers, setServers] = useState<ServerRow[]>([]);

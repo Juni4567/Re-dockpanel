@@ -1,7 +1,6 @@
-import { useAuth } from "../context/AuthContext";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useState, useEffect } from "react";
-import { api } from "../api";
+import { api, withDesktopToken } from "../api";
 import { formatSize, formatDate, timeAgo } from "../utils/format";
 import { PrereqList, type PrereqResult } from "../components/Prerequisite";
 import { FieldHelp } from "../components/FieldHelp";
@@ -249,8 +248,6 @@ const ALL_PAGE_SIZE = 50;
 const DRILLS_PAGE_SIZE = 50;
 
 export default function BackupOrchestrator() {
-  const { user } = useAuth();
-  if (!user || user.role !== "admin") return <Navigate to="/" replace />;
   const location = useLocation();
   const navigate = useNavigate();
   const [tab, setTabState] = useState<Tab>(() => tabFromSearch(location.search));
@@ -1166,13 +1163,13 @@ function AllBackupsTab({
                               Report
                             </span>
                             <a
-                              href={`/api/backup-orchestrator/chain-report/${row.kind}/${row.id}`}
+                              href={withDesktopToken(`/api/backup-orchestrator/chain-report/${row.kind}/${row.id}`)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider bg-dark-700 hover:bg-dark-600 text-accent-400 border-r border-dark-500"
                             >JSON</a>
                             <a
-                              href={`/api/backup-orchestrator/chain-report/${row.kind}/${row.id}/pdf`}
+                              href={withDesktopToken(`/api/backup-orchestrator/chain-report/${row.kind}/${row.id}/pdf`)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider bg-dark-700 hover:bg-dark-600 text-rust-400"

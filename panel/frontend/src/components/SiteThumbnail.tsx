@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { withDesktopToken } from "../api";
 
 interface SiteThumbnailProps {
   domain: string;
@@ -35,9 +36,11 @@ export function warmSiteThumbnailCache(domain: string, forceRefresh = false): vo
       );
     }
   }
-  const url = `/api/sites/thumbnail?domain=${encodeURIComponent(cleanDomain)}${
-    forceRefresh ? "&refresh=1" : ""
-  }&v=${encodeURIComponent(ver)}`;
+  const url = withDesktopToken(
+    `/api/sites/thumbnail?domain=${encodeURIComponent(cleanDomain)}${
+      forceRefresh ? "&refresh=1" : ""
+    }&v=${encodeURIComponent(ver)}`
+  );
   if (typeof fetch === "function") {
     fetch(url, { credentials: "same-origin" }).catch(() => {});
   }
@@ -76,9 +79,11 @@ export default function SiteThumbnail({
     return () => window.removeEventListener(THUMB_REFRESH_EVENT, onRefresh);
   }, [cleanDomain]);
 
-  const backendUrl = `/api/sites/thumbnail?domain=${encodeURIComponent(cleanDomain)}${
-    forceRefreshOnce ? "&refresh=1" : ""
-  }&v=${encodeURIComponent(version)}`;
+  const backendUrl = withDesktopToken(
+    `/api/sites/thumbnail?domain=${encodeURIComponent(cleanDomain)}${
+      forceRefreshOnce ? "&refresh=1" : ""
+    }&v=${encodeURIComponent(version)}`
+  );
 
   const handleRefresh = (e: React.MouseEvent) => {
     e.preventDefault();

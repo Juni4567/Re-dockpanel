@@ -1,6 +1,7 @@
-import { useState, useEffect, FormEvent } from "react";
+import { useState, useEffect, useRef, useCallback, FormEvent } from "react";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 interface Monitor {
   id: string;
@@ -121,16 +122,28 @@ export default function Monitors() {
   const [globalSlackUrl, setGlobalSlackUrl] = useState("");
   const [globalDiscordUrl, setGlobalDiscordUrl] = useState("");
 
-  const fetchMonitors = () => {
-    api.get<Monitor[]>("/monitors")
-      .then(setMonitors)
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
-  };
+  const abortRef = useRef<AbortController | null>(null);
+
+  const fetchMonitors = useCallback(() => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    api.get<Monitor[]>("/monitors", { signal: ac.signal })
+      .then((rows) => {
+        setMonitors(rows);
+        setError("");
+      })
+      .catch((e) => {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setError(e.message);
+      })
+      .finally(() => {
+        if (abortRef.current === ac) setLoading(false);
+      });
+  }, []);
 
   useEffect(() => {
     fetchMonitors();
-    const id = setInterval(fetchMonitors, 30000);
 
     // Fetch global notification channels to pre-fill form defaults
     api.get<{ notify_slack_url?: string; notify_discord_url?: string }[]>("/alert-rules")
@@ -142,8 +155,10 @@ export default function Monitors() {
       })
       .catch(() => {});
 
-    return () => clearInterval(id);
-  }, []);
+    return () => abortRef.current?.abort();
+  }, [fetchMonitors]);
+
+  useVisibilityInterval(fetchMonitors, 30000);
 
   const handleUrlChange = (url: string) => {
     setFormUrl(url);

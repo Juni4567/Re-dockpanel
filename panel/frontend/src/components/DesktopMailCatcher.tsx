@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 interface MailCatcherStatus {
   running: boolean;
@@ -73,6 +74,7 @@ export default function DesktopMailCatcher() {
   const [loading, setLoading] = useState(true);
   const [sendingTest, setSendingTest] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; type: "success" | "error" } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const paramDomain = searchParams.get("domain") || "";
@@ -82,6 +84,9 @@ export default function DesktopMailCatcher() {
   }, [searchParams]);
 
   const loadMessages = useCallback(async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     try {
       const params = new URLSearchParams();
       if (search.trim()) params.set("q", search.trim());
@@ -89,21 +94,27 @@ export default function DesktopMailCatcher() {
       const qs = params.toString();
       const res = await api.get<{ messages: CapturedEmailSummary[]; status: MailCatcherStatus }>(
         `/desktop/mail/messages${qs ? `?${qs}` : ""}`,
+        { signal: ac.signal },
       );
+      if (ac.signal.aborted) return;
       setMessages(res.messages || []);
       if (res.status) setStatus(res.status);
     } catch (err: any) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setFeedback({ text: err.message || "Failed loading local inbox", type: "error" });
     } finally {
-      setLoading(false);
+      if (abortRef.current === ac) setLoading(false);
     }
   }, [search, domainFilter]);
 
   useEffect(() => {
-    loadMessages();
-    const timer = setInterval(loadMessages, 3000);
-    return () => clearInterval(timer);
+    void loadMessages();
+    return () => abortRef.current?.abort();
   }, [loadMessages]);
+
+  useVisibilityInterval(() => {
+    void loadMessages();
+  }, 3000);
 
   const openMessage = async (id: string) => {
     setSelectedId(id);

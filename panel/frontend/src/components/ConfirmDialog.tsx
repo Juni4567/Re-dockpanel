@@ -72,15 +72,17 @@ export default function ConfirmDialog({
   onCancel: () => void;
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
 
   useEffect(() => {
     cancelRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
+      if (e.key === "Escape") onCancelRef.current();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  }, []);
 
   const dialogContent = (
     <div
@@ -106,7 +108,7 @@ export default function ConfirmDialog({
             </svg>
           </div>
           <div>
-            <h3 className="text-base font-bold text-white tracking-tight">
+            <h3 className="text-base font-bold text-dark-50 tracking-tight">
               {title || (tone === "danger" ? "Confirm Lethal Action" : "Confirm Action")}
             </h3>
             <p className="text-xs text-dark-300 mt-1 leading-relaxed whitespace-pre-line">{label}</p>

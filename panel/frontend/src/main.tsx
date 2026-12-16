@@ -7,6 +7,7 @@ import { ServerProvider } from "./context/ServerContext";
 import { BrandingProvider } from "./context/BrandingContext";
 import { NotificationProvider } from "./context/NotificationContext";
 import LayoutShell from "./components/LayoutShell";
+import RequireRole from "./components/RequireRole";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
 import Dashboard from "./pages/Dashboard";
@@ -216,11 +217,11 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/dns" element={<Dns />} />
               <Route path="/databases" element={<Databases />} />
               <Route path="/terminal" element={<Terminal />} />
-              <Route path="/logs" element={<Logs />} />
-              <Route path="/apps" element={<Apps />} />
-              <Route path="/git-deploys" element={<GitDeploys />} />
+              <Route path="/logs" element={<RequireRole roles={["admin"]}><Logs /></RequireRole>} />
+              <Route path="/apps" element={<RequireRole roles={["admin"]}><Apps /></RequireRole>} />
+              <Route path="/git-deploys" element={<RequireRole roles={["admin"]}><GitDeploys /></RequireRole>} />
               <Route path="/extensions" element={<Navigate to="/integrations" replace />} />
-              <Route path="/security" element={<Security />} />
+              <Route path="/security" element={<RequireRole roles={["admin"]}><Security /></RequireRole>} />
               <Route path="/diagnostics" element={<Navigate to="/security?tab=diagnostics" replace />} />
               <Route path="/settings" element={<Settings />} />
               <Route path="/account" element={<Account />} />
@@ -228,25 +229,25 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/activity" element={<Navigate to="/logs?tab=audit" replace />} />
               <Route path="/system-logs" element={<Navigate to="/logs?tab=system" replace />} />
               <Route path="/mail" element={<Mail />} />
-              <Route path="/servers" element={<Servers />} />
-              <Route path="/migration" element={<MigrationWizard />} />
-              <Route path="/reseller" element={<ResellerDashboard />} />
-              <Route path="/reseller/users" element={<ResellerUsers />} />
-              <Route path="/resellers" element={<Resellers />} />
-              <Route path="/users" element={<Users />} />
-              <Route path="/container-policies" element={<ContainerPolicies />} />
-              <Route path="/backup-orchestrator" element={<BackupOrchestrator />} />
+              <Route path="/servers" element={<RequireRole roles={["admin"]}><Servers /></RequireRole>} />
+              <Route path="/migration" element={<RequireRole roles={["admin"]}><MigrationWizard /></RequireRole>} />
+              <Route path="/reseller" element={<RequireRole roles={["reseller"]} redirectAdminTo="/resellers"><ResellerDashboard /></RequireRole>} />
+              <Route path="/reseller/users" element={<RequireRole roles={["reseller"]} redirectAdminTo="/users"><ResellerUsers /></RequireRole>} />
+              <Route path="/resellers" element={<RequireRole roles={["admin"]}><Resellers /></RequireRole>} />
+              <Route path="/users" element={<RequireRole roles={["admin"]}><Users /></RequireRole>} />
+              <Route path="/container-policies" element={<RequireRole roles={["admin"]}><ContainerPolicies /></RequireRole>} />
+              <Route path="/backup-orchestrator" element={<RequireRole roles={["admin"]}><BackupOrchestrator /></RequireRole>} />
               {/* Incidents live in Monitoring's Status Page tab, so land there
                   rather than on the default Monitors tab. `resolveTab` clamps a
                   non-admin back to Monitors, so this is safe for both roles. */}
               <Route path="/incidents" element={<Navigate to="/monitoring?tab=statuspage" replace />} />
-              <Route path="/secrets" element={<SecretsManager />} />
-              <Route path="/integrations" element={<Integrations />} />
+              <Route path="/secrets" element={<RequireRole roles={["admin"]}><SecretsManager /></RequireRole>} />
+              <Route path="/integrations" element={<RequireRole roles={["admin"]}><Integrations /></RequireRole>} />
               <Route path="/webhooks" element={<Navigate to="/integrations" replace />} />
               <Route path="/notifications" element={<Notifications />} />
               <Route path="/monitoring" element={<Monitoring />} />
-              <Route path="/system" element={<System />} />
-              <Route path="/telemetry" element={<Telemetry />} />
+              <Route path="/system" element={<RequireRole roles={["admin"]}><System /></RequireRole>} />
+              <Route path="/telemetry" element={<RequireRole roles={["admin"]}><Telemetry /></RequireRole>} />
               <Route path="/security-hardening" element={<Navigate to="/security?tab=lockdown" replace />} />
               <Route path="/monitors" element={<Navigate to="/monitoring" replace />} />
               <Route path="/alerts" element={<Navigate to="/monitoring?tab=alerts" replace />} />

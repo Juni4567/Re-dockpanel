@@ -44,15 +44,15 @@
 ---
 
 ## Milestone 2: Critical Frontend Breakages, Layout Unification & Reactiveness
-**Status:** Pending
+**Status:** Completed
 
-- [ ] Promote `useLayoutState()` into a single `LayoutStateProvider` inside `LayoutShell` (fixes broken mobile sidebar in `CommandLayout` and cuts layout SSE/polling by 50%).
-- [ ] Fix `GlassLayout.tsx:51` auth guard (`!user.email`); delete dead `NexusLayout.tsx` (313 lines).
-- [ ] Bring `AtlasLayout` & `GlassLayout` to parity (`useBranding()`, `!isDesktopApp()` server selector gating, `end={item.to === "/"}`, click-to-pin/keyboard rail expand, remove duplicate UUID breadcrumbs, remove hardcoded `"Up to date"`).
-- [ ] Keep a single persistent `<Outlet key={activeServerId ?? "local"} />` so layout switches preserve form/editor/terminal state, and replace `window.location.href = "/"` server switching with SPA `navigate("/")`.
-- [ ] Fix all 17 Rules-of-Hooks early-return `<Navigate>` violations via `<RequireRole>` route wrapper; add per-route `PageErrorBoundary` distinct from `ChunkErrorBoundary`.
-- [ ] Un-hide the 5 Desktop panels accidentally wrapped in `{!desktop && ...}` in `SiteDetail.tsx:2225-3479` (Redirects, Password Protection, Domain Aliases, Live Site/PHP Logs, Traffic Stats).
-- [ ] Fix `SiteDetail.tsx` 3s log-wiping flicker, `Updates.tsx` leaked EventSource, `ConfirmDialog.tsx` focus-jump & light-theme `text-white`, `Dashboard.tsx` stale error recovery, `Alerts.tsx` `ApiError` extraction, `Files.tsx` unsaved-edits guard, download links `withDesktopToken`, and adopt `AbortController` + `useVisibilityInterval` (`document.hidden` pausing).
+- [x] Promote `useLayoutState()` into a single `LayoutStateProvider` inside `LayoutShell` (fixes broken mobile sidebar in `CommandLayout` and cuts layout SSE/polling by 50%).
+- [x] Fix `GlassLayout.tsx:51` auth guard (`!user.email`); delete dead `NexusLayout.tsx` (313 lines).
+- [x] Bring `AtlasLayout` & `GlassLayout` to parity (`useBranding()`, `!isDesktopApp()` server selector gating, `end={item.to === "/"}`, click-to-pin/keyboard rail expand, remove duplicate UUID breadcrumbs, remove hardcoded `"Up to date"`).
+- [x] Keep a single persistent `<Outlet key={activeServerId ?? "local"} />` so layout switches preserve form/editor/terminal state, and replace `window.location.href = "/"` server switching with SPA `navigate("/")`.
+- [x] Fix all 17 Rules-of-Hooks early-return `<Navigate>` violations via `<RequireRole>` route wrapper; add per-route `PageErrorBoundary` distinct from `ChunkErrorBoundary`.
+- [x] Un-hide the 5 Desktop panels accidentally wrapped in `{!desktop && ...}` in `SiteDetail.tsx:2225-3479` (Redirects, Password Protection, Domain Aliases, Live Site/PHP Logs, Traffic Stats).
+- [x] Fix `SiteDetail.tsx` 3s log-wiping flicker, `Updates.tsx` leaked EventSource, `ConfirmDialog.tsx` focus-jump & light-theme `text-white`, `Dashboard.tsx` stale error recovery, `Alerts.tsx` `ApiError` extraction, `Files.tsx` unsaved-edits guard, download links `withDesktopToken`, and adopt `AbortController` + `useVisibilityInterval` (`document.hidden` pausing).
 
 ---
 

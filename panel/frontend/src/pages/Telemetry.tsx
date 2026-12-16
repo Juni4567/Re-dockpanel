@@ -2,6 +2,7 @@ import { useState, useEffect, Fragment } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 interface TelemetryEvent {
   id: string;
@@ -421,27 +422,29 @@ export default function Telemetry() {
   // run sat at "running..." until the operator reloaded the page by hand. Poll
   // while at least one run has no outcome yet, and stop as soon as none do.
   const hasRunningFleet = fleetRuns.some(r => !r.outcome);
-  useEffect(() => {
-    if (!hasRunningFleet) return;
-    const t = setInterval(() => { loadFleetRuns(); }, 10000);
-    return () => clearInterval(t);
-  }, [hasRunningFleet]);
+  useVisibilityInterval(
+    () => {
+      loadFleetRuns();
+    },
+    hasRunningFleet ? 10000 : null
+  );
 
   // Phase 4 W4: poll /update/status while applying so the modal reflects
   // live progress. Stops when the state transitions out of in_flight.
-  useEffect(() => {
-    if (!showApplyProgress || (updateState && updateState.state !== "in_flight")) return;
-    const tick = async () => {
-      try {
-        await loadUpdateState();
-        await loadSnapshots();
-      } catch {
-        // Ignore transient poll errors; next tick will retry
-      }
-    };
-    const interval = setInterval(tick, 2000);
-    return () => clearInterval(interval);
-  }, [showApplyProgress, updateState?.state]);
+  const pollingApply = Boolean(showApplyProgress && (!updateState || updateState.state === "in_flight"));
+  useVisibilityInterval(
+    () => {
+      void (async () => {
+        try {
+          await loadUpdateState();
+          await loadSnapshots();
+        } catch {
+          // Ignore transient poll errors; next tick will retry
+        }
+      })();
+    },
+    pollingApply ? 2000 : null
+  );
 
   const flash = (text: string, type: string) => {
     setMessage({ text, type });

@@ -1,5 +1,3 @@
-import { useAuth } from "../context/AuthContext";
-import { Navigate } from "react-router-dom";
 import { useState, useEffect, useCallback } from "react";
 import { api, ApiError } from "../api";
 import { Link } from "react-router-dom";
@@ -1092,9 +1090,6 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function WordPressToolkit() {
-  const { user } = useAuth();
-  if (!user) return <Navigate to="/login" replace />;
-
   const [tab, setTab] = useState<"overview" | "plugins" | "themes" | "tools" | "security">("overview");
   const [sites, setSites] = useState<WPSite[]>([]);
   const [loading, setLoading] = useState(true);

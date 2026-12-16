@@ -17,6 +17,7 @@ import { useAuth } from "../context/AuthContext";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
 import { WordPressPanel } from "./WordPress";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 interface Site {
   id: string;
@@ -357,23 +358,27 @@ export default function SiteDetail() {
     }
   };
 
-  const loadRedirects = () => {
-    api.get<{ redirects: { source: string; target: string; type: string }[] }>(`/sites/${id}/redirects`)
+  const logsAbortRef = useRef<AbortController | null>(null);
+  const appStatusAbortRef = useRef<AbortController | null>(null);
+  const appLogsAbortRef = useRef<AbortController | null>(null);
+
+  const loadRedirects = useCallback((signal?: AbortSignal) => {
+    api.get<{ redirects: { source: string; target: string; type: string }[] }>(`/sites/${id}/redirects`, { signal })
       .then((d) => setRedirects(d.redirects || []))
       .catch(() => {});
-  };
+  }, [id]);
 
-  const loadProtected = () => {
-    api.get<{ paths: string[]; users: string[] }>(`/sites/${id}/password-protect`)
+  const loadProtected = useCallback((signal?: AbortSignal) => {
+    api.get<{ paths: string[]; users: string[] }>(`/sites/${id}/password-protect`, { signal })
       .then((d) => { setProtectedPaths(d.paths || []); setProtectedUsers(d.users || []); })
       .catch(() => {});
-  };
+  }, [id]);
 
-  const loadAliases = () => {
-    api.get<{ aliases: string[] }>(`/sites/${id}/aliases`)
+  const loadAliases = useCallback((signal?: AbortSignal) => {
+    api.get<{ aliases: string[] }>(`/sites/${id}/aliases`, { signal })
       .then((d) => setAliases(d.aliases || []))
       .catch(() => {});
-  };
+  }, [id]);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const activeSiteTab: "overview" | "wordpress" =
@@ -396,38 +401,66 @@ export default function SiteDetail() {
     }
   }, [searchParams]);
 
-  const loadLogs = async (type: "access" | "error") => {
-    setLogsLoading(true);
+  const loadLogs = useCallback(async (type: "access" | "error", silent = false) => {
+    logsAbortRef.current?.abort();
+    const ac = new AbortController();
+    logsAbortRef.current = ac;
+    if (!silent) setLogsLoading(true);
     try {
-      const data = await api.get<{ logs: string }>(`/sites/${id}/access-logs?type=${type}&lines=200`);
+      const data = await api.get<{ logs: string }>(`/sites/${id}/access-logs?type=${type}&lines=200`, {
+        signal: ac.signal,
+      });
+      if (ac.signal.aborted) return;
       if (type === "access") setAccessLogs(data.logs);
       else setErrorLogs(data.logs);
-    } catch {}
-    finally { setLogsLoading(false); }
-  };
-
-  const loadPhpErrors = async () => {
-    setLogsLoading(true);
-    try {
-      const data = await api.get<{ logs: string }>(`/sites/${id}/php-errors`);
-      setPhpErrors(data.logs);
-    } catch {
-      setPhpErrors("");
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
     } finally {
-      setLogsLoading(false);
+      if (!silent && logsAbortRef.current === ac) setLogsLoading(false);
     }
-  };
+  }, [id]);
+
+  const loadPhpErrors = useCallback(async (silent = false) => {
+    logsAbortRef.current?.abort();
+    const ac = new AbortController();
+    logsAbortRef.current = ac;
+    if (!silent) setLogsLoading(true);
+    try {
+      const data = await api.get<{ logs: string }>(`/sites/${id}/php-errors`, {
+        signal: ac.signal,
+      });
+      if (ac.signal.aborted) return;
+      setPhpErrors(data.logs);
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      if (!silent) setPhpErrors("");
+    } finally {
+      if (!silent && logsAbortRef.current === ac) setLogsLoading(false);
+    }
+  }, [id]);
 
   useEffect(() => {
-    if (!showAccessLogs || !liveLogs || !id) return;
+    return () => {
+      logsAbortRef.current?.abort();
+      appStatusAbortRef.current?.abort();
+      appLogsAbortRef.current?.abort();
+    };
+  }, []);
 
-    if (isDesktopApp()) {
-      const es = new EventSource(withDesktopToken(`/api/sites/${id}/logs/stream?type=${logType}&lines=200`));
-      const applyLines = (text: string) => {
-        if (logType === "access") setAccessLogs(text);
-        else if (logType === "error") setErrorLogs(text);
-        else setPhpErrors(text);
-      };
+  // Desktop live-tail via SSE (pauses cleanly while tab is hidden).
+  useEffect(() => {
+    if (!showAccessLogs || !liveLogs || !id || !desktop) return;
+
+    let es: EventSource | null = null;
+    const applyLines = (text: string) => {
+      if (logType === "access") setAccessLogs(text);
+      else if (logType === "error") setErrorLogs(text);
+      else setPhpErrors(text);
+    };
+
+    const connect = () => {
+      if (es || (typeof document !== "undefined" && document.hidden)) return;
+      es = new EventSource(withDesktopToken(`/api/sites/${id}/logs/stream?type=${logType}&lines=200`));
       es.onmessage = (ev) => {
         try {
           const payload = JSON.parse(ev.data) as { mode?: string; lines?: string[] };
@@ -447,15 +480,40 @@ export default function SiteDetail() {
           // ignore malformed event
         }
       };
-      return () => es.close();
-    }
+      es.onerror = () => {
+        setLogsLoading(false);
+      };
+    };
 
-    const timer = setInterval(() => {
-      if (logType === "php") void loadPhpErrors();
-      else void loadLogs(logType);
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [showAccessLogs, liveLogs, logType, id]);
+    const disconnect = () => {
+      if (es) {
+        es.close();
+        es = null;
+      }
+    };
+
+    const onVis = () => {
+      if (document.hidden) disconnect();
+      else connect();
+    };
+
+    connect();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      disconnect();
+    };
+  }, [showAccessLogs, liveLogs, logType, id, desktop]);
+
+  // Cloud live-tail polling — silent background refresh paused on hidden tabs.
+  useVisibilityInterval(
+    () => {
+      if (logType === "php") void loadPhpErrors(true);
+      else void loadLogs(logType, true);
+    },
+    showAccessLogs && liveLogs && id && !desktop ? 3000 : null,
+    { refreshOnVisible: true }
+  );
 
   useEffect(() => {
     if (showAccessLogs && liveLogs && logPreRef.current) {
@@ -464,23 +522,34 @@ export default function SiteDetail() {
   }, [accessLogs, errorLogs, phpErrors, showAccessLogs, liveLogs]);
 
   const loadAppStatus = useCallback(async () => {
+    appStatusAbortRef.current?.abort();
+    const ac = new AbortController();
+    appStatusAbortRef.current = ac;
     try {
-      const data = await api.get<AppStatus>(`/sites/${id}/app/status`);
-      setAppStatus(data);
+      const data = await api.get<AppStatus>(`/sites/${id}/app/status`, { signal: ac.signal });
+      if (!ac.signal.aborted) setAppStatus(data);
     } catch {
       // ignore
     }
   }, [id]);
 
-  const loadAppLogs = useCallback(async () => {
-    setAppLogsLoading(true);
+  const loadAppLogs = useCallback(async (silent = false) => {
+    appLogsAbortRef.current?.abort();
+    const ac = new AbortController();
+    appLogsAbortRef.current = ac;
+    if (!silent) setAppLogsLoading(true);
     try {
-      const res = await api.get<{ logs: string }>(`/sites/${id}/app/logs?lines=100`);
-      setAppLogs(res.logs || "No logs recorded for this service.");
+      const res = await api.get<{ logs: string }>(`/sites/${id}/app/logs?lines=100`, { signal: ac.signal });
+      if (!ac.signal.aborted) {
+        setAppLogs(res.logs || "No logs recorded for this service.");
+      }
     } catch (e) {
-      setAppLogs(e instanceof Error ? `Failed to load logs: ${e.message}` : "Failed to load logs");
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      if (!silent) {
+        setAppLogs(e instanceof Error ? `Failed to load logs: ${e.message}` : "Failed to load logs");
+      }
     } finally {
-      setAppLogsLoading(false);
+      if (!silent && appLogsAbortRef.current === ac) setAppLogsLoading(false);
     }
   }, [id]);
 
@@ -621,10 +690,14 @@ export default function SiteDetail() {
   }, [id]);
 
   useEffect(() => {
+    const ac = new AbortController();
     fetchSite();
+    loadRedirects(ac.signal);
+    loadProtected(ac.signal);
+    loadAliases(ac.signal);
     if (desktop) {
       api
-        .get<{ active_port?: number; ssl_port?: number | null }>("/health")
+        .get<{ active_port?: number; ssl_port?: number | null }>("/health", { signal: ac.signal })
         .then((h) => {
           if (typeof h?.active_port === "number" && h.active_port > 0) {
             setActivePort(h.active_port);
@@ -634,32 +707,34 @@ export default function SiteDetail() {
           }
         })
         .catch(() => {});
-      return;
+      return () => ac.abort();
     }
     fetchStaging();
-    loadRedirects();
-    loadProtected();
-    loadAliases();
     api
-      .get<{ used_bytes_this_month: number; year_month: string }>(`/sites/${id}/bandwidth-usage`)
+      .get<{ used_bytes_this_month: number; year_month: string }>(`/sites/${id}/bandwidth-usage`, { signal: ac.signal })
       .then(setBandwidthUsage)
       .catch(() => setBandwidthUsage(null));
-  }, [id, fetchSite, desktop]);
+    return () => ac.abort();
+  }, [id, fetchSite, loadRedirects, loadProtected, loadAliases, desktop]);
 
-  useEffect(() => {
-    if (site && (site.runtime === "node" || site.runtime === "python" || site.runtime === "proxy" || site.app_command)) {
-      loadAppStatus();
-      const interval = setInterval(loadAppStatus, 5000);
-      return () => clearInterval(interval);
-    }
-  }, [site, loadAppStatus]);
+  const hasAppProcess = Boolean(
+    site && (site.runtime === "node" || site.runtime === "python" || site.runtime === "proxy" || site.app_command)
+  );
 
-  useEffect(() => {
-    if (showAppLogs && autoRefreshLogs) {
-      const interval = setInterval(loadAppLogs, 3000);
-      return () => clearInterval(interval);
-    }
-  }, [showAppLogs, autoRefreshLogs, loadAppLogs]);
+  useVisibilityInterval(
+    () => {
+      void loadAppStatus();
+    },
+    hasAppProcess ? 5000 : null,
+    { immediate: true }
+  );
+
+  useVisibilityInterval(
+    () => {
+      void loadAppLogs(true);
+    },
+    showAppLogs && autoRefreshLogs ? 3000 : null
+  );
 
   const handleDelete = async () => {
     setDeleting(true);
@@ -2027,7 +2102,7 @@ export default function SiteDetail() {
                     </label>
                     <button
                       type="button"
-                      onClick={loadAppLogs}
+                      onClick={() => void loadAppLogs(false)}
                       disabled={appLogsLoading}
                       className="text-xs text-dark-300 hover:text-dark-100 font-mono underline"
                     >
@@ -3003,6 +3078,8 @@ export default function SiteDetail() {
           </div>
         </div>
       )}
+      </>
+      )}
 
       {/* Redirect Rules */}
       {site.status === "active" && (
@@ -3268,7 +3345,7 @@ export default function SiteDetail() {
           {showAliases && (
             <div className="p-5 space-y-4">
               <p className="text-xs text-dark-300">
-                Additional domains that serve the same site content. DNS must point to this server.
+                Additional domains that serve the same site content. {desktop ? "Local hosts entries are updated automatically." : "DNS must point to this server."}
               </p>
 
               {/* Current aliases */}
@@ -3402,7 +3479,11 @@ export default function SiteDetail() {
                 </div>
               </div>
               <pre ref={logPreRef} className="p-4 text-[11px] font-mono text-dark-200 bg-dark-950 max-h-80 overflow-y-auto overflow-x-auto whitespace-pre-wrap">
-                {logsLoading ? "Loading logs..." : (logType === "access" ? accessLogs : logType === "error" ? errorLogs : phpErrors) || "No logs available"}
+                {(() => {
+                  const content = logType === "access" ? accessLogs : logType === "error" ? errorLogs : phpErrors;
+                  if (!content && logsLoading) return "Loading logs...";
+                  return content || "No logs available";
+                })()}
               </pre>
             </div>
           )}
@@ -3474,8 +3555,6 @@ export default function SiteDetail() {
             </div>
           )}
         </div>
-      )}
-      </>
       )}
 
       {/* PHP Extensions */}

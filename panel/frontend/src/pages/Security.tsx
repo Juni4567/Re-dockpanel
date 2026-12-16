@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
-import { Navigate, useSearchParams } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
-import { api } from "../api";
+import { useSearchParams } from "react-router-dom";
+import { api, withDesktopToken } from "../api";
 import PanicReport, { serverList, unreachableNames, type PanicResult, type UnreachableServer } from "../components/PanicReport";
 import ConfirmDialog from "../components/ConfirmDialog";
 import DiagnosticsContent from "./Diagnostics";
@@ -279,14 +278,6 @@ function WarningStrip({
 }
 
 export default function Security() {
-  const { user } = useAuth();
-  // Ahead of every hook, which is where the other nineteen administrator pages
-  // put it. A redirect is itself an effect, so a guard placed BELOW the loaders
-  // does not out-run them: the mount fires its whole request burst and collects
-  // a 403 for each before the navigation lands. Nothing was disclosed — the
-  // server refused every one — but a refused request is a line in the audit log
-  // and a fright for whoever reads it.
-  if (user?.role !== "admin") return <Navigate to="/" replace />;
   const [overview, setOverview] = useState<SecurityOverview | null>(null);
   const [firewall, setFirewall] = useState<FirewallStatus | null>(null);
   const [fail2ban, setFail2ban] = useState<Fail2banStatus | null>(null);
@@ -692,8 +683,9 @@ export default function Security() {
         </div>
         <div className="flex items-center gap-2">
           <a
-            href="/api/security/report"
+            href={withDesktopToken("/api/security/report")}
             target="_blank"
+            rel="noopener noreferrer"
             className="px-4 py-2 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-600 rounded-lg text-sm font-medium transition-colors"
           >
             Download Report

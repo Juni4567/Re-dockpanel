@@ -1,8 +1,15 @@
-import { useState, useEffect, useRef } from "react";
-import { api } from "../api";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { api, ApiError } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { logger } from "../utils/logger";
 import { renderMarkdown } from "../utils/markdown";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+
+function extractApiError(e: unknown, fallback: string): string {
+  if (e instanceof ApiError && e.message) return e.message;
+  if (e instanceof Error && e.message) return e.message;
+  return fallback;
+}
 
 interface Alert {
   id: string;
@@ -134,7 +141,7 @@ export default function Alerts() {
   // Phase 4 W3: which alert ID has the ack popover open + the current comment draft.
   const [ackPopover, setAckPopover] = useState<string | null>(null);
   const [ackComment, setAckComment] = useState("");
-  const refreshTimer = useRef<ReturnType<typeof setInterval>>(undefined);
+  const alertsAbortRef = useRef<AbortController | null>(null);
 
   const toggleExpand = async (alert: Alert) => {
     if (expanded === alert.id) {
@@ -156,33 +163,44 @@ export default function Alerts() {
     }
   };
 
-  const fetchAlerts = async () => {
+  const fetchAlerts = useCallback(async () => {
+    alertsAbortRef.current?.abort();
+    const ac = new AbortController();
+    alertsAbortRef.current = ac;
     try {
       let path = `/alerts?limit=100`;
       if (statusFilter) path += `&status=${statusFilter}`;
       if (typeFilter) path += `&alert_type=${typeFilter}`;
 
       const [data, sum] = await Promise.all([
-        api.get<Alert[]>(path),
-        api.get<AlertSummary>("/alerts/summary"),
+        api.get<Alert[]>(path, { signal: ac.signal }),
+        api.get<AlertSummary>("/alerts/summary", { signal: ac.signal }),
       ]);
+      if (ac.signal.aborted) return;
       setAlerts(data);
       setSummary(sum);
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       logger.error("Failed to load alerts:", e);
     } finally {
-      setLoading(false);
+      if (alertsAbortRef.current === ac) setLoading(false);
     }
-  };
+  }, [statusFilter, typeFilter]);
 
   useEffect(() => {
     if (tab !== "alerts") return;
-    fetchAlerts();
-    refreshTimer.current = setInterval(fetchAlerts, 30000);
+    void fetchAlerts();
     return () => {
-      if (refreshTimer.current) clearInterval(refreshTimer.current);
+      alertsAbortRef.current?.abort();
     };
-  }, [statusFilter, typeFilter, tab]);
+  }, [fetchAlerts, tab]);
+
+  useVisibilityInterval(
+    () => {
+      void fetchAlerts();
+    },
+    tab === "alerts" ? 30000 : null
+  );
 
   const handleAcknowledge = async (id: string, comment?: string) => {
     try {
@@ -196,8 +214,7 @@ export default function Alerts() {
     } catch (e) {
       logger.error("Failed to acknowledge alert:", e);
       // Surface 400s from the 500-char cap so operators get a meaningful nudge.
-      const detail = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
-      setMessage({ text: detail || "Failed to acknowledge alert", type: "error" });
+      setMessage({ text: extractApiError(e, "Failed to acknowledge alert"), type: "error" });
       setTimeout(() => setMessage(null), 3000);
     }
   };
@@ -220,7 +237,7 @@ export default function Alerts() {
       fetchAlerts();
     } catch (e) {
       logger.error("Failed to resolve alert:", e);
-      setMessage({ text: "Failed to resolve alert", type: "error" });
+      setMessage({ text: extractApiError(e, "Failed to resolve alert"), type: "error" });
       setTimeout(() => setMessage(null), 3000);
     }
   };
@@ -577,7 +594,7 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
       setRunbooks(data);
     } catch (e) {
       logger.error("Failed to load runbooks:", e);
-      onMessage({ text: "Failed to load runbooks", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to load runbooks"), type: "error" });
     } finally {
       setLoading(false);
     }
@@ -610,7 +627,7 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
       fetchRunbooks();
     } catch (e) {
       logger.error("Failed to save runbook:", e);
-      onMessage({ text: "Failed to save runbook", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to save runbook"), type: "error" });
     }
   };
 
@@ -624,7 +641,7 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
       fetchRunbooks();
     } catch (e) {
       logger.error("Failed to restore default:", e);
-      onMessage({ text: "Failed to restore default", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to restore default"), type: "error" });
     }
   };
 
@@ -641,7 +658,7 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
       fetchRunbooks();
     } catch (e) {
       logger.error("Failed to seed runbooks:", e);
-      onMessage({ text: "Failed to seed runbooks", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to seed runbooks"), type: "error" });
     } finally {
       setSeeding(false);
       setConfirmSeed(false);
@@ -837,7 +854,7 @@ function OnCallTab({ onMessage }: { onMessage: (m: { text: string; type: string 
       setSchedules(data);
     } catch (e) {
       logger.error("Failed to load schedules:", e);
-      onMessage({ text: "Failed to load on-call schedules", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to load on-call schedules"), type: "error" });
     } finally {
       setLoading(false);
     }
@@ -912,8 +929,7 @@ function OnCallTab({ onMessage }: { onMessage: (m: { text: string; type: string 
       fetchSchedules();
     } catch (e) {
       logger.error("Failed to save schedule:", e);
-      const detail = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
-      onMessage({ text: detail || "Failed to save schedule", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to save schedule"), type: "error" });
     }
   };
 
@@ -925,7 +941,7 @@ function OnCallTab({ onMessage }: { onMessage: (m: { text: string; type: string 
       fetchSchedules();
     } catch (e) {
       logger.error("Failed to delete schedule:", e);
-      onMessage({ text: "Failed to delete schedule", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to delete schedule"), type: "error" });
     }
   };
 
@@ -1175,7 +1191,7 @@ function PoliciesTab({ onMessage }: { onMessage: (m: { text: string; type: strin
       setUsers(u.map((x) => ({ id: x.id, email: x.email })));
     } catch (e) {
       logger.error("Failed to load policies:", e);
-      onMessage({ text: "Failed to load escalation policies", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to load escalation policies"), type: "error" });
     } finally {
       setLoading(false);
     }
@@ -1240,8 +1256,7 @@ function PoliciesTab({ onMessage }: { onMessage: (m: { text: string; type: strin
       fetchAll();
     } catch (e) {
       logger.error("Failed to save policy:", e);
-      const detail = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
-      onMessage({ text: detail || "Failed to save policy", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to save policy"), type: "error" });
     }
   };
 
@@ -1253,7 +1268,7 @@ function PoliciesTab({ onMessage }: { onMessage: (m: { text: string; type: strin
       fetchAll();
     } catch (e) {
       logger.error("Failed to delete policy:", e);
-      onMessage({ text: "Failed to delete policy", type: "error" });
+      onMessage({ text: extractApiError(e, "Failed to delete policy"), type: "error" });
     }
   };
 

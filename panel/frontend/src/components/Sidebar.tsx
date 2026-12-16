@@ -1,15 +1,16 @@
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useNavigate } from "react-router-dom";
 import { useLayoutState, badgeCount } from "../hooks/useLayoutState";
 import { useBranding } from "../context/BrandingContext";
 import { useServer } from "../context/ServerContext";
 import { Icon } from "../data/icons";
 import LayoutSwitcher from "./LayoutSwitcher";
 import { PANEL_VERSION } from "../constants";
-import { isDesktopApp, isServerOnlyPath } from "../utils/desktop";
+import { isDesktopApp } from "../utils/desktop";
 import { useState, useRef, useEffect } from "react";
 
 function ServerSelector() {
   const { servers, activeServer, setActiveServerId } = useServer();
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -51,7 +52,12 @@ function ServerSelector() {
           {servers.map((s) => (
             <button
               key={s.id}
-              onClick={() => { setActiveServerId(s.id); setOpen(false); window.location.href = "/"; }}
+              type="button"
+              onClick={() => {
+                setActiveServerId(s.id);
+                setOpen(false);
+                navigate("/");
+              }}
               className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-dark-700/50 transition-colors ${s.id === activeServer?.id ? "bg-dark-800 text-dark-50" : "text-dark-300"}`}
             >
               <div className={`w-2 h-2 rounded-full shrink-0 ${s.status === "online" ? "bg-rust-500" : s.status === "offline" ? "bg-danger-500" : "bg-dark-400"}`} />
@@ -76,13 +82,7 @@ export default function Sidebar({ showHeader = false, flatNav = false }: Sidebar
   const isLight = state.theme === "clean" || state.theme === "arctic";
   const isDesktop = isDesktopApp();
 
-  // Prune server-only navigation items when in desktop mode
-  const visibleGroups = state.visibleGroups
-    .map((g) => ({
-      ...g,
-      items: g.items.filter((item) => !(isDesktop && (item.serverOnly || isServerOnlyPath(item.to)))),
-    }))
-    .filter((g) => g.items.length > 0);
+  const visibleGroups = state.visibleGroups;
 
   const navItems = flatNav ? visibleGroups.flatMap((g) => g.items) : null;
 
@@ -309,13 +309,19 @@ export default function Sidebar({ showHeader = false, flatNav = false }: Sidebar
             </div>
           </div>
 
-          {/* Version & Update Indicator */}
+          {/* Version */}
           <div className="px-3 pt-2 mt-2 border-t border-dark-700/40 flex items-center justify-between text-[11px]">
-            <span className="font-mono text-dark-300 font-medium">Re-dockpanel v{PANEL_VERSION}</span>
-            <span className="inline-flex items-center gap-1 text-[10px] text-rust-400 bg-rust-500/10 px-1.5 py-0.5 rounded font-mono">
-              <span className="w-1.5 h-1.5 rounded-full bg-rust-400" />
-              Up to date
+            <span className="font-mono text-dark-300 font-medium">
+              {branding.hideBranding ? `v${PANEL_VERSION}` : `${branding.panelName} v${PANEL_VERSION}`}
             </span>
+            {!isDesktop && state.canSeeHealth && (
+              <Link
+                to="/system"
+                className="text-[10px] text-dark-400 hover:text-rust-400 transition-colors font-mono"
+              >
+                Updates
+              </Link>
+            )}
           </div>
         </div>
       )}

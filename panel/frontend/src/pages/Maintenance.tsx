@@ -1,5 +1,6 @@
-import { useState, useEffect, FormEvent } from "react";
+import { useState, useEffect, useRef, useCallback, FormEvent } from "react";
 import { api } from "../api";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 interface MaintenanceWindow {
   id: string;
@@ -23,23 +24,35 @@ export default function Maintenance() {
   const [formStartsAt, setFormStartsAt] = useState("");
   const [formEndsAt, setFormEndsAt] = useState("");
 
-  const fetchWindows = () => {
-    api.get<{ windows: MaintenanceWindow[] }>("/monitors/maintenance")
+  const abortRef = useRef<AbortController | null>(null);
+
+  const fetchWindows = useCallback(() => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    api.get<{ windows: MaintenanceWindow[] }>("/monitors/maintenance", { signal: ac.signal })
       .then((data) => {
         setWindows(data.windows || []);
         // Check if any window is active (silenced)
         const hasActive = (data.windows || []).some((w) => w.active);
         setSilenced(hasActive);
+        setError("");
       })
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
-  };
+      .catch((e) => {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setError(e.message);
+      })
+      .finally(() => {
+        if (abortRef.current === ac) setLoading(false);
+      });
+  }, []);
 
   useEffect(() => {
     fetchWindows();
-    const id = setInterval(fetchWindows, 30000);
-    return () => clearInterval(id);
-  }, []);
+    return () => abortRef.current?.abort();
+  }, [fetchWindows]);
+
+  useVisibilityInterval(fetchWindows, 30000);
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();

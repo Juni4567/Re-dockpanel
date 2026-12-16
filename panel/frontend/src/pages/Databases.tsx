@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, FormEvent, ChangeEvent } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, ApiError } from "../api";
+import { api, ApiError, withDesktopToken } from "../api";
 import { formatDate } from "../utils/format";
 import { useAuth } from "../context/AuthContext";
 import { isDesktopApp, deriveDbNameFromDomain } from "../utils/desktop";
@@ -2035,7 +2035,12 @@ function AdvancedDatabaseManager({
                         <div className="flex items-center gap-2">
                           <button
                             onClick={() => {
-                              window.open(`/api/databases/${database.id}/dumps/${encodeURIComponent(d.filename)}/download`, "_blank");
+                              window.open(
+                                withDesktopToken(
+                                  `/api/databases/${database.id}/dumps/${encodeURIComponent(d.filename)}/download`
+                                ),
+                                "_blank"
+                              );
                             }}
                             className="px-2.5 py-1.5 rounded bg-dark-700 text-dark-200 hover:bg-dark-600 transition-colors text-xs font-sans font-medium"
                           >
@@ -2178,7 +2183,9 @@ function AdvancedDatabaseManager({
 
                         <div className="flex items-center gap-2">
                           <a
-                            href={`/api/databases/${database.id}/dumps/${encodeURIComponent(d.filename)}/download`}
+                            href={withDesktopToken(
+                              `/api/databases/${database.id}/dumps/${encodeURIComponent(d.filename)}/download`
+                            )}
                             download={d.filename}
                             className="px-3 py-1.5 rounded bg-rust-500/15 text-rust-400 hover:bg-rust-500/25 transition-colors text-xs font-sans font-medium flex items-center gap-1.5"
                           >

@@ -6,6 +6,7 @@ import SystemLogsContent from "./SystemLogs";
 import AuditLogContent from "./Activity";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { isDesktopApp } from "../utils/desktop";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 interface Site {
   id: string;
@@ -102,7 +103,6 @@ function SiteLogsContent() {
   const [searchPattern, setSearchPattern] = useState("");
   const [searchMax, setSearchMax] = useState(500);
   const containerRef = useRef<HTMLDivElement>(null);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const streamLinesRef = useRef<string[]>([]);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -338,16 +338,15 @@ function SiteLogsContent() {
     }
   }, [fetchLogs, mode, streaming, logType, selectedContainer, selectedService]);
 
-  // Auto-refresh
-  useEffect(() => {
-    if (autoRefresh && mode === "tail" && !streaming) {
-      const fn = logType === "docker" ? () => fetchDockerLogs() : logType === "service" ? () => fetchServiceLogs() : fetchLogs;
-      intervalRef.current = setInterval(fn, 5000);
-    }
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [autoRefresh, fetchLogs, mode, streaming, logType, selectedContainer, selectedService]);
+  // Auto-refresh (visibility-aware so hidden tabs pause polling)
+  useVisibilityInterval(
+    () => {
+      if (logType === "docker") void fetchDockerLogs();
+      else if (logType === "service") void fetchServiceLogs();
+      else void fetchLogs();
+    },
+    autoRefresh && mode === "tail" && !streaming ? 5000 : null
+  );
 
   // WebSocket streaming with auto-reconnect
   const connectStream = async (isReconnect = false) => {
@@ -467,7 +466,6 @@ function SiteLogsContent() {
       userStoppedRef.current = true;
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
-      if (intervalRef.current) clearInterval(intervalRef.current);
     };
   }, []);
 

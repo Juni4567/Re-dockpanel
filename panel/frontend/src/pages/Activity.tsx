@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { api } from "../api";
 import { timeAgo } from "../utils/format";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 interface ActivityEntry {
   id: string;
@@ -50,45 +51,53 @@ export default function AuditLogContent() {
   const [hasMore, setHasMore] = useState(true);
   const [filter, setFilter] = useState("");
   const [error, setError] = useState("");
-  const refreshTimer = useRef<ReturnType<typeof setInterval>>(undefined);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const loadEntries = async (offset: number, append: boolean) => {
+  const loadEntries = useCallback(async (offset: number, append: boolean) => {
+    if (!append) {
+      abortRef.current?.abort();
+    }
+    const ac = new AbortController();
+    if (!append) abortRef.current = ac;
     try {
       const params = new URLSearchParams({
         limit: String(LIMIT),
         offset: String(offset),
       });
       if (filter) params.set("action", filter);
-      const data = await api.get<ActivityEntry[]>(`/activity?${params}`);
+      const data = await api.get<ActivityEntry[]>(`/activity?${params}`, { signal: ac.signal });
+      if (ac.signal.aborted) return;
       if (append) {
         setEntries((prev) => [...prev, ...data]);
       } else {
         setEntries(data);
       }
+      setError("");
       setHasMore(data.length === LIMIT);
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       setError(e instanceof Error ? e.message : "Failed to load activity");
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (append || abortRef.current === ac) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
-  };
+  }, [filter]);
 
   // Initial load and filter changes
   useEffect(() => {
     setLoading(true);
     setEntries([]);
     setHasMore(true);
-    loadEntries(0, false);
-  }, [filter]);
+    void loadEntries(0, false);
+    return () => abortRef.current?.abort();
+  }, [loadEntries]);
 
-  // Auto-refresh first page every 10s
-  useEffect(() => {
-    refreshTimer.current = setInterval(() => {
-      loadEntries(0, false);
-    }, 10000);
-    return () => clearInterval(refreshTimer.current);
-  }, [filter]);
+  // Auto-refresh first page every 10s while visible
+  useVisibilityInterval(() => {
+    void loadEntries(0, false);
+  }, 10000);
 
   const handleLoadMore = () => {
     setLoadingMore(true);

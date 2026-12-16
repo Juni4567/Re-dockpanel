@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { api } from "../api";
 import { timeAgo } from "../utils/format";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 interface LogEntry {
   id: string;
@@ -86,9 +87,12 @@ export default function SystemLogsContent() {
   const [timeRange, setTimeRange] = useState("24h");
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const refreshTimer = useRef<ReturnType<typeof setInterval>>(undefined);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const loadEntries = async (offset: number, append: boolean) => {
+  const loadEntries = useCallback(async (offset: number, append: boolean) => {
+    if (!append) abortRef.current?.abort();
+    const ac = new AbortController();
+    if (!append) abortRef.current = ac;
     try {
       const params = new URLSearchParams({
         limit: String(LIMIT),
@@ -97,29 +101,34 @@ export default function SystemLogsContent() {
       });
       if (levelFilter) params.set("level", levelFilter);
       if (sourceFilter) params.set("source", sourceFilter);
-      const data = await api.get<LogEntry[]>(`/system-logs?${params}`);
+      const data = await api.get<LogEntry[]>(`/system-logs?${params}`, { signal: ac.signal });
+      if (ac.signal.aborted) return;
       if (append) {
         setEntries((prev) => [...prev, ...data]);
       } else {
         setEntries(data);
       }
+      setError("");
       setHasMore(data.length === LIMIT);
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       setError(e instanceof Error ? e.message : "Failed to load system logs");
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (append || abortRef.current === ac) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
-  };
+  }, [levelFilter, sourceFilter, timeRange]);
 
-  const loadCounts = async () => {
+  const loadCounts = useCallback(async () => {
     try {
       const data = await api.get<LogCounts>(`/system-logs/count?since=24h`);
       setCounts(data);
     } catch {
       // silent
     }
-  };
+  }, []);
 
   // Initial load and filter changes
   useEffect(() => {
@@ -127,18 +136,16 @@ export default function SystemLogsContent() {
     setEntries([]);
     setHasMore(true);
     setExpandedId(null);
-    loadEntries(0, false);
-    loadCounts();
-  }, [levelFilter, sourceFilter, timeRange]);
+    void loadEntries(0, false);
+    void loadCounts();
+    return () => abortRef.current?.abort();
+  }, [loadEntries, loadCounts]);
 
-  // Auto-refresh every 30s
-  useEffect(() => {
-    refreshTimer.current = setInterval(() => {
-      loadEntries(0, false);
-      loadCounts();
-    }, 30000);
-    return () => clearInterval(refreshTimer.current);
-  }, [levelFilter, sourceFilter, timeRange]);
+  // Auto-refresh every 30s while visible
+  useVisibilityInterval(() => {
+    void loadEntries(0, false);
+    void loadCounts();
+  }, 30000);
 
   const handleLoadMore = () => {
     setLoadingMore(true);

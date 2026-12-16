@@ -10,6 +10,7 @@ import { isDesktopApp } from "../utils/desktop";
 import UpdatesContent from "./Updates";
 import { timeAgo } from "../utils/format";
 import { applyTheme, readStoredTheme } from "../hooks/useLayoutState";
+import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import ConfirmDialog from "../components/ConfirmDialog";
 import {
   TwoFactorCard,
@@ -228,7 +229,6 @@ export default function Settings() {
   // Servers whose agent predates the recording gate and so keep recording no
   // matter what the toggle says. Empty on a single-server install.
   const [recordingLagging, setRecordingLagging] = useState<{ name: string; agent_version: string }[]>([]);
-  const healthTimer = useRef<ReturnType<typeof setInterval>>(undefined);
 
   // Form state
   const [panelName, setPanelName] = useState("");
@@ -519,9 +519,11 @@ export default function Settings() {
     api.get<OAuthRedirects>("/settings/oauth-redirects")
       .then(setOauthRedirects)
       .catch(() => {});
-    healthTimer.current = setInterval(loadHealth, 30000);
-    return () => clearInterval(healthTimer.current);
   }, []);
+
+  useVisibilityInterval(() => {
+    void loadHealth();
+  }, 30000);
 
   const loadPanelDomain = async () => {
     try {
