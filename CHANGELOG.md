@@ -4,6 +4,22 @@ All notable changes to DockPanel / Re-dockpanel will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [2.260.11] - 2026-12-16
+
+### Storage Efficiency & Lightweight Desktop
+- **Unified Caches, WebView2 Hardening & 6-Hour Background Janitor:** Consolidated download and update caches under `%LOCALAPPDATA%\DockPanel` while scanning/cleaning legacy `%APPDATA%\DockPanel` paths and nested caches (`wp-vuln-cache/`). Migrated the WebView2 profile out of Roaming AppData to `%LOCALAPPDATA%\DockPanel\webview2`, removed orphaned `%LOCALAPPDATA%\com.dockpanel.desktop`, capped WebView2 disk/media caches and disabled Edge component downloads (`--disk-cache-size=33554432 --media-cache-size=8388608 --disable-component-update --disable-background-networking --disable-breakpad`), enforced a 20 MB total `logs/` cap + 1 GB disk-space preflight safety floor, enabled MariaDB `--innodb-undo-log-truncate=ON` and safe `--innodb-log-file-size=32M`, and added a 6-hour background cleanup janitor.
+- **Zero-Duplicate CLI Shims & Runtime Slimming:** Deduplicated `~/DockPanel/bin/shims` aliases (`php.exe`, `php8X.exe`, `mysql.exe`, `mysqldump.exe`) via NTFS hardlinks to a single `dockpanel.exe` (0 extra bytes per alias, with `.cmd` fallback), stripped developer/test bloat from extracted PHP & MariaDB runtimes, auto-deleted PHP/MariaDB installer ZIPs after extraction, prevented test `%TEMP%` leaks, and added `DELETE /desktop/php-versions/{version}` + UI to remove unused PHP versions in one click.
+- **Smart Backups, Retention Caps & Mail Catcher Bounds:** Moved new site backups to `<default_sites_dir>\.dockpanel-backups` (keeping legacy backups readable), automatically excluded `node_modules/`, `vendor/`, `.git/`, caches, and logs from backup ZIPs, added configurable per-site retention (default: keep latest 5), capped Mail Catcher (`mail_inbox.json`) at 25 MB / 200 messages with compact JSON, and wrapped Live Sync temporary archives in RAII Drop guards.
+- **Upgraded Storage Dashboard & Clean Uninstaller:** Added drive free-space tiles, `< 2 GB` low-disk warning banner, backup retention selector, unused PHP removal controls, and safe cache/WebView2 cleanup on uninstall (`setup.iss`, `uninstall.ps1`).
+- **Unified Desktop Cargo Workspace & Slimmer Release Binaries:** Unified all 4 desktop crates under `desktop/Cargo.toml` with size-optimized stripped release builds (`dockpanel.exe` reduced from 23.05 MB to 17.18 MB) and lightweight dev profiles across desktop and panel crates (`desktop/target` reduced by ~86%), plus `scripts/clean-dev-storage.ps1`.
+
+### Security, Performance, WordPress Toolkit, AI CLI & UX Overhaul (Milestones 1–8)
+- **Security Hardening:** Hardened authentication, session/token handling, upload/path sanitization, and execution boundaries across Desktop, Cloud API, and Agent.
+- **WordPress Toolkit & WP-in-Sites UX:** Integrated per-site WordPress management directly into Sites, added Cloud/Desktop parity routes, DB password rotation, SSO, live CVE feed, Smart Update rollback, PHP version pinning, and `/wp-admin/` directory-index routing fix.
+- **Native Performance & Deduplication:** Replaced Desktop PHP DB spawns with native `rusqlite` and `mysql` drivers, added native streaming ZIP/downloads, pooled Cloud HTTP clients, lazy-loaded frontend routes/chunks, unified rotating logging & singleton SSE pipeline, and shared hosts/domain/Tera templates.
+- **AI-Agent CLI & MCP Server:** Expanded `dockpanel-cli` with rich JSON/MCP tools and bundled `skills/dockpanel-cli/SKILL.md` for autonomous agent workflows.
+- **Accessible UI/UX Polish:** Migrated dialogs and tab bars to WCAG-compliant `Modal` & WAI-ARIA `Tabs` primitives, fixed light-theme contrast & Google Fonts loading, and improved keyboard navigation and notifications.
+
 ## [2.260.10] - 2026-12-09
 
 - chore(release): v2.260.9
