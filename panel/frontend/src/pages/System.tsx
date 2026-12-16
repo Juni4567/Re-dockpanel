@@ -1,15 +1,33 @@
 import { useState, useEffect } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api";
 import { isDesktopApp } from "../utils/desktop";
 import { formatUptime as formatUptimeShared } from "../utils/format";
+import Tabs from "../components/Tabs";
 import UpdatesContent from "./Updates";
 
 export default function System() {
   const { user } = useAuth();
   const desktop = isDesktopApp();
-  const [tab, setTab] = useState<"updates" | "health">(desktop ? "health" : "updates");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const resolveTab = (raw: string | null): "updates" | "health" => {
+    if (desktop) return "health";
+    return raw === "health" ? "health" : "updates";
+  };
+  const [tab, setTab] = useState<"updates" | "health">(() => resolveTab(searchParams.get("tab")));
+
+  useEffect(() => {
+    setTab(resolveTab(searchParams.get("tab")));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, desktop]);
+
+  const selectTab = (next: "updates" | "health") => {
+    setTab(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("tab", next);
+    setSearchParams(nextParams, { replace: true });
+  };
 
   if (!user || user.role !== "admin") return <Navigate to="/" replace />;
 
@@ -24,10 +42,16 @@ export default function System() {
         </div>
       </div>
       {!desktop && (
-        <div className="flex gap-6 mb-6 text-sm font-mono overflow-x-auto">
-          <button onClick={() => setTab("updates")} className={`whitespace-nowrap ${tab === "updates" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Updates</button>
-          <button onClick={() => setTab("health")} className={`whitespace-nowrap ${tab === "health" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Health</button>
-        </div>
+        <Tabs
+          ariaLabel="System sections"
+          className="mb-6"
+          activeKey={tab}
+          onChange={selectTab}
+          items={[
+            { key: "updates" as const, label: "Updates" },
+            { key: "health" as const, label: "Health" },
+          ]}
+        />
       )}
       {!desktop && tab === "updates" && <UpdatesContent />}
       {(desktop || tab === "health") && <HealthContent />}

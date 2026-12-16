@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
 import { api } from "../api";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
+import { formatSize as fmtBytes } from "../utils/format";
 import ConfirmDialog from "./ConfirmDialog";
+import Modal from "./Modal";
 
 interface OrphanDatabase {
   id: string;
@@ -19,14 +21,6 @@ interface MaintenanceSummary {
   total_dumps: number;
   total_dump_bytes: number;
   orphan_databases: OrphanDatabase[];
-}
-
-function fmtBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return "0 B";
-  if (bytes >= 1_073_741_824) return `${(bytes / 1_073_741_824).toFixed(2)} GB`;
-  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(2)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
 }
 
 export default function DatabaseCleanupModal({
@@ -119,26 +113,42 @@ export default function DatabaseCleanupModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-      <div className="bg-dark-800 rounded-xl border border-dark-600 w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
-        <div className="px-5 py-4 border-b border-dark-700 flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-dark-50">Workspace Database Cleanup & Optimization</h2>
-            <p className="text-xs text-dark-400 mt-0.5">
-              Optimize all databases, prune stale dump archives, and clean up unlinked databases.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-dark-400 hover:text-dark-100 text-lg leading-none px-1"
-            aria-label="Close"
-          >
-            &times;
-          </button>
-        </div>
-
-        <div className="p-5 space-y-4 overflow-y-auto flex-1">
+    <>
+      <Modal
+        isOpen={true}
+        onClose={onClose}
+        preventClose={running}
+        size="2xl"
+        title="Workspace Database Cleanup & Optimization"
+        subtitle="Optimize all databases, prune stale dump archives, and clean up unlinked databases."
+        bodyClassName="p-5 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={running}
+              className="px-3.5 py-1.5 rounded-lg border border-dark-600 text-xs text-dark-300 hover:text-dark-100 disabled:opacity-50"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              disabled={loading || running || (!optimizeAll && !pruneDumps && selectedOrphans.length === 0)}
+              onClick={() => {
+                if (selectedOrphans.length > 0) {
+                  setConfirmOrphanDelete(true);
+                } else {
+                  executeCleanup();
+                }
+              }}
+              className="px-4 py-1.5 rounded-lg bg-rust-500 hover:bg-rust-600 text-white text-xs font-medium disabled:opacity-50"
+            >
+              {running ? "Running Cleanup..." : "Run Cleanup & Optimize"}
+            </button>
+          </>
+        }
+      >
           {loading || !summary ? (
             <div className="py-10 text-center text-sm text-dark-400 animate-pulse">
               Scanning databases, tables, and dump files...
@@ -285,32 +295,7 @@ export default function DatabaseCleanupModal({
               </div>
             </>
           )}
-        </div>
-
-        <div className="px-5 py-3.5 border-t border-dark-700 bg-dark-850 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg border border-dark-600 text-xs text-dark-300 hover:text-dark-100"
-          >
-            Close
-          </button>
-          <button
-            type="button"
-            disabled={loading || running || (!optimizeAll && !pruneDumps && selectedOrphans.length === 0)}
-            onClick={() => {
-              if (selectedOrphans.length > 0) {
-                setConfirmOrphanDelete(true);
-              } else {
-                executeCleanup();
-              }
-            }}
-            className="px-4 py-1.5 rounded-lg bg-rust-500 hover:bg-rust-600 text-white text-xs font-medium disabled:opacity-50"
-          >
-            {running ? "Running Cleanup..." : "Run Cleanup & Optimize"}
-          </button>
-        </div>
-      </div>
+      </Modal>
 
       {confirmOrphanDelete && (
         <ConfirmDialog
@@ -329,6 +314,6 @@ export default function DatabaseCleanupModal({
           onCancel={() => setConfirmOrphanDelete(false)}
         />
       )}
-    </div>
+    </>
   );
 }

@@ -1,6 +1,7 @@
 import { useState, useEffect, lazy, Suspense } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import Tabs from "../components/Tabs";
 
 const MonitorsContent = lazy(() => import("./Monitors"));
 const AlertsContent = lazy(() => import("./Alerts"));
@@ -14,7 +15,7 @@ const MONITORING_TABS: readonly string[] = ["monitors", "alerts", "certificates"
 export default function Monitoring() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // Deep-linkable tab (e.g. /monitoring?tab=alerts from the dashboard). Non-admins
   // can't see the Status Page tab, so clamp it back to Monitors for them.
@@ -31,6 +32,13 @@ export default function Monitoring() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, isAdmin]);
 
+  const selectTab = (next: MonitoringTab) => {
+    setTab(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("tab", next);
+    setSearchParams(nextParams, { replace: true });
+  };
+
   return (
     <div className="p-6 lg:p-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
@@ -39,15 +47,19 @@ export default function Monitoring() {
           <p className="text-sm text-dark-200 mt-1">Uptime monitors, certificates, alerts, and status page</p>
         </div>
       </div>
-      <div className="flex gap-6 mb-6 text-sm font-mono overflow-x-auto pb-px">
-        <button onClick={() => setTab("monitors")} className={`whitespace-nowrap ${tab === "monitors" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Monitors</button>
-        <button onClick={() => setTab("alerts")} className={`whitespace-nowrap ${tab === "alerts" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Alerts</button>
-        <button onClick={() => setTab("certificates")} className={`whitespace-nowrap ${tab === "certificates" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Certificates</button>
-        <button onClick={() => setTab("maintenance")} className={`whitespace-nowrap ${tab === "maintenance" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Maintenance</button>
-        {isAdmin && (
-          <button onClick={() => setTab("statuspage")} className={`whitespace-nowrap ${tab === "statuspage" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Status Page</button>
-        )}
-      </div>
+      <Tabs
+        ariaLabel="Monitoring sections"
+        className="mb-6"
+        activeKey={tab}
+        onChange={selectTab}
+        items={[
+          { key: "monitors" as const, label: "Monitors" },
+          { key: "alerts" as const, label: "Alerts" },
+          { key: "certificates" as const, label: "Certificates" },
+          { key: "maintenance" as const, label: "Maintenance" },
+          ...(isAdmin ? [{ key: "statuspage" as const, label: "Status Page" }] : []),
+        ]}
+      />
       <Suspense fallback={<div className="py-12 text-center text-xs font-mono text-dark-300">Loading...</div>}>
         {tab === "monitors" && <MonitorsContent />}
         {tab === "alerts" && <AlertsContent />}

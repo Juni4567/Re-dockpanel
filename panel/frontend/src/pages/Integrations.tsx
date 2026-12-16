@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api";
+import Tabs from "../components/Tabs";
 import WebhookGatewayContent from "./WebhookGateway";
 import ExtensionsContent from "./Extensions";
 
@@ -228,9 +229,26 @@ function MigrationsContent() {
   );
 }
 
+const INTEGRATION_TABS = ["webhooks", "extensions", "whmcs", "migrations"] as const;
+type IntegrationTab = (typeof INTEGRATION_TABS)[number];
+
 export default function Integrations() {
   const { user } = useAuth();
-  const [tab, setTab] = useState<"webhooks" | "extensions" | "whmcs" | "migrations">("webhooks");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const resolveTab = (raw: string | null): IntegrationTab =>
+    raw && (INTEGRATION_TABS as readonly string[]).includes(raw) ? (raw as IntegrationTab) : "webhooks";
+  const [tab, setTab] = useState<IntegrationTab>(() => resolveTab(searchParams.get("tab")));
+
+  useEffect(() => {
+    setTab(resolveTab(searchParams.get("tab")));
+  }, [searchParams]);
+
+  const selectTab = (next: IntegrationTab) => {
+    setTab(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("tab", next);
+    setSearchParams(nextParams, { replace: true });
+  };
 
   if (!user || user.role !== "admin") return <Navigate to="/" replace />;
 
@@ -242,12 +260,18 @@ export default function Integrations() {
           <p className="text-sm text-dark-200 mt-1">Webhooks, extensions, billing, and migrations</p>
         </div>
       </div>
-      <div className="flex gap-6 mb-6 text-sm font-mono overflow-x-auto">
-        <button onClick={() => setTab("webhooks")} className={`whitespace-nowrap ${tab === "webhooks" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Webhooks</button>
-        <button onClick={() => setTab("extensions")} className={`whitespace-nowrap ${tab === "extensions" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Extensions</button>
-        <button onClick={() => setTab("whmcs")} className={`whitespace-nowrap ${tab === "whmcs" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>WHMCS</button>
-        <button onClick={() => setTab("migrations")} className={`whitespace-nowrap ${tab === "migrations" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Migrations</button>
-      </div>
+      <Tabs
+        ariaLabel="Integration sections"
+        className="mb-6"
+        activeKey={tab}
+        onChange={selectTab}
+        items={[
+          { key: "webhooks" as const, label: "Webhooks" },
+          { key: "extensions" as const, label: "Extensions" },
+          { key: "whmcs" as const, label: "WHMCS" },
+          { key: "migrations" as const, label: "Migrations" },
+        ]}
+      />
       {tab === "webhooks" && <WebhookGatewayContent />}
       {tab === "extensions" && <ExtensionsContent />}
       {tab === "whmcs" && <WhmcsContent />}

@@ -11,6 +11,7 @@ import { timeAgo } from "../utils/format";
 import { applyTheme, readStoredTheme } from "../hooks/useLayoutState";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import ConfirmDialog from "../components/ConfirmDialog";
+import Tabs from "../components/Tabs";
 import {
   TwoFactorCard,
   PasskeysCard,
@@ -695,7 +696,7 @@ export default function Settings() {
   const SETTINGS_TABS: readonly string[] = desktop
     ? ["general", "services"]
     : ["general", "email", "account", "channels", "services"];
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const resolveSettingsTab = (raw: string | null): string =>
     raw && SETTINGS_TABS.includes(raw) ? raw : "general";
   const [tab, setTab] = useState(() => resolveSettingsTab(searchParams.get("tab")));
@@ -703,6 +704,13 @@ export default function Settings() {
     setTab(resolveSettingsTab(searchParams.get("tab")));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  const selectTab = (next: string) => {
+    setTab(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("tab", next);
+    setSearchParams(nextParams, { replace: true });
+  };
 
   if (loading) {
     return (
@@ -730,28 +738,26 @@ export default function Settings() {
       </div>
 
       <div className="p-6 lg:p-8">
-      <div className="flex gap-1 mb-6 border-b border-dark-600 pb-1 overflow-x-auto">
-        {(desktop
-          ? [
-              { id: "general", label: "General" },
-              { id: "services", label: "PHP & Services" },
-            ]
-          : [
-              { id: "general", label: "General" },
-              { id: "email", label: "Email" },
-              { id: "account", label: "Account" },
-              { id: "channels", label: "Alert Channels" },
-              { id: "services", label: "Services" },
-            ]
-        ).map(t => (
-          <button key={t.id} onClick={() => setTab(t.id)}
-            className={`flex items-center gap-1.5 px-3 py-2 text-sm font-medium rounded-t-lg transition-colors whitespace-nowrap shrink-0 ${
-              tab === t.id ? "text-rust-400 border-b-2 border-rust-400" : "text-dark-300 hover:text-dark-100"
-            }`}>
-            {t.label}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        ariaLabel="Settings sections"
+        className="mb-6 border-b border-dark-600"
+        activeKey={tab}
+        onChange={selectTab}
+        items={
+          desktop
+            ? [
+                { key: "general", label: "General" },
+                { key: "services", label: "PHP & Services" },
+              ]
+            : [
+                { key: "general", label: "General" },
+                { key: "email", label: "Email" },
+                { key: "account", label: "Account" },
+                { key: "channels", label: "Alert Channels" },
+                { key: "services", label: "Services" },
+              ]
+        }
+      />
 
       {message.text && (
         <div

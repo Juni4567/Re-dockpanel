@@ -4,6 +4,8 @@ import { useAuth } from "../context/AuthContext";
 import { logger } from "../utils/logger";
 import { renderMarkdown } from "../utils/markdown";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+import Modal from "../components/Modal";
+import Tabs from "../components/Tabs";
 
 function extractApiError(e: unknown, fallback: string): string {
   if (e instanceof ApiError && e.message) return e.message;
@@ -273,54 +275,22 @@ export default function Alerts() {
 
       <div className="p-6 lg:p-8">
 
-      <div className="flex gap-1 mb-6 border-b border-dark-500">
-        <button
-          onClick={() => setTab("alerts")}
-          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-            tab === "alerts"
-              ? "border-rust-500 text-rust-400"
-              : "border-transparent text-dark-200 hover:text-dark-100"
-          }`}
-        >
-          Alerts
-        </button>
-        {isAdmin && (
-          <button
-            onClick={() => setTab("runbooks")}
-            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-              tab === "runbooks"
-                ? "border-rust-500 text-rust-400"
-                : "border-transparent text-dark-200 hover:text-dark-100"
-            }`}
-          >
-            Runbooks
-          </button>
-        )}
-        {isAdmin && (
-          <button
-            onClick={() => setTab("on-call")}
-            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-              tab === "on-call"
-                ? "border-rust-500 text-rust-400"
-                : "border-transparent text-dark-200 hover:text-dark-100"
-            }`}
-          >
-            On-call
-          </button>
-        )}
-        {isAdmin && (
-          <button
-            onClick={() => setTab("policies")}
-            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-              tab === "policies"
-                ? "border-rust-500 text-rust-400"
-                : "border-transparent text-dark-200 hover:text-dark-100"
-            }`}
-          >
-            Escalation policies
-          </button>
-        )}
-      </div>
+      <Tabs
+        ariaLabel="Alerts sections"
+        className="mb-6 border-b border-dark-500"
+        activeKey={tab}
+        onChange={setTab}
+        items={[
+          { key: "alerts" as const, label: "Alerts" },
+          ...(isAdmin
+            ? [
+                { key: "runbooks" as const, label: "Runbooks" },
+                { key: "on-call" as const, label: "On-call" },
+                { key: "policies" as const, label: "Escalation policies" },
+              ]
+            : []),
+        ]}
+      />
 
       {message && (
         <div className={`mb-4 px-4 py-3 rounded-lg text-sm border ${
@@ -756,80 +726,93 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
         </div>
       )}
 
-      {editing && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50" onClick={closeEdit}>
-          <div className="bg-dark-900 border border-dark-500 rounded-lg max-w-5xl w-full max-h-[90vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
-            <div className="px-6 py-4 border-b border-dark-500 flex items-center justify-between">
-              <div>
-                <h3 className="font-medium text-dark-50">
-                  Edit runbook: <span className="font-mono text-sm text-dark-200">{editing.alert_type}</span>
-                </h3>
-                <p className="text-xs text-dark-300 mt-0.5">
-                  {editing.is_default ? "Currently using default — your edits will create a custom version." : "Currently customized."}
-                </p>
-              </div>
-              <button onClick={closeEdit} className="text-dark-300 hover:text-dark-100 text-xl leading-none">×</button>
-            </div>
-            <div className="flex-1 overflow-hidden grid grid-cols-1 lg:grid-cols-2 gap-0">
-              <div className="border-r border-dark-500 flex flex-col">
-                <div className="px-4 py-2 bg-dark-800 border-b border-dark-500 flex items-center gap-3">
-                  <span className="text-xs font-medium text-dark-200">Markdown</span>
-                  <select
-                    value={draftSeverity}
-                    onChange={(e) => setDraftSeverity(e.target.value)}
-                    className="ml-auto bg-dark-700 border border-dark-500 rounded text-xs text-dark-100 px-2 py-1"
-                  >
-                    <option value="info">info</option>
-                    <option value="warning">warning</option>
-                    <option value="critical">critical</option>
-                  </select>
-                </div>
-                <textarea
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  className="flex-1 bg-dark-900 text-dark-100 font-mono text-sm p-4 outline-none resize-none border-0 min-h-[400px]"
-                  spellCheck={false}
-                />
-              </div>
-              <div className="flex flex-col bg-dark-800">
-                <div className="px-4 py-2 bg-dark-800 border-b border-dark-500">
-                  <span className="text-xs font-medium text-dark-200">Preview</span>
-                </div>
-                <div
-                  className="markdown-body flex-1 overflow-y-auto p-4 text-sm text-dark-100 min-h-[400px]"
-                  dangerouslySetInnerHTML={{ __html: renderMarkdown(draft) }}
-                />
-              </div>
-            </div>
-            <div className="px-6 py-4 border-t border-dark-500 flex items-center justify-between gap-2">
-              <div>
-                {!editing.is_default && (
-                  <button
-                    onClick={restoreDefault}
-                    className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-500 rounded-lg text-sm"
-                  >
-                    Restore default
-                  </button>
-                )}
-              </div>
-              <div className="flex gap-2">
+      <Modal
+        isOpen={Boolean(editing)}
+        onClose={closeEdit}
+        size="5xl"
+        title={
+          editing ? (
+            <>
+              Edit runbook: <span className="font-mono text-sm text-dark-200">{editing.alert_type}</span>
+            </>
+          ) : (
+            "Edit runbook"
+          )
+        }
+        subtitle={
+          editing
+            ? editing.is_default
+              ? "Currently using default — your edits will create a custom version."
+              : "Currently customized."
+            : undefined
+        }
+        bodyClassName="p-0 flex flex-col"
+        footer={
+          <div className="w-full flex items-center justify-between gap-2">
+            <div>
+              {editing && !editing.is_default && (
                 <button
-                  onClick={closeEdit}
+                  type="button"
+                  onClick={restoreDefault}
                   className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-500 rounded-lg text-sm"
                 >
-                  Cancel
+                  Restore default
                 </button>
-                <button
-                  onClick={saveEdit}
-                  className="px-3 py-1.5 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600"
-                >
-                  Save
-                </button>
-              </div>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={closeEdit}
+                className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-500 rounded-lg text-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={saveEdit}
+                className="px-3 py-1.5 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600"
+              >
+                Save
+              </button>
             </div>
           </div>
+        }
+      >
+        <div className="flex-1 overflow-hidden grid grid-cols-1 lg:grid-cols-2 gap-0">
+          <div className="border-r border-dark-500 flex flex-col">
+            <div className="px-4 py-2 bg-dark-800 border-b border-dark-500 flex items-center gap-3">
+              <span className="text-xs font-medium text-dark-200">Markdown</span>
+              <select
+                aria-label="Runbook severity"
+                value={draftSeverity}
+                onChange={(e) => setDraftSeverity(e.target.value)}
+                className="ml-auto bg-dark-700 border border-dark-500 rounded text-xs text-dark-100 px-2 py-1"
+              >
+                <option value="info">info</option>
+                <option value="warning">warning</option>
+                <option value="critical">critical</option>
+              </select>
+            </div>
+            <textarea
+              aria-label="Runbook markdown content"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              className="flex-1 bg-dark-900 text-dark-100 font-mono text-sm p-4 outline-none resize-none border-0 min-h-[400px]"
+              spellCheck={false}
+            />
+          </div>
+          <div className="flex flex-col bg-dark-800">
+            <div className="px-4 py-2 bg-dark-800 border-b border-dark-500">
+              <span className="text-xs font-medium text-dark-200">Preview</span>
+            </div>
+            <div
+              className="markdown-body flex-1 overflow-y-auto p-4 text-sm text-dark-100 min-h-[400px]"
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(draft) }}
+            />
+          </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }
@@ -1059,19 +1042,31 @@ function OnCallTab({ onMessage }: { onMessage: (m: { text: string; type: string 
         </div>
       )}
 
-      {editing && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50" onClick={closeEdit}>
-          <div className="bg-dark-900 border border-dark-500 rounded-lg max-w-2xl w-full max-h-[90vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
-            <div className="px-6 py-4 border-b border-dark-500 flex items-center justify-between">
-              <h3 className="font-medium text-dark-50">
-                {editing.id ? "Edit rotation" : "New rotation"}
-              </h3>
-              <button onClick={closeEdit} className="text-dark-300 hover:text-dark-100 text-xl leading-none">×</button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+      <Modal
+        isOpen={Boolean(editing)}
+        onClose={closeEdit}
+        size="2xl"
+        title={editing?.id ? "Edit rotation" : "New rotation"}
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={closeEdit}
+              className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-500 rounded-lg text-sm"
+            >Cancel</button>
+            <button
+              type="button"
+              onClick={save}
+              className="px-3 py-1.5 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600"
+            >Save</button>
+          </>
+        }
+      >
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Name</label>
+                <label htmlFor="oncall-rotation-name" className="block text-xs font-medium text-dark-200 mb-1">Name</label>
                 <input
+                  id="oncall-rotation-name"
                   type="text"
                   value={draftName}
                   onChange={(e) => setDraftName(e.target.value)}
@@ -1147,20 +1142,7 @@ function OnCallTab({ onMessage }: { onMessage: (m: { text: string; type: string 
                   )}
                 </div>
               </div>
-            </div>
-            <div className="px-6 py-4 border-t border-dark-500 flex justify-end gap-2">
-              <button
-                onClick={closeEdit}
-                className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-500 rounded-lg text-sm"
-              >Cancel</button>
-              <button
-                onClick={save}
-                className="px-3 py-1.5 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600"
-              >Save</button>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }
@@ -1441,18 +1423,23 @@ function PolicyEditModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50" onClick={onClose}>
-      <div className="bg-dark-900 border border-dark-500 rounded-lg max-w-3xl w-full max-h-[90vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
-        <div className="px-6 py-4 border-b border-dark-500 flex items-center justify-between">
-          <h3 className="font-medium text-dark-50">
-            {isNew ? "New policy" : "Edit policy"}
-          </h3>
-          <button onClick={onClose} className="text-dark-300 hover:text-dark-100 text-xl leading-none">×</button>
-        </div>
-        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+    <Modal
+      isOpen={true}
+      onClose={onClose}
+      size="3xl"
+      title={isNew ? "New policy" : "Edit policy"}
+      bodyClassName="p-6 space-y-4"
+      footer={
+        <>
+          <button type="button" onClick={onClose} className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-500 rounded-lg text-sm">Cancel</button>
+          <button type="button" onClick={onSave} className="px-3 py-1.5 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600">Save</button>
+        </>
+      }
+    >
           <div>
-            <label className="block text-xs font-medium text-dark-200 mb-1">Name</label>
+            <label htmlFor="escalation-policy-name" className="block text-xs font-medium text-dark-200 mb-1">Name</label>
             <input
+              id="escalation-policy-name"
               type="text"
               value={name}
               onChange={(e) => onNameChange(e.target.value)}
@@ -1552,6 +1539,7 @@ function PolicyEditModal({
               })}
               {steps.length < 10 && (
                 <button
+                  type="button"
                   onClick={addStep}
                   className="px-3 py-1.5 bg-dark-700 text-dark-100 rounded-lg text-sm hover:bg-dark-600"
                 >
@@ -1560,12 +1548,6 @@ function PolicyEditModal({
               )}
             </div>
           </div>
-        </div>
-        <div className="px-6 py-4 border-t border-dark-500 flex justify-end gap-2">
-          <button onClick={onClose} className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-500 rounded-lg text-sm">Cancel</button>
-          <button onClick={onSave} className="px-3 py-1.5 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600">Save</button>
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

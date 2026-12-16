@@ -1,6 +1,7 @@
 import { useState, useEffect, FormEvent } from "react";
 import { api } from "../api";
 import { isDesktopApp } from "../utils/desktop";
+import Modal from "./Modal";
 
 export interface PortConflictInfo {
   preferred_port: number;
@@ -132,37 +133,17 @@ export default function PortConflictModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="port-conflict-title"
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Site Router Port Settings"
+      subtitle="Choose how DockPanel routes local sites on your machine"
+      titleId="port-conflict-title"
+      size="lg"
+      preventClose={submitting}
+      bodyClassName="p-6 space-y-5"
     >
-      <div className="bg-dark-900 border border-dark-700 rounded-xl max-w-lg w-full p-6 space-y-5 shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-dark-700/60 pb-4">
-          <div>
-            <h2 id="port-conflict-title" className="text-lg font-semibold text-dark-100">
-              Site Router Port Settings
-            </h2>
-            <p className="text-xs text-dark-400 mt-0.5">
-              Choose how DockPanel routes local sites on your machine
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            aria-label="Close modal"
-            className="text-dark-400 hover:text-dark-100 p-1.5 rounded-lg hover:bg-dark-800 transition-colors disabled:opacity-50"
-          >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-
-        {/* Warning Badge */}
+      {/* Warning Badge */}
         <div className="p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-lg flex items-start gap-3">
           <span className="text-amber-400 text-base leading-none mt-0.5" aria-hidden="true">
             ⚠️
@@ -287,7 +268,6 @@ export default function PortConflictModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </Modal>
   );
 }

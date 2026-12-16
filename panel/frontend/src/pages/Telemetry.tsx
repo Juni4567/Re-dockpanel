@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { formatDate, safeHttpsUrl as safeHttpUrl } from "../utils/format";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+import Modal from "../components/Modal";
 
 interface TelemetryEvent {
   id: string;
@@ -1436,61 +1437,69 @@ export default function Telemetry() {
       )}
 
       {/* Apply progress modal */}
-      {showApplyProgress && updateState && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-dark-800 border border-dark-600 rounded-lg p-6 max-w-md w-full">
-            <h3 className="text-base font-medium text-dark-100 mb-3">
-              {updateState.state === "in_flight" && "Update in progress"}
-              {updateState.state === "succeeded" && "Update complete"}
-              {updateState.state === "rolled_back" && "Update rolled back"}
-              {updateState.state === "failed" && "Update failed"}
-              {updateState.state === "idle" && "Update finished"}
-            </h3>
-            {updateState.state === "in_flight" && (
-              <Fragment>
-                <div className="flex items-center gap-3 mb-3">
-                  <div className="w-3 h-3 rounded-full bg-rust-500 animate-pulse" />
-                  <span className="text-sm text-dark-300">
-                    Targeting v{updateState.target_version}
-                  </span>
-                </div>
-                {updateState.last_log_line && (
-                  <pre className="text-xs font-mono text-dark-400 bg-dark-900 border border-dark-700 rounded p-2 whitespace-pre-wrap break-all">
-                    {updateState.last_log_line}
-                  </pre>
-                )}
-                <div className="text-xs text-dark-400 mt-3">
-                  Services may briefly be unavailable. The UI may also disconnect while binaries swap; refresh once it returns.
-                </div>
-              </Fragment>
-            )}
-            {updateState.state === "succeeded" && (
-              <div className="text-sm text-rust-400 mb-3">
-                v{updateState.from_version} → v{updateState.to_version}
-              </div>
-            )}
-            {updateState.state === "rolled_back" && (
-              <div className="text-sm text-warn-500 mb-3">
-                Health check failed; rolled back to v{updateState.attempted_version
-                  ? config.current_version
-                  : "previous"}
-                .
-              </div>
-            )}
-            {updateState.state === "failed" && (
-              <div className="text-sm text-danger-300 mb-3">
-                {updateState.reason || "Unknown failure"}
-              </div>
-            )}
-            <div className="flex justify-end">
-              <button onClick={() => setShowApplyProgress(false)}
-                className="px-3 py-1.5 bg-dark-700 text-dark-300 hover:bg-dark-600 hover:text-dark-100 border border-dark-600 rounded-lg text-xs">
-                Close
-              </button>
+      <Modal
+        isOpen={Boolean(showApplyProgress && updateState)}
+        onClose={() => setShowApplyProgress(false)}
+        size="md"
+        title={
+          updateState?.state === "in_flight"
+            ? "Update in progress"
+            : updateState?.state === "succeeded"
+              ? "Update complete"
+              : updateState?.state === "rolled_back"
+                ? "Update rolled back"
+                : updateState?.state === "failed"
+                  ? "Update failed"
+                  : "Update finished"
+        }
+        bodyClassName="p-6"
+        footer={
+          <button
+            type="button"
+            onClick={() => setShowApplyProgress(false)}
+            className="px-3 py-1.5 bg-dark-700 text-dark-300 hover:bg-dark-600 hover:text-dark-100 border border-dark-600 rounded-lg text-xs"
+          >
+            Close
+          </button>
+        }
+      >
+        {updateState?.state === "in_flight" && (
+          <Fragment>
+            <div className="flex items-center gap-3 mb-3">
+              <div className="w-3 h-3 rounded-full bg-rust-500 animate-pulse" />
+              <span className="text-sm text-dark-300">
+                Targeting v{updateState.target_version}
+              </span>
             </div>
+            {updateState.last_log_line && (
+              <pre className="text-xs font-mono text-dark-400 bg-dark-900 border border-dark-700 rounded p-2 whitespace-pre-wrap break-all">
+                {updateState.last_log_line}
+              </pre>
+            )}
+            <div className="text-xs text-dark-400 mt-3">
+              Services may briefly be unavailable. The UI may also disconnect while binaries swap; refresh once it returns.
+            </div>
+          </Fragment>
+        )}
+        {updateState?.state === "succeeded" && (
+          <div className="text-sm text-rust-400">
+            v{updateState.from_version} → v{updateState.to_version}
           </div>
-        </div>
-      )}
+        )}
+        {updateState?.state === "rolled_back" && (
+          <div className="text-sm text-warn-500">
+            Health check failed; rolled back to v{updateState.attempted_version
+              ? config.current_version
+              : "previous"}
+            .
+          </div>
+        )}
+        {updateState?.state === "failed" && (
+          <div className="text-sm text-danger-300">
+            {updateState.reason || "Unknown failure"}
+          </div>
+        )}
+      </Modal>
 
       {/* Config tab */}
       {tab === "config" && (
@@ -1579,26 +1588,22 @@ export default function Telemetry() {
       )}
 
       {/* Preview modal */}
-      {showPreview && previewData && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" onClick={() => setShowPreview(false)}>
-          <div className="bg-dark-800 border border-dark-600 rounded-xl max-w-3xl w-full max-h-[80vh] overflow-hidden flex flex-col" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between px-4 py-3 border-b border-dark-600">
-              <h3 className="text-sm font-medium text-dark-100">Telemetry Report Preview</h3>
-              <button onClick={() => setShowPreview(false)} className="text-dark-400 hover:text-dark-200">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-              </button>
-            </div>
-            <div className="overflow-y-auto p-4">
-              <pre className="text-[10px] font-mono text-dark-300 whitespace-pre-wrap">
-                {JSON.stringify(previewData, null, 2)}
-              </pre>
-            </div>
-            <div className="px-4 py-2 border-t border-dark-600 text-xs text-dark-400">
-              The events above are exactly what would be sent, PII stripped. The "system" block is local diagnostic context — only version and installation ID actually leave this box.
-            </div>
-          </div>
-        </div>
-      )}
+      <Modal
+        isOpen={Boolean(showPreview && previewData)}
+        onClose={() => setShowPreview(false)}
+        size="3xl"
+        title="Telemetry Report Preview"
+        bodyClassName="p-4"
+        footer={
+          <p className="text-xs text-dark-400 mr-auto">
+            The events above are exactly what would be sent, PII stripped. The &quot;system&quot; block is local diagnostic context — only version and installation ID actually leave this box.
+          </p>
+        }
+      >
+        <pre className="text-[10px] font-mono text-dark-300 whitespace-pre-wrap">
+          {JSON.stringify(previewData, null, 2)}
+        </pre>
+      </Modal>
     </div>
   );
 }

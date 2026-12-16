@@ -7,6 +7,7 @@ import type { SiteSummary as Site } from "../types/site";
 import { useAuth } from "../context/AuthContext";
 import { isDesktopApp, deriveDbNameFromDomain } from "../utils/desktop";
 import ConfirmDialog from "../components/ConfirmDialog";
+import Modal from "../components/Modal";
 import ProvisionLog from "../components/ProvisionLog";
 import { showGlobalNotification } from "../context/NotificationContext";
 
@@ -2314,218 +2315,218 @@ function AdvancedDatabaseManager({
       </div>
 
       {/* Edit Row Modal */}
-      {editingRowModal && browseRows && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-dark-800 rounded-xl border border-dark-600 p-6 w-full max-w-xl max-h-[85vh] overflow-y-auto space-y-4">
-            <div className="flex items-center justify-between border-b border-dark-600 pb-3">
-              <h3 className="text-sm font-semibold text-dark-100 font-mono">Edit Row in {selectedTable}</h3>
-              <button onClick={() => setEditingRowModal(null)} className="text-dark-400 hover:text-dark-200 text-sm">
-                &times;
-              </button>
-            </div>
-            <div className="space-y-3">
-              {browseRows.columns.map((col) => (
-                <div key={col}>
-                  <label className="block text-xs font-mono text-dark-300 mb-1">{col}</label>
-                  <textarea
-                    rows={String(editingRowModal.values[col] || "").length > 80 ? 3 : 1}
-                    value={editingRowModal.values[col] ?? ""}
-                    onChange={(e) =>
-                      setEditingRowModal((prev) =>
-                        prev ? { ...prev, values: { ...prev.values, [col]: e.target.value } } : prev
-                      )
-                    }
-                    placeholder="Type NULL to set SQL NULL"
-                    className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2 pt-3 border-t border-dark-600">
-              <button
-                type="button"
-                onClick={() => setEditingRowModal(null)}
-                className="px-3 py-1.5 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveRowModal}
-                disabled={savingRowModal}
-                className="px-4 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 disabled:opacity-50"
-              >
-                {savingRowModal ? "Saving..." : "Save Changes"}
-              </button>
-            </div>
+      <Modal
+        isOpen={Boolean(editingRowModal && browseRows)}
+        onClose={() => setEditingRowModal(null)}
+        preventClose={savingRowModal}
+        size="xl"
+        title={<span className="font-mono text-sm">Edit Row in {selectedTable}</span>}
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setEditingRowModal(null)}
+              disabled={savingRowModal}
+              className="px-3 py-1.5 text-xs text-dark-300 hover:text-dark-100"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveRowModal}
+              disabled={savingRowModal}
+              className="px-4 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 disabled:opacity-50"
+            >
+              {savingRowModal ? "Saving..." : "Save Changes"}
+            </button>
+          </>
+        }
+      >
+        {editingRowModal && browseRows && (
+          <div className="space-y-3">
+            {browseRows.columns.map((col) => (
+              <div key={col}>
+                <label htmlFor={`db-edit-col-${col}`} className="block text-xs font-mono text-dark-300 mb-1">{col}</label>
+                <textarea
+                  id={`db-edit-col-${col}`}
+                  rows={String(editingRowModal.values[col] || "").length > 80 ? 3 : 1}
+                  value={editingRowModal.values[col] ?? ""}
+                  onChange={(e) =>
+                    setEditingRowModal((prev) =>
+                      prev ? { ...prev, values: { ...prev.values, [col]: e.target.value } } : prev
+                    )
+                  }
+                  placeholder="Type NULL to set SQL NULL"
+                  className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+                />
+              </div>
+            ))}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* Insert Row Modal */}
-      {showInsertModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-dark-800 rounded-xl border border-dark-600 p-6 w-full max-w-xl max-h-[85vh] overflow-y-auto space-y-4">
-            <div className="flex items-center justify-between border-b border-dark-600 pb-3">
-              <h3 className="text-sm font-semibold text-dark-100 font-mono">Insert Row into {selectedTable}</h3>
-              <button onClick={() => setShowInsertModal(false)} className="text-dark-400 hover:text-dark-200 text-sm">
-                &times;
-              </button>
+      <Modal
+        isOpen={showInsertModal}
+        onClose={() => setShowInsertModal(false)}
+        preventClose={inserting}
+        size="xl"
+        title={<span className="font-mono text-sm">Insert Row into {selectedTable}</span>}
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowInsertModal(false)}
+              disabled={inserting}
+              className="px-3 py-1.5 text-xs text-dark-300 hover:text-dark-100"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleInsertRow}
+              disabled={inserting}
+              className="px-4 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 disabled:opacity-50"
+            >
+              {inserting ? "Inserting..." : "Insert Record"}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          {(browseRows?.columns || []).map((col) => (
+            <div key={col}>
+              <label htmlFor={`db-insert-col-${col}`} className="block text-xs font-mono text-dark-300 mb-1">{col}</label>
+              <input
+                id={`db-insert-col-${col}`}
+                type="text"
+                value={insertColValues[col] || ""}
+                onChange={(e) => setInsertColValues((v) => ({ ...v, [col]: e.target.value }))}
+                placeholder="Leave empty for DEFAULT or auto-increment"
+                className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+              />
             </div>
-            <div className="space-y-3">
-              {(browseRows?.columns || []).map((col) => (
-                <div key={col}>
-                  <label className="block text-xs font-mono text-dark-300 mb-1">{col}</label>
-                  <input
-                    type="text"
-                    value={insertColValues[col] || ""}
-                    onChange={(e) => setInsertColValues((v) => ({ ...v, [col]: e.target.value }))}
-                    placeholder="Leave empty for DEFAULT or auto-increment"
-                    className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2 pt-3 border-t border-dark-600">
-              <button
-                type="button"
-                onClick={() => setShowInsertModal(false)}
-                className="px-3 py-1.5 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleInsertRow}
-                disabled={inserting}
-                className="px-4 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 disabled:opacity-50"
-              >
-                {inserting ? "Inserting..." : "Insert Record"}
-              </button>
-            </div>
-          </div>
+          ))}
         </div>
-      )}
+      </Modal>
 
       {/* Add Column Modal */}
-      {showAddColumnModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-dark-800 rounded-xl border border-dark-600 p-6 w-full max-w-md space-y-4">
-            <div className="flex items-center justify-between border-b border-dark-600 pb-3">
-              <h3 className="text-sm font-semibold text-dark-100 font-mono">Add Column to {selectedTable}</h3>
-              <button onClick={() => setShowAddColumnModal(false)} className="text-dark-400 hover:text-dark-200 text-sm">
-                &times;
-              </button>
-            </div>
-            <form onSubmit={handleAddColumn} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Column Name</label>
-                <input
-                  type="text"
-                  required
-                  value={newColName}
-                  onChange={(e) => setNewColName(e.target.value)}
-                  placeholder="e.g. status, bio, rating"
-                  className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Data Type</label>
-                <input
-                  type="text"
-                  required
-                  value={newColType}
-                  onChange={(e) => setNewColType(e.target.value)}
-                  placeholder="VARCHAR(255), INT, TEXT, TIMESTAMP"
-                  className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  id="col-nullable-chk"
-                  checked={newColNullable}
-                  onChange={(e) => setNewColNullable(e.target.checked)}
-                  className="rounded border-dark-600 text-rust-500 focus:ring-0 bg-dark-900"
-                />
-                <label htmlFor="col-nullable-chk" className="text-xs text-dark-200 cursor-pointer">
-                  Nullable (Allow NULL)
-                </label>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Default Value (Optional)</label>
-                <input
-                  type="text"
-                  value={newColDefault}
-                  onChange={(e) => setNewColDefault(e.target.value)}
-                  className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-dark-600">
-                <button
-                  type="button"
-                  onClick={() => setShowAddColumnModal(false)}
-                  className="px-3 py-1.5 text-xs text-dark-300 hover:text-dark-100"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600"
-                >
-                  Add Column
-                </button>
-              </div>
-            </form>
+      <Modal
+        isOpen={showAddColumnModal}
+        onClose={() => setShowAddColumnModal(false)}
+        size="md"
+        title={<span className="font-mono text-sm">Add Column to {selectedTable}</span>}
+        bodyClassName="p-6"
+      >
+        <form onSubmit={handleAddColumn} className="space-y-3">
+          <div>
+            <label htmlFor="db-new-col-name" className="block text-xs font-medium text-dark-200 mb-1">Column Name</label>
+            <input
+              id="db-new-col-name"
+              type="text"
+              required
+              value={newColName}
+              onChange={(e) => setNewColName(e.target.value)}
+              placeholder="e.g. status, bio, rating"
+              className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+            />
           </div>
-        </div>
-      )}
+          <div>
+            <label htmlFor="db-new-col-type" className="block text-xs font-medium text-dark-200 mb-1">Data Type</label>
+            <input
+              id="db-new-col-type"
+              type="text"
+              required
+              value={newColType}
+              onChange={(e) => setNewColType(e.target.value)}
+              placeholder="VARCHAR(255), INT, TEXT, TIMESTAMP"
+              className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="col-nullable-chk"
+              checked={newColNullable}
+              onChange={(e) => setNewColNullable(e.target.checked)}
+              className="rounded border-dark-600 text-rust-500 focus:ring-0 bg-dark-900"
+            />
+            <label htmlFor="col-nullable-chk" className="text-xs text-dark-200 cursor-pointer">
+              Nullable (Allow NULL)
+            </label>
+          </div>
+          <div>
+            <label htmlFor="db-new-col-default" className="block text-xs font-medium text-dark-200 mb-1">Default Value (Optional)</label>
+            <input
+              id="db-new-col-default"
+              type="text"
+              value={newColDefault}
+              onChange={(e) => setNewColDefault(e.target.value)}
+              className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-dark-600">
+            <button
+              type="button"
+              onClick={() => setShowAddColumnModal(false)}
+              className="px-3 py-1.5 text-xs text-dark-300 hover:text-dark-100"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600"
+            >
+              Add Column
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Create Table Modal */}
-      {showCreateTableModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-dark-800 rounded-xl border border-dark-600 p-6 w-full max-w-md space-y-4">
-            <div className="flex items-center justify-between border-b border-dark-600 pb-3">
-              <h3 className="text-sm font-semibold text-dark-100 font-mono">Create New Table</h3>
-              <button onClick={() => setShowCreateTableModal(false)} className="text-dark-400 hover:text-dark-200 text-sm">
-                &times;
-              </button>
-            </div>
-            <form onSubmit={handleCreateTable} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Table Name</label>
-                <input
-                  type="text"
-                  required
-                  value={newTableName}
-                  onChange={(e) => setNewTableName(e.target.value)}
-                  placeholder="e.g. products, customers"
-                  pattern="[a-zA-Z0-9_]+"
-                  className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
-                />
-                <p className="text-[10px] text-dark-400 mt-1">
-                  Will be initialized with standard <code>id</code> primary key and <code>created_at</code> timestamp.
-                </p>
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-dark-600">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateTableModal(false)}
-                  className="px-3 py-1.5 text-xs text-dark-300 hover:text-dark-100"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600"
-                >
-                  Create Table
-                </button>
-              </div>
-            </form>
+      <Modal
+        isOpen={showCreateTableModal}
+        onClose={() => setShowCreateTableModal(false)}
+        size="md"
+        title={<span className="font-mono text-sm">Create New Table</span>}
+        bodyClassName="p-6"
+      >
+        <form onSubmit={handleCreateTable} className="space-y-3">
+          <div>
+            <label htmlFor="db-new-table-name" className="block text-xs font-medium text-dark-200 mb-1">Table Name</label>
+            <input
+              id="db-new-table-name"
+              type="text"
+              required
+              value={newTableName}
+              onChange={(e) => setNewTableName(e.target.value)}
+              placeholder="e.g. products, customers"
+              pattern="[a-zA-Z0-9_]+"
+              className="w-full bg-dark-900 border border-dark-600 rounded px-3 py-1.5 text-xs font-mono text-dark-100 focus:outline-none focus:border-rust-500"
+            />
+            <p className="text-[10px] text-dark-400 mt-1">
+              Will be initialized with standard <code>id</code> primary key and <code>created_at</code> timestamp.
+            </p>
           </div>
-        </div>
-      )}
+          <div className="flex justify-end gap-2 pt-3 border-t border-dark-600">
+            <button
+              type="button"
+              onClick={() => setShowCreateTableModal(false)}
+              className="px-3 py-1.5 text-xs text-dark-300 hover:text-dark-100"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600"
+            >
+              Create Table
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

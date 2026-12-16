@@ -6,6 +6,7 @@ import ProvisionLog from "../components/ProvisionLog";
 import { PrereqCallout, type PrereqResult } from "../components/Prerequisite";
 import { InfoTip } from "../components/FieldHelp";
 import ConfirmDialog from "../components/ConfirmDialog";
+import Modal from "../components/Modal";
 import DesktopMailCatcher from "../components/DesktopMailCatcher";
 import { isDesktopApp } from "../utils/desktop";
 
@@ -1140,48 +1141,51 @@ function ServerMailAdmin() {
                     )}
 
                     {/* Edit Account Modal */}
-                    {editAccount && (
-                      <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50 p-4 dp-modal-overlay" onClick={() => setEditAccount(null)}>
-                        <div className="bg-dark-800 border border-dark-500 p-6 w-full max-w-lg dp-modal" onClick={(e) => e.stopPropagation()}>
-                          <h3 className="text-sm font-medium text-dark-50 mb-4">Edit {editAccount.email}</h3>
-                          <div className="space-y-3">
-                            <div>
-                              <label className="block text-xs text-dark-200 mb-1">New Password (leave blank to keep)</label>
-                              <input type="password" value={editPassword} onChange={(e) => setEditPassword(e.target.value)} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
-                            </div>
-                            <div>
-                              <label className="block text-xs text-dark-200 mb-1">Quota (MB)</label>
-                              <div className="flex items-center">
-                                <input type="number" value={editQuota} onChange={(e) => setEditQuota(e.target.value)} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
-                                <span className="text-xs text-dark-300 ml-2 shrink-0">
-                                  {parseInt(editQuota) >= 1024 ? `${(parseInt(editQuota) / 1024).toFixed(1)} GB` : `${editQuota} MB`}
-                                </span>
-                              </div>
-                            </div>
-                            <div>
-                              <label className="block text-xs text-dark-200 mb-1">Forward To (optional)</label>
-                              <input type="email" value={editForward} onChange={(e) => setEditForward(e.target.value)} placeholder="other@example.com" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
-                            </div>
-                            <div className="border-t border-dark-600 pt-3">
-                              <label className="flex items-center gap-2 cursor-pointer mb-2">
-                                <input type="checkbox" checked={editAutoEnabled} onChange={(e) => setEditAutoEnabled(e.target.checked)} className="rounded border-dark-500" />
-                                <span className="text-sm text-dark-100">Autoresponder</span>
-                              </label>
-                              {editAutoEnabled && (
-                                <div className="space-y-2 ml-6">
-                                  <input type="text" value={editAutoSubject} onChange={(e) => setEditAutoSubject(e.target.value)} placeholder="Subject" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
-                                  <textarea value={editAutoBody} onChange={(e) => setEditAutoBody(e.target.value)} placeholder="Auto-reply message..." rows={3} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                          <div className="flex justify-end gap-2 mt-4">
-                            <button onClick={() => setEditAccount(null)} className="px-4 py-1.5 text-dark-300 border border-dark-600 rounded-lg text-sm font-medium hover:text-dark-100 hover:border-dark-400">Cancel</button>
-                            <button onClick={handleUpdateAccount} className="px-4 py-1.5 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600">Save</button>
+                    <Modal
+                      isOpen={Boolean(editAccount)}
+                      onClose={() => setEditAccount(null)}
+                      size="lg"
+                      title={editAccount ? `Edit ${editAccount.email}` : "Edit Account"}
+                      bodyClassName="p-6"
+                      footer={
+                        <>
+                          <button type="button" onClick={() => setEditAccount(null)} className="px-4 py-1.5 text-dark-300 border border-dark-600 rounded-lg text-sm font-medium hover:text-dark-100 hover:border-dark-400">Cancel</button>
+                          <button type="button" onClick={handleUpdateAccount} className="px-4 py-1.5 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600">Save</button>
+                        </>
+                      }
+                    >
+                      <div className="space-y-3">
+                        <div>
+                          <label htmlFor="mail-edit-pass" className="block text-xs text-dark-200 mb-1">New Password (leave blank to keep)</label>
+                          <input id="mail-edit-pass" type="password" value={editPassword} onChange={(e) => setEditPassword(e.target.value)} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                        </div>
+                        <div>
+                          <label htmlFor="mail-edit-quota" className="block text-xs text-dark-200 mb-1">Quota (MB)</label>
+                          <div className="flex items-center">
+                            <input id="mail-edit-quota" type="number" value={editQuota} onChange={(e) => setEditQuota(e.target.value)} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                            <span className="text-xs text-dark-300 ml-2 shrink-0">
+                              {parseInt(editQuota) >= 1024 ? `${(parseInt(editQuota) / 1024).toFixed(1)} GB` : `${editQuota} MB`}
+                            </span>
                           </div>
                         </div>
+                        <div>
+                          <label htmlFor="mail-edit-forward" className="block text-xs text-dark-200 mb-1">Forward To (optional)</label>
+                          <input id="mail-edit-forward" type="email" value={editForward} onChange={(e) => setEditForward(e.target.value)} placeholder="other@example.com" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                        </div>
+                        <div className="border-t border-dark-600 pt-3">
+                          <label className="flex items-center gap-2 cursor-pointer mb-2">
+                            <input type="checkbox" checked={editAutoEnabled} onChange={(e) => setEditAutoEnabled(e.target.checked)} className="rounded border-dark-500" />
+                            <span className="text-sm text-dark-100">Autoresponder</span>
+                          </label>
+                          {editAutoEnabled && (
+                            <div className="space-y-2 ml-6">
+                              <input aria-label="Autoresponder subject" type="text" value={editAutoSubject} onChange={(e) => setEditAutoSubject(e.target.value)} placeholder="Subject" className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                              <textarea aria-label="Autoresponder body" value={editAutoBody} onChange={(e) => setEditAutoBody(e.target.value)} placeholder="Auto-reply message..." rows={3} className="w-full px-3 py-1.5 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    )}
+                    </Modal>
 
                     {/* Mailbox Backups — `mailbox_backups`, `mailbox_restore`
                         and `mailbox_backup_delete` are all AdminUser, and the

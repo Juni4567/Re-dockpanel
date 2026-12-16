@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { api } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
+import Modal from "../components/Modal";
 
 /**
  * The admin's door onto /api/resellers.
@@ -475,18 +476,29 @@ export default function Resellers() {
         </div>
       </div>
 
-      {showForm && (
-        <div
-          className="fixed inset-0 bg-black/30 flex items-center justify-center z-50 dp-modal-overlay p-4"
-          role="dialog"
-          aria-labelledby="reseller-form-title"
-          onKeyDown={(e) => { if (e.key === "Escape") resetForm(); }}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto dp-modal">
-            <h3 id="reseller-form-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">
-              {editId ? `Edit ${editEmail}` : "Add Reseller"}
-            </h3>
-            <div className="space-y-4">
+      <Modal
+        isOpen={showForm}
+        onClose={resetForm}
+        preventClose={saving}
+        size="lg"
+        titleId="reseller-form-title"
+        title={editId ? `Edit ${editEmail}` : "Add Reseller"}
+        bodyClassName="p-6"
+        footer={
+          <>
+            <button type="button" onClick={resetForm} disabled={saving} className="px-4 py-2 bg-dark-600 text-dark-100 rounded-lg text-sm hover:bg-dark-500 transition-colors">Cancel</button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving || (!editId && !formUserId)}
+              className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
+              {saving ? "Saving…" : editId ? "Save changes" : "Create reseller"}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
               {!editId && (
                 <div>
                   <label htmlFor="reseller-user" className="block text-sm font-medium text-dark-100 mb-1">Account</label>
@@ -586,20 +598,7 @@ export default function Resellers() {
                 </p>
               )}
             </div>
-
-            <div className="flex items-center justify-end gap-2 mt-6">
-              <button onClick={resetForm} className="px-4 py-2 bg-dark-600 text-dark-100 rounded-lg text-sm hover:bg-dark-500 transition-colors">Cancel</button>
-              <button
-                onClick={handleSave}
-                disabled={saving || (!editId && !formUserId)}
-                className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                {saving ? "Saving…" : editId ? "Save changes" : "Create reseller"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

@@ -3,6 +3,8 @@ import { useSearchParams } from "react-router-dom";
 import { api, withDesktopToken } from "../api";
 import PanicReport, { serverList, unreachableNames, type PanicResult, type UnreachableServer } from "../components/PanicReport";
 import ConfirmDialog from "../components/ConfirmDialog";
+import Modal from "../components/Modal";
+import Tabs from "../components/Tabs";
 import DiagnosticsContent from "./Diagnostics";
 
 interface SecurityOverview {
@@ -294,7 +296,7 @@ export default function Security() {
   const [ruleFrom, setRuleFrom] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
   const [message, setMessage] = useState({ text: "", type: "" });
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const SEC_TABS = ["overview", "scans", "diagnostics", "audit", "lockdown", "recordings", "approvals"] as const;
   type SecTab = typeof SEC_TABS[number];
   const resolveSecTab = (raw: string | null): SecTab =>
@@ -305,6 +307,12 @@ export default function Security() {
     setTab(resolveSecTab(searchParams.get("tab")));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+  const selectTab = (next: SecTab) => {
+    setTab(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("tab", next);
+    setSearchParams(nextParams, { replace: true });
+  };
   const [loginAudit, setLoginAudit] = useState<LoginAudit>({ panel: [], ssh: [] });
   const [auditLoading, setAuditLoading] = useState(false);
   // A failed fetch left the two tables empty and said nothing — the same
@@ -735,64 +743,31 @@ export default function Security() {
       )}
 
       {/* Tabs */}
-      <div className="flex gap-1 mb-6 bg-dark-700 rounded-lg p-1 w-fit">
-        <button
-          onClick={() => setTab("overview")}
-          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
-            tab === "overview" ? "bg-dark-800 text-dark-50 shadow-sm" : "text-dark-200 hover:text-dark-100"
-          }`}
-        >
-          Overview
-        </button>
-        <button
-          onClick={() => setTab("scans")}
-          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
-            tab === "scans" ? "bg-dark-800 text-dark-50 shadow-sm" : "text-dark-200 hover:text-dark-100"
-          }`}
-        >
-          Scan History
-        </button>
-        <button
-          onClick={() => setTab("diagnostics")}
-          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
-            tab === "diagnostics" ? "bg-dark-800 text-dark-50 shadow-sm" : "text-dark-200 hover:text-dark-100"
-          }`}
-        >
-          Diagnostics
-        </button>
-        <button
-          onClick={() => setTab("audit")}
-          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
-            tab === "audit" ? "bg-dark-800 text-dark-50 shadow-sm" : "text-dark-200 hover:text-dark-100"
-          }`}
-        >
-          Login Audit
-        </button>
-        <button
-          onClick={() => setTab("lockdown")}
-          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
-            tab === "lockdown" ? "bg-dark-800 text-dark-50 shadow-sm" : "text-dark-200 hover:text-dark-100"
-          }`}
-        >
-          {lockdown?.active ? "Lockdown (Active)" : "Lockdown"}
-        </button>
-        <button
-          onClick={() => setTab("recordings")}
-          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
-            tab === "recordings" ? "bg-dark-800 text-dark-50 shadow-sm" : "text-dark-200 hover:text-dark-100"
-          }`}
-        >
-          Recordings
-        </button>
-        <button
-          onClick={() => setTab("approvals")}
-          className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
-            tab === "approvals" ? "bg-dark-800 text-dark-50 shadow-sm" : "text-dark-200 hover:text-dark-100"
-          }`}
-        >
-          Approvals{pendingUsers.length > 0 && <span className="ml-1 px-1.5 py-0.5 text-[10px] bg-rust-500 text-white rounded-full">{pendingUsers.length}</span>}
-        </button>
-      </div>
+      <Tabs
+        ariaLabel="Security sections"
+        variant="segmented"
+        className="mb-6"
+        activeKey={tab}
+        onChange={selectTab}
+        items={[
+          { key: "overview" as const, label: "Overview" },
+          { key: "scans" as const, label: "Scan History" },
+          { key: "diagnostics" as const, label: "Diagnostics" },
+          { key: "audit" as const, label: "Login Audit" },
+          { key: "lockdown" as const, label: lockdown?.active ? "Lockdown (Active)" : "Lockdown" },
+          { key: "recordings" as const, label: "Recordings" },
+          {
+            key: "approvals" as const,
+            label: "Approvals",
+            badge:
+              pendingUsers.length > 0 ? (
+                <span className="px-1.5 py-0.5 text-[10px] bg-rust-500 text-white rounded-full">
+                  {pendingUsers.length}
+                </span>
+              ) : undefined,
+          },
+        ]}
+      />
 
       {tab === "overview" && (
         <>
@@ -1554,14 +1529,31 @@ export default function Security() {
         ];
 
         return (
-        <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50 dp-modal-overlay" onClick={() => setShowAddRule(false)}>
-          <div className="bg-dark-800 border border-dark-500 shadow-xl p-6 w-full max-w-md dp-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-labelledby="add-rule-title">
-            <h3 id="add-rule-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">Open Port</h3>
-
+        <Modal
+          isOpen={showAddRule}
+          onClose={() => setShowAddRule(false)}
+          size="md"
+          titleId="add-rule-title"
+          title="Open Port"
+          bodyClassName="p-6"
+          footer={
+            <>
+              <button type="button" onClick={() => setShowAddRule(false)} className="px-4 py-2 text-dark-300 border border-dark-600 rounded-lg text-sm font-medium hover:text-dark-100 hover:border-dark-400">Cancel</button>
+              <button
+                type="button"
+                onClick={handleAddRule}
+                disabled={!rulePort || isBlocked}
+                className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50"
+              >
+                {isBlocked ? "Port Blocked" : "Open Port"}
+              </button>
+            </>
+          }
+        >
             {/* Quick presets */}
-            <div className="flex gap-2 mb-4">
+            <div className="flex gap-2 mb-4 flex-wrap">
               {presets.map((p) => (
-                <button key={p.label} onClick={p.action} className="px-3 py-1.5 bg-dark-700 border border-dark-500 text-xs text-dark-100 hover:bg-dark-600 transition-colors">
+                <button type="button" key={p.label} onClick={p.action} className="px-3 py-1.5 bg-dark-700 border border-dark-500 rounded-md text-xs text-dark-100 hover:bg-dark-600 transition-colors">
                   {p.label} <span className="text-dark-300 ml-1">{p.ports}</span>
                 </button>
               ))}
@@ -1615,19 +1607,7 @@ export default function Security() {
                 <input id="rule-from" type="text" value={ruleFrom} onChange={(e) => setRuleFrom(e.target.value)} className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 outline-none" placeholder="Any" />
               </div>
             </div>
-
-            <div className="flex justify-end gap-2 mt-5">
-              <button onClick={() => setShowAddRule(false)} className="px-4 py-2 text-dark-300 border border-dark-600 rounded-lg text-sm font-medium hover:text-dark-100 hover:border-dark-400">Cancel</button>
-              <button
-                onClick={handleAddRule}
-                disabled={!rulePort || isBlocked}
-                className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50"
-              >
-                {isBlocked ? "Port Blocked" : "Open Port"}
-              </button>
-            </div>
-          </div>
-        </div>
+        </Modal>
         );
       })()}
       {/* Lockdown Tab (consolidated from SecurityHardening) */}

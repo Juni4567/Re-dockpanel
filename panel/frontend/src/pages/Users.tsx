@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api";
+import Modal from "../components/Modal";
 
 interface User {
   id: string;
@@ -393,205 +394,203 @@ export default function Users() {
       </div>
 
       {/* Create dialog */}
-      {showCreate && (
-        <div
-          className="fixed inset-0 bg-black/30 flex items-center justify-center z-50 dp-modal-overlay"
-          role="dialog"
-          aria-labelledby="create-user-title"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setShowCreate(false);
-              setEmail("");
-              setPassword("");
-            }
-          }}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-[420px] dp-modal">
-            <h3 id="create-user-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">
-              Create User
-            </h3>
-            <div className="space-y-4">
-              <div>
-                <label htmlFor="create-user-email" className="block text-sm font-medium text-dark-100 mb-1">
-                  Email
-                </label>
-                <input
-                  id="create-user-email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
-                  placeholder="user@example.com"
-                  autoFocus
-                />
-                <p className="text-xs text-dark-400 mt-1">User's email address for login</p>
-              </div>
-              <div>
-                <label htmlFor="create-user-password" className="block text-sm font-medium text-dark-100 mb-1">
-                  Password
-                </label>
-                <input
-                  id="create-user-password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
-                  placeholder="Minimum 8 characters"
-                />
-              </div>
-              <div>
-                <label htmlFor="create-user-role" className="block text-sm font-medium text-dark-100 mb-1">
-                  Role
-                </label>
-                <select
-                  id="create-user-role"
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                  className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
-                >
-                  <option value="user">User</option>
-                  <option value="client">Client</option>
-                  <option value="admin">Admin</option>
-                </select>
-                <p className="text-xs text-dark-400 mt-1">Admin has full access. User has limited access. <strong>Client</strong> can manage only the sites transferred to it and cannot create new ones — transfer a site from its own page. To make someone a <strong>reseller</strong>, create the account here and promote it in <Link to="/resellers" className="text-rust-400 hover:underline">Resellers</Link> — a reseller needs quotas and a profile, not just a role.</p>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 mt-6">
-              <button
-                onClick={() => {
-                  setShowCreate(false);
-                  setEmail("");
-                  setPassword("");
-                }}
-                className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleCreate}
-                disabled={creating || !email || password.length < 8}
-                className="flex items-center gap-2 px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50"
-              >
-                {creating && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
-                {creating ? "Creating..." : "Create User"}
-              </button>
-            </div>
+      <Modal
+        isOpen={showCreate}
+        onClose={() => {
+          setShowCreate(false);
+          setEmail("");
+          setPassword("");
+        }}
+        preventClose={creating}
+        size="md"
+        titleId="create-user-title"
+        title="Create User"
+        bodyClassName="p-6"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreate(false);
+                setEmail("");
+                setPassword("");
+              }}
+              disabled={creating}
+              className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleCreate}
+              disabled={creating || !email || password.length < 8}
+              className="flex items-center gap-2 px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50"
+            >
+              {creating && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
+              {creating ? "Creating..." : "Create User"}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="create-user-email" className="block text-sm font-medium text-dark-100 mb-1">
+              Email
+            </label>
+            <input
+              id="create-user-email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
+              placeholder="user@example.com"
+              autoFocus
+            />
+            <p className="text-xs text-dark-400 mt-1">User's email address for login</p>
+          </div>
+          <div>
+            <label htmlFor="create-user-password" className="block text-sm font-medium text-dark-100 mb-1">
+              Password
+            </label>
+            <input
+              id="create-user-password"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
+              placeholder="Minimum 8 characters"
+            />
+          </div>
+          <div>
+            <label htmlFor="create-user-role" className="block text-sm font-medium text-dark-100 mb-1">
+              Role
+            </label>
+            <select
+              id="create-user-role"
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
+            >
+              <option value="user">User</option>
+              <option value="client">Client</option>
+              <option value="admin">Admin</option>
+            </select>
+            <p className="text-xs text-dark-400 mt-1">Admin has full access. User has limited access. <strong>Client</strong> can manage only the sites transferred to it and cannot create new ones — transfer a site from its own page. To make someone a <strong>reseller</strong>, create the account here and promote it in <Link to="/resellers" className="text-rust-400 hover:underline">Resellers</Link> — a reseller needs quotas and a profile, not just a role.</p>
           </div>
         </div>
-      )}
+      </Modal>
 
       {/* Reset Password dialog */}
-      {resetPwTarget && (
-        <div
-          className="fixed inset-0 bg-black/30 flex items-center justify-center z-50 dp-modal-overlay"
-          role="dialog"
-          aria-labelledby="reset-pw-title"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setResetPwTarget(null);
-              setResetPwValue("");
-            }
-          }}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-[420px] dp-modal">
-            <h3 id="reset-pw-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">
-              Reset Password
-            </h3>
-            <p className="text-sm text-dark-200 mb-4">
-              Set a new password for <span className="font-mono text-dark-50">{users.find(u => u.id === resetPwTarget)?.email}</span>
-            </p>
-            <div>
-              <label htmlFor="reset-pw-input" className="block text-sm font-medium text-dark-100 mb-1">
-                New Password
-              </label>
-              <input
-                id="reset-pw-input"
-                type="password"
-                value={resetPwValue}
-                onChange={(e) => setResetPwValue(e.target.value)}
-                className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
-                placeholder="Minimum 8 characters"
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && resetPwValue.length >= 8) {
-                    handleResetPassword(resetPwTarget);
-                  }
-                }}
-              />
-            </div>
-            <div className="flex justify-end gap-2 mt-6">
-              <button
-                onClick={() => {
-                  setResetPwTarget(null);
-                  setResetPwValue("");
-                }}
-                className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => handleResetPassword(resetPwTarget)}
-                disabled={resettingPw || resetPwValue.length < 8}
-                className="flex items-center gap-2 px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50"
-              >
-                {resettingPw && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
-                {resettingPw ? "Resetting..." : "Reset Password"}
-              </button>
-            </div>
-          </div>
+      <Modal
+        isOpen={Boolean(resetPwTarget)}
+        onClose={() => {
+          setResetPwTarget(null);
+          setResetPwValue("");
+        }}
+        preventClose={resettingPw}
+        size="md"
+        titleId="reset-pw-title"
+        title="Reset Password"
+        bodyClassName="p-6"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setResetPwTarget(null);
+                setResetPwValue("");
+              }}
+              disabled={resettingPw}
+              className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => resetPwTarget && handleResetPassword(resetPwTarget)}
+              disabled={resettingPw || resetPwValue.length < 8}
+              className="flex items-center gap-2 px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50"
+            >
+              {resettingPw && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
+              {resettingPw ? "Resetting..." : "Reset Password"}
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm text-dark-200 mb-4">
+          Set a new password for <span className="font-mono text-dark-50">{users.find(u => u.id === resetPwTarget)?.email}</span>
+        </p>
+        <div>
+          <label htmlFor="reset-pw-input" className="block text-sm font-medium text-dark-100 mb-1">
+            New Password
+          </label>
+          <input
+            id="reset-pw-input"
+            type="password"
+            value={resetPwValue}
+            onChange={(e) => setResetPwValue(e.target.value)}
+            className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
+            placeholder="Minimum 8 characters"
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && resetPwTarget && resetPwValue.length >= 8) {
+                handleResetPassword(resetPwTarget);
+              }
+            }}
+          />
         </div>
-      )}
+      </Modal>
 
       {/* Reset 2FA dialog */}
-      {reset2faTarget && (
-        <div
-          className="fixed inset-0 bg-black/30 flex items-center justify-center z-50 dp-modal-overlay"
-          role="dialog"
-          aria-labelledby="reset-2fa-title"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setReset2faTarget(null);
-          }}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-[460px] dp-modal">
-            <h3 id="reset-2fa-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">
-              Reset Two-Factor Authentication
-            </h3>
-            <p className="text-sm text-dark-200 mb-3">
-              Turn off 2FA for <span className="font-mono text-dark-50">{users.find(u => u.id === reset2faTarget)?.email}</span>.
-            </p>
-            <p className="text-xs text-dark-300 mb-1">
-              Their authenticator enrolment and any remaining recovery codes are erased, and every
-              session they hold is signed out. They will be able to sign in with their password
-              alone, and should enrol a new device straight away.
-            </p>
-            <p className="text-xs text-dark-300 mb-1">
-              Any passkeys they have registered are <span className="text-dark-100">not</span> removed —
-              a passkey is an independent factor and signs in on its own. This action repairs a
-              locked-out account; it is not a way to lock someone out.
-            </p>
-            <p className="text-xs text-warn-400 mb-4">
-              Do this only when you are satisfied the request came from the account holder — it
-              removes their second factor.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setReset2faTarget(null)}
-                className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => handleReset2fa(reset2faTarget)}
-                disabled={resetting2fa}
-                className="flex items-center gap-2 px-4 py-2 bg-danger-500 text-white rounded-lg text-sm font-medium hover:bg-danger-600 disabled:opacity-50"
-              >
-                {resetting2fa && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
-                {resetting2fa ? "Resetting..." : "Reset 2FA"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <Modal
+        isOpen={Boolean(reset2faTarget)}
+        onClose={() => setReset2faTarget(null)}
+        preventClose={resetting2fa}
+        role="alertdialog"
+        size="md"
+        titleId="reset-2fa-title"
+        title="Reset Two-Factor Authentication"
+        bodyClassName="p-6"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setReset2faTarget(null)}
+              disabled={resetting2fa}
+              className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => reset2faTarget && handleReset2fa(reset2faTarget)}
+              disabled={resetting2fa}
+              className="flex items-center gap-2 px-4 py-2 bg-danger-500 text-white rounded-lg text-sm font-medium hover:bg-danger-600 disabled:opacity-50"
+            >
+              {resetting2fa && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
+              {resetting2fa ? "Resetting..." : "Reset 2FA"}
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm text-dark-200 mb-3">
+          Turn off 2FA for <span className="font-mono text-dark-50">{users.find(u => u.id === reset2faTarget)?.email}</span>.
+        </p>
+        <p className="text-xs text-dark-300 mb-1">
+          Their authenticator enrolment and any remaining recovery codes are erased, and every
+          session they hold is signed out. They will be able to sign in with their password
+          alone, and should enrol a new device straight away.
+        </p>
+        <p className="text-xs text-dark-300 mb-1">
+          Any passkeys they have registered are <span className="text-dark-100">not</span> removed —
+          a passkey is an independent factor and signs in on its own. This action repairs a
+          locked-out account; it is not a way to lock someone out.
+        </p>
+        <p className="text-xs text-warn-400">
+          Do this only when you are satisfied the request came from the account holder — it
+          removes their second factor.
+        </p>
+      </Modal>
     </div>
   );
 }

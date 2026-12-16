@@ -1,6 +1,7 @@
 import { useState, FormEvent } from "react";
 import { showGlobalNotification } from "../context/NotificationContext";
 import ProvisionLog from "./ProvisionLog";
+import Modal from "./Modal";
 import { isDesktopApp } from "../utils/desktop";
 import { generateStrongPassword } from "../utils/password";
 import { useDesktopPorts } from "../hooks/useDesktopPorts";
@@ -94,41 +95,29 @@ export default function InstallWordPressModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="install-wp-title"
-    >
-      <div className="bg-dark-900 border border-dark-600 rounded-xl shadow-2xl w-full max-w-md p-6 relative">
-        <div className="flex items-center justify-between pb-4 border-b border-dark-700">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-[#0073aa]/20 border border-[#0073aa]/40 flex items-center justify-center text-[#38bdf8]">
-              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 10-10S17.514 2 12 2zm0 2c1.67 0 3.214.52 4.488 1.401L5.401 16.488A7.957 7.957 0 0 1 4 12c0-4.411 3.589-8 8-8zm0 16c-1.67 0-3.214-.52-4.488-1.401L18.599 7.512A7.957 7.957 0 0 1 20 12c0 4.411-3.589 8-8 8z" />
-              </svg>
-            </div>
-            <div>
-              <h2 id="install-wp-title" className="text-lg font-semibold text-dark-50">
-                Install WordPress
-              </h2>
-              <p className="text-xs text-dark-400">{domain}</p>
-            </div>
-          </div>
-          <button
-            onClick={handleClose}
-            disabled={loading}
-            className="text-dark-400 hover:text-dark-200 p-1.5 rounded-lg hover:bg-dark-800 transition-colors"
-            aria-label="Close"
-          >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+    <Modal
+      isOpen={isOpen}
+      onClose={handleClose}
+      preventClose={loading}
+      size="md"
+      titleId="install-wp-title"
+      title={
+        <span className="flex items-center gap-3">
+          <span className="w-9 h-9 rounded-lg bg-[#0073aa]/20 border border-[#0073aa]/40 flex items-center justify-center text-[#38bdf8] shrink-0">
+            <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 10-10S17.514 2 12 2zm0 2c1.67 0 3.214.52 4.488 1.401L5.401 16.488A7.957 7.957 0 0 1 4 12c0-4.411 3.589-8 8-8zm0 16c-1.67 0-3.214-.52-4.488-1.401L18.599 7.512A7.957 7.957 0 0 1 20 12c0 4.411-3.589 8-8 8z" />
             </svg>
-          </button>
-        </div>
-
+          </span>
+          <span>
+            <span className="block text-base font-semibold text-dark-50">Install WordPress</span>
+            <span className="block text-xs font-normal text-dark-400">{domain}</span>
+          </span>
+        </span>
+      }
+      bodyClassName="p-6"
+    >
         {error && (
-          <div className="mt-4 p-3 bg-danger-500/10 border border-danger-500/30 rounded-lg text-danger-400 text-xs">
+          <div role="alert" className="mb-4 p-3 bg-danger-500/10 border border-danger-500/30 rounded-lg text-danger-400 text-xs">
             {error}
           </div>
         )}
@@ -174,26 +163,28 @@ export default function InstallWordPressModal({
             )}
           </div>
         ) : (
-        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-dark-300 mb-1">Site Title</label>
+            <label htmlFor="wp-install-title" className="block text-xs font-medium text-dark-300 mb-1">Site Title</label>
             <input
+              id="wp-install-title"
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full px-3 py-2 bg-dark-800 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500"
+              className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500"
               placeholder="My WordPress Site"
               disabled={loading}
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-dark-300 mb-1">Admin Username</label>
+            <label htmlFor="wp-install-user" className="block text-xs font-medium text-dark-300 mb-1">Admin Username</label>
             <input
+              id="wp-install-user"
               type="text"
               value={adminUser}
               onChange={(e) => setAdminUser(e.target.value)}
-              className="w-full px-3 py-2 bg-dark-800 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500"
+              className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500"
               placeholder="admin"
               required
               disabled={loading}
@@ -202,7 +193,7 @@ export default function InstallWordPressModal({
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="block text-xs font-medium text-dark-300">Admin Password</label>
+              <label htmlFor="wp-install-pass" className="block text-xs font-medium text-dark-300">Admin Password</label>
               <button
                 type="button"
                 onClick={() => setAdminPass(generateRandomPassword(16))}
@@ -214,10 +205,11 @@ export default function InstallWordPressModal({
             </div>
             <div className="relative">
               <input
+                id="wp-install-pass"
                 type={showPassword ? "text" : "password"}
                 value={adminPass}
                 onChange={(e) => setAdminPass(e.target.value)}
-                className="w-full px-3 py-2 pr-10 bg-dark-800 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500 font-mono"
+                className="w-full px-3 py-2 pr-12 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500 font-mono"
                 required
                 disabled={loading}
               />
@@ -234,12 +226,13 @@ export default function InstallWordPressModal({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-dark-300 mb-1">Admin Email</label>
+            <label htmlFor="wp-install-email" className="block text-xs font-medium text-dark-300 mb-1">Admin Email</label>
             <input
+              id="wp-install-email"
               type="email"
               value={adminEmail}
               onChange={(e) => setAdminEmail(e.target.value)}
-              className="w-full px-3 py-2 bg-dark-800 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500"
+              className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500"
               placeholder="admin@example.com"
               required
               disabled={loading}
@@ -248,12 +241,13 @@ export default function InstallWordPressModal({
 
           {desktop && (
             <div>
-              <label className="block text-xs font-medium text-dark-300 mb-1">Database Engine</label>
+              <label htmlFor="wp-install-db" className="block text-xs font-medium text-dark-300 mb-1">Database Engine</label>
               <select
+                id="wp-install-db"
                 value={dbEngine}
                 onChange={(e) => setDbEngine(e.target.value as "sqlite" | "mariadb")}
                 disabled={loading}
-                className="w-full px-3 py-2 bg-dark-800 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500"
+                className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-50 focus:outline-none focus:border-accent-500"
               >
                 <option value="sqlite">SQLite (Zero-config embedded)</option>
                 <option value="mariadb">MariaDB (Open-source MySQL Server)</option>
@@ -266,7 +260,7 @@ export default function InstallWordPressModal({
               type="button"
               onClick={handleClose}
               disabled={loading}
-              className="px-4 py-2 rounded-lg text-sm font-medium text-dark-300 hover:bg-dark-800 transition-colors"
+              className="px-4 py-2 rounded-lg text-sm font-medium text-dark-300 hover:bg-dark-700 transition-colors"
             >
               Cancel
             </button>
@@ -287,7 +281,6 @@ export default function InstallWordPressModal({
           </div>
         </form>
         )}
-      </div>
-    </div>
+    </Modal>
   );
 }

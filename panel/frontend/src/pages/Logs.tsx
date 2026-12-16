@@ -5,6 +5,7 @@ import { api, ApiError } from "../api";
 import SystemLogsContent from "./SystemLogs";
 import AuditLogContent from "./Activity";
 import ConfirmDialog from "../components/ConfirmDialog";
+import Tabs from "../components/Tabs";
 import { isDesktopApp } from "../utils/desktop";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import type { SiteSummary as Site } from "../types/site";
@@ -1139,14 +1140,18 @@ export default function Logs() {
           </div>
         </div>
         {/* Tabs */}
-        <div className="flex gap-6 mb-6 text-sm font-mono overflow-x-auto" role="tablist" aria-label="Log categories">
-          <button type="button" role="tab" aria-selected={tab === "site"} onClick={() => selectTab("site")} className={`whitespace-nowrap ${tab === "site" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Site Logs</button>
-          <button type="button" role="tab" aria-selected={tab === "system"} onClick={() => selectTab("system")} className={`whitespace-nowrap ${tab === "system" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>System Logs</button>
-          <button type="button" role="tab" aria-selected={tab === "audit"} onClick={() => selectTab("audit")} className={`whitespace-nowrap ${tab === "audit" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Activity</button>
-          {!desktop && (
-            <button type="button" role="tab" aria-selected={tab === "security-audit"} onClick={() => selectTab("security-audit")} className={`whitespace-nowrap ${tab === "security-audit" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Security Audit</button>
-          )}
-        </div>
+        <Tabs
+          ariaLabel="Log categories"
+          className="mb-6"
+          activeKey={tab}
+          onChange={selectTab}
+          items={[
+            { key: "site" as const, label: "Site Logs" },
+            { key: "system" as const, label: "System Logs" },
+            { key: "audit" as const, label: "Activity" },
+            ...(!desktop ? [{ key: "security-audit" as const, label: "Security Audit" }] : []),
+          ]}
+        />
       </div>
       {/* Content */}
       <div className="flex-1 overflow-auto">

@@ -11,6 +11,8 @@ import { isDesktopApp } from "../utils/desktop";
 import { generateStrongPassword } from "../utils/password";
 import { useDesktopPorts } from "../hooks/useDesktopPorts";
 import InstallWordPressModal from "../components/InstallWordPressModal";
+import Modal from "../components/Modal";
+import Tabs from "../components/Tabs";
 import WpExtensionTable from "../components/WpExtensionTable";
 import { wordpressApi, type WpExtensionAction } from "../services/wordpressApi";
 import type { SiteSummary } from "../types/site";
@@ -1240,27 +1242,19 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
               </div>
 
               {/* 5 Navigation Tabs under Title */}
-              <div className="flex items-center gap-6 border-b border-dark-600 overflow-x-auto">
-                {([
-                  { key: "dashboard", label: "Dashboard" },
-                  { key: "plugins", label: `Plugins (${plugins.length})` },
-                  { key: "themes", label: `Themes (${themes.length})` },
-                  { key: "database", label: "Database" },
-                  { key: "security", label: "Security & Tools" },
-                ] as const).map((t) => (
-                  <button
-                    key={t.key}
-                    onClick={() => setTab(t.key)}
-                    className={`pb-2.5 text-sm font-medium transition-colors whitespace-nowrap relative ${
-                      tab === t.key
-                        ? "text-rust-400 border-b-2 border-rust-500 font-semibold"
-                        : "text-dark-300 hover:text-dark-100"
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
+              <Tabs
+                ariaLabel="WordPress management sections"
+                className="border-b border-dark-600"
+                activeKey={tab}
+                onChange={setTab}
+                items={[
+                  { key: "dashboard" as const, label: "Dashboard" },
+                  { key: "plugins" as const, label: `Plugins (${plugins.length})` },
+                  { key: "themes" as const, label: `Themes (${themes.length})` },
+                  { key: "database" as const, label: "Database" },
+                  { key: "security" as const, label: "Security & Tools" },
+                ]}
+              />
 
               {/* Tab 1: DASHBOARD (Matches Plesk Screenshot 1) */}
               {tab === "dashboard" && (
@@ -2130,112 +2124,100 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
       )}
 
       {/* Setup / Admin Credentials Modal */}
-      {showSetupModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-md w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">WordPress Toolkit Access Setup</h3>
-              <button onClick={() => setShowSetupModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">
-              Configure Administrator credentials and site title for automatic login and management.
-            </p>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Site Title</label>
-                <input
-                  type="text"
-                  value={siteTitle}
-                  onChange={(e) => setSiteTitle(e.target.value)}
-                  className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 focus:border-rust-500 outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Admin Username</label>
-                <input
-                  type="text"
-                  value={setupUser}
-                  onChange={(e) => setSetupUser(e.target.value)}
-                  className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 focus:border-rust-500 outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Admin Email</label>
-                <input
-                  type="email"
-                  value={setupEmail}
-                  onChange={(e) => setSetupEmail(e.target.value)}
-                  placeholder="admin@example.com"
-                  className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 focus:border-rust-500 outline-none"
-                />
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-medium text-dark-200">New Password (optional)</label>
-                  <button
-                    type="button"
-                    onClick={() => setSetupPassword(generateStrongPassword(16))}
-                    className="text-[11px] text-accent-400 hover:underline"
-                  >
-                    Generate Strong Password
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  value={setupPassword}
-                  onChange={(e) => setSetupPassword(e.target.value)}
-                  placeholder="Leave empty to keep current password"
-                  className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono focus:border-rust-500 outline-none"
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                onClick={() => setShowSetupModal(false)}
-                className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors"
-              >
-                Close
-              </button>
-              <button
-                onClick={handleSetupSave}
-                className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
-              >
-                Save Changes
-              </button>
-            </div>
-          </div>
+      <Modal
+        isOpen={showSetupModal}
+        onClose={() => setShowSetupModal(false)}
+        size="md"
+        title="WordPress Toolkit Access Setup"
+        subtitle="Configure Administrator credentials and site title for automatic login and management."
+        bodyClassName="p-6 space-y-3"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowSetupModal(false)}
+              className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={handleSetupSave}
+              className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
+            >
+              Save Changes
+            </button>
+          </>
+        }
+      >
+        <div>
+          <label htmlFor="wp-setup-title" className="block text-xs font-medium text-dark-200 mb-1">Site Title</label>
+          <input
+            id="wp-setup-title"
+            type="text"
+            value={siteTitle}
+            onChange={(e) => setSiteTitle(e.target.value)}
+            className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 focus:border-rust-500 outline-none"
+          />
         </div>
-      )}
+        <div>
+          <label htmlFor="wp-setup-user" className="block text-xs font-medium text-dark-200 mb-1">Admin Username</label>
+          <input
+            id="wp-setup-user"
+            type="text"
+            value={setupUser}
+            onChange={(e) => setSetupUser(e.target.value)}
+            className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 focus:border-rust-500 outline-none"
+          />
+        </div>
+        <div>
+          <label htmlFor="wp-setup-email" className="block text-xs font-medium text-dark-200 mb-1">Admin Email</label>
+          <input
+            id="wp-setup-email"
+            type="email"
+            value={setupEmail}
+            onChange={(e) => setSetupEmail(e.target.value)}
+            placeholder="admin@example.com"
+            className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 focus:border-rust-500 outline-none"
+          />
+        </div>
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <label htmlFor="wp-setup-pass" className="block text-xs font-medium text-dark-200">New Password (optional)</label>
+            <button
+              type="button"
+              onClick={() => setSetupPassword(generateStrongPassword(16))}
+              className="text-[11px] text-accent-400 hover:underline"
+            >
+              Generate Strong Password
+            </button>
+          </div>
+          <input
+            id="wp-setup-pass"
+            type="text"
+            value={setupPassword}
+            onChange={(e) => setSetupPassword(e.target.value)}
+            placeholder="Leave empty to keep current password"
+            className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono focus:border-rust-500 outline-none"
+          />
+        </div>
+      </Modal>
 
       {/* WP-CLI Interactive Runner Modal */}
-      {showWpCliModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-3xl w-full p-6 space-y-4 shadow-xl flex flex-col max-h-[90vh]">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50 flex items-center gap-2">
-                <svg className="w-5 h-5 text-rust-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                </svg>
-                WP-CLI Terminal Console
-              </h3>
-              <div className="flex items-center gap-2">
-                {cliHistory.length > 0 && (
-                  <button
-                    onClick={() => setCliHistory([])}
-                    className="text-xs text-dark-400 hover:text-dark-200 px-2 py-1 bg-dark-700 rounded"
-                  >
-                    Clear Screen
-                  </button>
-                )}
-                <button
-                  onClick={() => setShowWpCliModal(false)}
-                  className="text-dark-400 hover:text-dark-100 text-lg px-2"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-
+      <Modal
+        isOpen={showWpCliModal}
+        onClose={() => setShowWpCliModal(false)}
+        size="3xl"
+        title={
+          <span className="flex items-center gap-2">
+            <svg className="w-5 h-5 text-rust-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
+            WP-CLI Terminal Console
+          </span>
+        }
+        bodyClassName="p-6 space-y-4"
+      >
             {/* Quick command pills */}
             <div className="flex items-center gap-1.5 flex-wrap text-xs">
               <span className="text-dark-400 text-[11px] font-mono mr-1">Quick:</span>
@@ -2251,6 +2233,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 "core verify-checksums",
               ].map((cmd) => (
                 <button
+                  type="button"
                   key={cmd}
                   onClick={() => {
                     setCliCmd(cmd);
@@ -2262,6 +2245,15 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                   {cmd}
                 </button>
               ))}
+              {cliHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCliHistory([])}
+                  className="ml-auto text-xs text-dark-400 hover:text-dark-200 px-2 py-1 bg-dark-700 rounded"
+                >
+                  Clear Screen
+                </button>
+              )}
             </div>
 
             {/* Terminal Output Window */}
@@ -2302,6 +2294,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 wp
               </span>
               <input
+                aria-label="WP-CLI command"
                 type="text"
                 value={cliCmd}
                 onChange={(e) => setCliCmd(e.target.value)}
@@ -2312,6 +2305,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 className="flex-1 px-3 py-2 bg-dark-900 border border-dark-600 rounded-r text-xs font-mono text-dark-100 focus:border-rust-500 outline-none"
               />
               <button
+                type="button"
                 onClick={() => handleRunCli()}
                 disabled={cliRunning || !cliCmd.trim()}
                 className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
@@ -2319,27 +2313,56 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 {cliRunning ? "Running..." : "Run"}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* WordPress Integrity Check Modal */}
-      {showIntegrityModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-2xl w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50 flex items-center gap-2">
-                <svg className="w-5 h-5 text-rust-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                </svg>
-                WordPress Core Integrity Check
-              </h3>
-              <button onClick={() => setShowIntegrityModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
+      <Modal
+        isOpen={showIntegrityModal}
+        onClose={() => setShowIntegrityModal(false)}
+        preventClose={reinstallingCore}
+        size="2xl"
+        title={
+          <span className="flex items-center gap-2">
+            <svg className="w-5 h-5 text-rust-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+            </svg>
+            WordPress Core Integrity Check
+          </span>
+        }
+        subtitle="Verifies official WordPress.org cryptographic checksums for every core file in this installation."
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <div className="w-full flex justify-between items-center gap-2">
+            <button
+              type="button"
+              onClick={handleReinstallCore}
+              disabled={reinstallingCore}
+              className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-200 hover:text-dark-50 rounded text-xs transition-colors flex items-center gap-1.5"
+              title="Safely re-install pristine official WordPress core files"
+            >
+              {reinstallingCore ? "Re-installing..." : "⟳ Re-install Core"}
+            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleCheckIntegrity}
+                disabled={integrityLoading || reinstallingCore}
+                className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium transition-colors"
+              >
+                Re-check
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowIntegrityModal(false)}
+                disabled={reinstallingCore}
+                className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
+              >
+                Close
+              </button>
             </div>
-            <p className="text-xs text-dark-300">
-              Verifies official WordPress.org cryptographic checksums for every core file in this installation.
-            </p>
-
+          </div>
+        }
+      >
             {integrityLoading ? (
               <div className="py-8 text-center text-dark-300 space-y-2">
                 <div className="w-8 h-8 border-2 border-rust-500 border-t-transparent rounded-full animate-spin mx-auto" />
@@ -2378,6 +2401,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                     </div>
                     <div className="flex justify-end pt-1">
                       <button
+                        type="button"
                         onClick={handleReinstallCore}
                         disabled={reinstallingCore}
                         className="px-4 py-2 bg-rust-500 hover:bg-rust-600 disabled:opacity-50 text-white rounded text-xs font-semibold flex items-center gap-2 shadow transition-colors"
@@ -2404,7 +2428,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 )}
 
                 {(integrityResult.issues || []).length > 0 ? (
-                  <div className="max-h-60 overflow-y-auto border border-dark-700 rounded bg-dark-900 p-2">
+                  <div className="max-h-60 overflow-auto border border-dark-700 rounded bg-dark-900 p-2">
                     <table className="w-full text-xs text-left">
                       <thead className="border-b border-dark-700 text-dark-400">
                         <tr>
@@ -2449,712 +2473,725 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 }}
               />
             )}
-
-            <div className="flex justify-between items-center gap-2 pt-2 border-t border-dark-700">
-              <button
-                onClick={handleReinstallCore}
-                disabled={reinstallingCore}
-                className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-200 hover:text-dark-50 rounded text-xs transition-colors flex items-center gap-1.5"
-                title="Safely re-install pristine official WordPress core files"
-              >
-                {reinstallingCore ? "Re-installing..." : "⟳ Re-install Core"}
-              </button>
-              <div className="flex gap-2">
-                <button
-                  onClick={handleCheckIntegrity}
-                  disabled={integrityLoading || reinstallingCore}
-                  className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium transition-colors"
-                >
-                  Re-check
-                </button>
-                <button
-                  onClick={() => setShowIntegrityModal(false)}
-                  className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Mitigate Vulnerabilities Modal */}
-      {showMitigateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-xl w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50 flex items-center gap-2">
-                <svg className="w-5 h-5 text-warn-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-                Vulnerability Mitigations & Hardening
-              </h3>
-              <button onClick={() => setShowMitigateModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">
-              Apply automated mitigation fixes, patch vulnerable plugins, restrict file execution in wp-content/uploads, and lockdown file modifications.
-            </p>
-
-            <div className="space-y-2 text-xs">
-              <div className="p-3 bg-dark-900 border border-dark-700 rounded space-y-1.5">
-                <div className="font-semibold text-dark-100">Included Mitigation Actions:</div>
-                <div className="text-dark-300 flex items-center gap-2">
-                  <span className="text-rust-400">✓</span> Auto-update all vulnerable plugins to latest patched versions
-                </div>
-                <div className="text-dark-300 flex items-center gap-2">
-                  <span className="text-rust-400">✓</span> Block direct PHP execution inside /wp-content/uploads
-                </div>
-                <div className="text-dark-300 flex items-center gap-2">
-                  <span className="text-rust-400">✓</span> Restrict wp-config.php filesystem permissions to 640
-                </div>
-                <div className="text-dark-300 flex items-center gap-2">
-                  <span className="text-rust-400">✓</span> Lock down dashboard file editors (DISALLOW_FILE_EDIT)
-                </div>
+      <Modal
+        isOpen={showMitigateModal}
+        onClose={() => setShowMitigateModal(false)}
+        preventClose={mitigating}
+        size="xl"
+        title={
+          <span className="flex items-center gap-2">
+            <svg className="w-5 h-5 text-warn-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+            Vulnerability Mitigations & Hardening
+          </span>
+        }
+        subtitle="Apply automated mitigation fixes, patch vulnerable plugins, restrict file execution in wp-content/uploads, and lockdown file modifications."
+        bodyClassName="p-6 space-y-2 text-xs"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowMitigateModal(false)}
+              disabled={mitigating}
+              className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleMitigateVulns}
+              disabled={mitigating}
+              className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors flex items-center gap-1.5"
+            >
+              {mitigating ? "Applying Mitigations..." : "Apply All Mitigations Now"}
+            </button>
+          </>
+        }
+      >
+            <div className="p-3 bg-dark-900 border border-dark-700 rounded space-y-1.5">
+              <div className="font-semibold text-dark-100">Included Mitigation Actions:</div>
+              <div className="text-dark-300 flex items-center gap-2">
+                <span className="text-rust-400">✓</span> Auto-update all vulnerable plugins to latest patched versions
               </div>
-
-              {mitigateResult && (
-                <div className="p-3 bg-rust-500/10 border border-rust-500/30 rounded text-xs text-rust-300 space-y-1">
-                  <div className="font-semibold">{mitigateResult.message}</div>
-                  <ul className="list-disc pl-4 space-y-0.5 text-dark-200">
-                    {mitigateResult.actions.map((act, i) => (
-                      <li key={i}>{act}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <div className="text-dark-300 flex items-center gap-2">
+                <span className="text-rust-400">✓</span> Block direct PHP execution inside /wp-content/uploads
+              </div>
+              <div className="text-dark-300 flex items-center gap-2">
+                <span className="text-rust-400">✓</span> Restrict wp-config.php filesystem permissions to 640
+              </div>
+              <div className="text-dark-300 flex items-center gap-2">
+                <span className="text-rust-400">✓</span> Lock down dashboard file editors (DISALLOW_FILE_EDIT)
+              </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
-              <button
-                onClick={() => setShowMitigateModal(false)}
-                className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleMitigateVulns}
-                disabled={mitigating}
-                className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors flex items-center gap-1.5"
-              >
-                {mitigating ? "Applying Mitigations..." : "Apply All Mitigations Now"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+            {mitigateResult && (
+              <div className="p-3 bg-rust-500/10 border border-rust-500/30 rounded text-xs text-rust-300 space-y-1">
+                <div className="font-semibold">{mitigateResult.message}</div>
+                <ul className="list-disc pl-4 space-y-0.5 text-dark-200">
+                  {mitigateResult.actions.map((act, i) => (
+                    <li key={i}>{act}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+      </Modal>
 
       {/* Copy Data Modal */}
-      {showCopyDataModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-md w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50 flex items-center gap-2">
-                <svg className="w-5 h-5 text-rust-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-                </svg>
-                Copy WordPress Data
-              </h3>
-              <button onClick={() => setShowCopyDataModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">
-              Copy files and database from <strong className="text-dark-100">{domain}</strong> to another destination site with automatic domain migration.
-            </p>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-medium text-dark-200 mb-1">Destination Site</label>
-                <select
-                  value={copyDstDomain}
-                  onChange={(e) => setCopyDstDomain(e.target.value)}
-                  className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 focus:border-rust-500 outline-none"
-                >
-                  {allSites.map((s) => (
-                    <option key={s.id} value={s.domain}>
-                      {s.domain}
-                    </option>
-                  ))}
-                  {allSites.length === 0 && <option value="">No other sites available</option>}
-                </select>
-              </div>
-
-              <div className="p-3 bg-dark-900 border border-dark-700 rounded space-y-2">
-                <label className="flex items-center gap-2 cursor-pointer text-dark-100">
-                  <input
-                    type="checkbox"
-                    checked={copyFiles}
-                    onChange={(e) => setCopyFiles(e.target.checked)}
-                    className="rounded border-dark-500 bg-dark-800 text-rust-500"
-                  />
-                  <span>Copy WordPress Files (themes, plugins, uploads)</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer text-dark-100">
-                  <input
-                    type="checkbox"
-                    checked={copyDb}
-                    onChange={(e) => setCopyDb(e.target.checked)}
-                    className="rounded border-dark-500 bg-dark-800 text-rust-500"
-                  />
-                  <span>Copy WordPress Database (with search-and-replace migration)</span>
-                </label>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
-              <button
-                onClick={() => setShowCopyDataModal(false)}
-                className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors"
+      <Modal
+        isOpen={showCopyDataModal}
+        onClose={() => setShowCopyDataModal(false)}
+        preventClose={copying}
+        size="md"
+        title={
+          <span className="flex items-center gap-2">
+            <svg className="w-5 h-5 text-rust-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+            </svg>
+            Copy WordPress Data
+          </span>
+        }
+        subtitle={
+          <>
+            Copy files and database from <strong className="text-dark-100">{domain}</strong> to another destination site with automatic domain migration.
+          </>
+        }
+        bodyClassName="p-6 space-y-3 text-xs"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowCopyDataModal(false)}
+              disabled={copying}
+              className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyData}
+              disabled={copying || !copyDstDomain || (!copyFiles && !copyDb)}
+              className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
+            >
+              {copying ? "Copying Data..." : "Start Copy"}
+            </button>
+          </>
+        }
+      >
+            <div>
+              <label htmlFor="wp-copy-dst" className="block font-medium text-dark-200 mb-1">Destination Site</label>
+              <select
+                id="wp-copy-dst"
+                value={copyDstDomain}
+                onChange={(e) => setCopyDstDomain(e.target.value)}
+                className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 focus:border-rust-500 outline-none"
               >
-                Cancel
-              </button>
-              <button
-                onClick={handleCopyData}
-                disabled={copying || !copyDstDomain || (!copyFiles && !copyDb)}
-                className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
-              >
-                {copying ? "Copying Data..." : "Start Copy"}
-              </button>
+                {allSites.map((s) => (
+                  <option key={s.id} value={s.domain}>
+                    {s.domain}
+                  </option>
+                ))}
+                {allSites.length === 0 && <option value="">No other sites available</option>}
+              </select>
             </div>
-          </div>
-        </div>
-      )}
+
+            <div className="p-3 bg-dark-900 border border-dark-700 rounded space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer text-dark-100">
+                <input
+                  type="checkbox"
+                  checked={copyFiles}
+                  onChange={(e) => setCopyFiles(e.target.checked)}
+                  className="rounded border-dark-500 bg-dark-800 text-rust-500"
+                />
+                <span>Copy WordPress Files (themes, plugins, uploads)</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-dark-100">
+                <input
+                  type="checkbox"
+                  checked={copyDb}
+                  onChange={(e) => setCopyDb(e.target.checked)}
+                  className="rounded border-dark-500 bg-dark-800 text-rust-500"
+                />
+                <span>Copy WordPress Database (with search-and-replace migration)</span>
+              </label>
+            </div>
+      </Modal>
 
       {/* Password Protection Modal */}
-      {showPassModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-sm w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">Password Protection</h3>
-              <button onClick={() => setShowPassModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">
-              Restrict public access to this site with HTTP Basic Authentication (.htpasswd).
-            </p>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block text-dark-200 mb-1">Username</label>
-                <input
-                  type="text"
-                  value={passUser}
-                  onChange={(e) => setPassUser(e.target.value)}
-                  className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-dark-100 outline-none focus:border-rust-500"
-                />
-              </div>
-              <div>
-                <label className="block text-dark-200 mb-1">Password</label>
-                <input
-                  type="password"
-                  value={passPassword}
-                  onChange={(e) => setPassPassword(e.target.value)}
-                  className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-dark-100 outline-none focus:border-rust-500"
-                />
-              </div>
-            </div>
-            <div className="flex justify-between gap-2 pt-2 border-t border-dark-700">
-              {passProtect ? (
-                <button
-                  onClick={async () => {
-                    await handleToggleFeature("pass_protect", false);
-                    setShowPassModal(false);
-                  }}
-                  className="px-3 py-1.5 bg-danger-500/20 text-danger-300 hover:bg-danger-500/30 rounded text-xs transition-colors"
-                >
-                  Disable Protection
-                </button>
-              ) : <div />}
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setShowPassModal(false)}
-                  className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={async () => {
-                    await handleToggleFeature("pass_protect", true, { user: passUser, pass: passPassword });
-                    setShowPassModal(false);
-                  }}
-                  disabled={!passPassword}
-                  className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
-                >
-                  {passProtect ? "Update Password" : "Enable"}
-                </button>
-              </div>
+      <Modal
+        isOpen={showPassModal}
+        onClose={() => setShowPassModal(false)}
+        size="sm"
+        title="Password Protection"
+        subtitle="Restrict public access to this site with HTTP Basic Authentication (.htpasswd)."
+        bodyClassName="p-6 space-y-3 text-xs"
+        footer={
+          <div className="w-full flex justify-between gap-2">
+            {passProtect ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  await handleToggleFeature("pass_protect", false);
+                  setShowPassModal(false);
+                }}
+                className="px-3 py-1.5 bg-danger-500/20 text-danger-300 hover:bg-danger-500/30 rounded text-xs transition-colors"
+              >
+                Disable Protection
+              </button>
+            ) : <div />}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPassModal(false)}
+                className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await handleToggleFeature("pass_protect", true, { user: passUser, pass: passPassword });
+                  setShowPassModal(false);
+                }}
+                disabled={!passPassword}
+                className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
+              >
+                {passProtect ? "Update Password" : "Enable"}
+              </button>
             </div>
           </div>
-        </div>
-      )}
+        }
+      >
+            <div>
+              <label htmlFor="wp-pass-user" className="block text-dark-200 mb-1">Username</label>
+              <input
+                id="wp-pass-user"
+                type="text"
+                value={passUser}
+                onChange={(e) => setPassUser(e.target.value)}
+                className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-dark-100 outline-none focus:border-rust-500"
+              />
+            </div>
+            <div>
+              <label htmlFor="wp-pass-password" className="block text-dark-200 mb-1">Password</label>
+              <input
+                id="wp-pass-password"
+                type="password"
+                value={passPassword}
+                onChange={(e) => setPassPassword(e.target.value)}
+                className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-dark-100 outline-none focus:border-rust-500"
+              />
+            </div>
+      </Modal>
 
       {/* WP Toolkit Server Integration Modal */}
-      {showWpToolkitModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-md w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50 flex items-center gap-2">
-                <svg className="w-5 h-5 text-accent-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                WP Toolkit Server Integration
-              </h3>
-              <button onClick={() => setShowWpToolkitModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <div className="space-y-3 text-xs text-dark-200 leading-relaxed">
-              <p>
-                <strong className="text-dark-50">DockPanel WP Toolkit</strong> manages WordPress directly at the server level via native WP-CLI and Nginx integrations without requiring third-party plugins installed on your WordPress site.
-              </p>
-              <div className="p-3 bg-dark-900 border border-dark-700 rounded space-y-1.5">
-                <div className="text-dark-100 font-semibold">Active Server-Side Capabilities:</div>
-                <div className="flex items-center gap-2 text-dark-300">
-                  <span className="text-rust-400">✓</span> 1-Click WordPress Core Reinstallation & Checksum Verification
-                </div>
-                <div className="flex items-center gap-2 text-dark-300">
-                  <span className="text-rust-400">✓</span> HTTP Basic Authentication (.htpasswd) & Hotlink Defense
-                </div>
-                <div className="flex items-center gap-2 text-dark-300">
-                  <span className="text-rust-400">✓</span> FastCGI Nginx Microcaching & WP-Cron Crontab Offloading
-                </div>
-                <div className="flex items-center gap-2 text-dark-300">
-                  <span className="text-rust-400">✓</span> Interactive WP-CLI Terminal Console
-                </div>
+      <Modal
+        isOpen={showWpToolkitModal}
+        onClose={() => setShowWpToolkitModal(false)}
+        size="md"
+        title={
+          <span className="flex items-center gap-2">
+            <svg className="w-5 h-5 text-accent-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            WP Toolkit Server Integration
+          </span>
+        }
+        bodyClassName="p-6 space-y-3 text-xs text-dark-200 leading-relaxed"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setShowWpToolkitModal(false);
+                setShowWpCliModal(true);
+              }}
+              className="px-3.5 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium transition-colors"
+            >
+              Open WP-CLI Terminal
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowWpToolkitModal(false)}
+              className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
+            >
+              Close
+            </button>
+          </>
+        }
+      >
+            <p>
+              <strong className="text-dark-50">DockPanel WP Toolkit</strong> manages WordPress directly at the server level via native WP-CLI and Nginx integrations without requiring third-party plugins installed on your WordPress site.
+            </p>
+            <div className="p-3 bg-dark-900 border border-dark-700 rounded space-y-1.5">
+              <div className="text-dark-100 font-semibold">Active Server-Side Capabilities:</div>
+              <div className="flex items-center gap-2 text-dark-300">
+                <span className="text-rust-400">✓</span> 1-Click WordPress Core Reinstallation & Checksum Verification
               </div>
-              <p className="text-dark-400">
-                Because all operations are performed outside the PHP runtime, your site remains faster, more secure, and completely unbloated.
-              </p>
+              <div className="flex items-center gap-2 text-dark-300">
+                <span className="text-rust-400">✓</span> HTTP Basic Authentication (.htpasswd) & Hotlink Defense
+              </div>
+              <div className="flex items-center gap-2 text-dark-300">
+                <span className="text-rust-400">✓</span> FastCGI Nginx Microcaching & WP-Cron Crontab Offloading
+              </div>
+              <div className="flex items-center gap-2 text-dark-300">
+                <span className="text-rust-400">✓</span> Interactive WP-CLI Terminal Console
+              </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
-              <button
-                onClick={() => {
-                  setShowWpToolkitModal(false);
-                  setShowWpCliModal(true);
-                }}
-                className="px-3.5 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium transition-colors"
-              >
-                Open WP-CLI Terminal
-              </button>
-              <button
-                onClick={() => setShowWpToolkitModal(false)}
-                className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+            <p className="text-dark-400">
+              Because all operations are performed outside the PHP runtime, your site remains faster, more secure, and completely unbloated.
+            </p>
+      </Modal>
 
       {/* Debugging Settings Modal */}
-      {showDebugModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-sm w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">Debugging Settings</h3>
-              <button onClick={() => setShowDebugModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">Configure WordPress debugging directives in wp-config.php.</p>
-            <div className="space-y-3 text-xs">
-              <label className="flex items-center justify-between p-2 bg-dark-900 rounded border border-dark-700 cursor-pointer">
-                <div>
-                  <div className="font-semibold text-dark-100">WP_DEBUG</div>
-                  <div className="text-[11px] text-dark-400">Enable or disable WordPress debug mode in wp-config.php</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={debugEnabledDraft}
-                  onChange={(e) => setDebugEnabledDraft(e.target.checked)}
-                  className="rounded border-dark-500 bg-dark-800 text-rust-500"
-                />
-              </label>
-              <label className="flex items-center justify-between p-2 bg-dark-900 rounded border border-dark-700 cursor-pointer">
-                <div>
-                  <div className="font-semibold text-dark-100">WP_DEBUG_LOG</div>
-                  <div className="text-[11px] text-dark-400">Save notices & errors to /wp-content/debug.log</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={debugLog}
-                  onChange={(e) => setDebugLog(e.target.checked)}
-                  className="rounded border-dark-500 bg-dark-800 text-rust-500"
-                />
-              </label>
-              <label className="flex items-center justify-between p-2 bg-dark-900 rounded border border-dark-700 cursor-pointer">
-                <div>
-                  <div className="font-semibold text-dark-100">WP_DEBUG_DISPLAY</div>
-                  <div className="text-[11px] text-dark-400">Display errors on webpage directly (disable in prod)</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={debugDisplay}
-                  onChange={(e) => setDebugDisplay(e.target.checked)}
-                  className="rounded border-dark-500 bg-dark-800 text-rust-500"
-                />
-              </label>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
-              <button
-                onClick={() => setShowDebugModal(false)}
-                className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
-              >
-                Close
-              </button>
-              <button
-                onClick={async () => {
-                  await handleToggleFeature("wp_debug", debugEnabledDraft, { debug_log: debugLog, debug_display: debugDisplay });
-                  setShowDebugModal(false);
-                }}
-                className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
-              >
-                Save
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <Modal
+        isOpen={showDebugModal}
+        onClose={() => setShowDebugModal(false)}
+        size="sm"
+        title="Debugging Settings"
+        subtitle="Configure WordPress debugging directives in wp-config.php."
+        bodyClassName="p-6 space-y-3 text-xs"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowDebugModal(false)}
+              className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await handleToggleFeature("wp_debug", debugEnabledDraft, { debug_log: debugLog, debug_display: debugDisplay });
+                setShowDebugModal(false);
+              }}
+              className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
+            >
+              Save
+            </button>
+          </>
+        }
+      >
+            <label className="flex items-center justify-between p-2 bg-dark-900 rounded border border-dark-700 cursor-pointer">
+              <div>
+                <div className="font-semibold text-dark-100">WP_DEBUG</div>
+                <div className="text-[11px] text-dark-400">Enable or disable WordPress debug mode in wp-config.php</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={debugEnabledDraft}
+                onChange={(e) => setDebugEnabledDraft(e.target.checked)}
+                className="rounded border-dark-500 bg-dark-800 text-rust-500"
+              />
+            </label>
+            <label className="flex items-center justify-between p-2 bg-dark-900 rounded border border-dark-700 cursor-pointer">
+              <div>
+                <div className="font-semibold text-dark-100">WP_DEBUG_LOG</div>
+                <div className="text-[11px] text-dark-400">Save notices & errors to /wp-content/debug.log</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={debugLog}
+                onChange={(e) => setDebugLog(e.target.checked)}
+                className="rounded border-dark-500 bg-dark-800 text-rust-500"
+              />
+            </label>
+            <label className="flex items-center justify-between p-2 bg-dark-900 rounded border border-dark-700 cursor-pointer">
+              <div>
+                <div className="font-semibold text-dark-100">WP_DEBUG_DISPLAY</div>
+                <div className="text-[11px] text-dark-400">Display errors on webpage directly (disable in prod)</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={debugDisplay}
+                onChange={(e) => setDebugDisplay(e.target.checked)}
+                className="rounded border-dark-500 bg-dark-800 text-rust-500"
+              />
+            </label>
+      </Modal>
 
       {/* Caching Modal */}
-      {showCacheModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-sm w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">Nginx & WordPress Caching</h3>
-              <button onClick={() => setShowCacheModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">FastCGI caching and object cache management for maximum performance.</p>
-            <div className="space-y-3 text-xs">
-              <div className="p-3 bg-dark-900 rounded border border-dark-700">
-                <div className="font-semibold text-dark-100 mb-1">Status: {nginxCache ? "Active" : "Disabled"}</div>
-                <div className="text-dark-400">Page caching accelerates HTML delivery directly from Nginx RAM cache.</div>
-              </div>
-              <button
-                onClick={handlePurgeCache}
-                disabled={cacheClearing}
-                className="w-full py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
-              >
-                {cacheClearing ? "Purging..." : "Purge All Caches Now"}
-              </button>
-            </div>
-            <div className="flex justify-end pt-2 border-t border-dark-700">
-              <button
-                onClick={() => setShowCacheModal(false)}
-                className="px-4 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
-              >
-                Close
-              </button>
-            </div>
-          </div>
+      <Modal
+        isOpen={showCacheModal}
+        onClose={() => setShowCacheModal(false)}
+        preventClose={cacheClearing}
+        size="sm"
+        title="Nginx & WordPress Caching"
+        subtitle="FastCGI caching and object cache management for maximum performance."
+        bodyClassName="p-6 space-y-3 text-xs"
+        footer={
+          <button
+            type="button"
+            onClick={() => setShowCacheModal(false)}
+            className="px-4 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+          >
+            Close
+          </button>
+        }
+      >
+        <div className="p-3 bg-dark-900 rounded border border-dark-700">
+          <div className="font-semibold text-dark-100 mb-1">Status: {nginxCache ? "Active" : "Disabled"}</div>
+          <div className="text-dark-400">Page caching accelerates HTML delivery directly from Nginx RAM cache.</div>
         </div>
-      )}
+        <button
+          type="button"
+          onClick={handlePurgeCache}
+          disabled={cacheClearing}
+          className="w-full py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+        >
+          {cacheClearing ? "Purging..." : "Purge All Caches Now"}
+        </button>
+      </Modal>
 
       {/* Autoupdate Settings Modal */}
-      {showAutoupdateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-sm w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">Autoupdate Settings</h3>
-              <button onClick={() => setShowAutoupdateModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">Set automated security update policies for WordPress Core, Plugins, and Themes.</p>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block text-dark-200 mb-1 font-medium">Core Updates</label>
-                <select
-                  value={autoUpdateCore}
-                  onChange={(e) => setAutoUpdateCore(e.target.value as "minor" | "all" | "disabled")}
-                  className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-dark-100 outline-none"
-                >
-                  <option value="minor">Minor updates only (Recommended)</option>
-                  <option value="all">Major & minor updates</option>
-                  <option value="disabled">Disable automatic core updates</option>
-                </select>
-              </div>
-              <div className="p-3 bg-dark-900 rounded border border-dark-700 space-y-2">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="text-dark-100">Plugins Autoupdate</span>
-                  <input
-                    type="checkbox"
-                    checked={autoUpdatePlugins}
-                    onChange={(e) => setAutoUpdatePlugins(e.target.checked)}
-                    className="rounded border-dark-500 bg-dark-800 text-rust-500"
-                  />
-                </label>
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="text-dark-100">Themes Autoupdate</span>
-                  <input
-                    type="checkbox"
-                    checked={autoUpdateThemes}
-                    onChange={(e) => setAutoUpdateThemes(e.target.checked)}
-                    className="rounded border-dark-500 bg-dark-800 text-rust-500"
-                  />
-                </label>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
-              <button
-                onClick={() => setShowAutoupdateModal(false)}
-                className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={async () => {
-                  try {
-                    await api.post(`/sites/${id}/wordpress/autoupdate-settings`, {
-                      enabled: autoUpdateCore !== "disabled",
-                    });
-                    showGlobalNotification("success", "Autoupdate settings saved");
-                    setShowAutoupdateModal(false);
-                  } catch (e) {
-                    showGlobalNotification("error", e instanceof Error ? e.message : "Failed to save autoupdate settings");
-                  }
-                }}
-                className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
-              >
-                Save
-              </button>
-            </div>
-          </div>
+      <Modal
+        isOpen={showAutoupdateModal}
+        onClose={() => setShowAutoupdateModal(false)}
+        size="sm"
+        title="Autoupdate Settings"
+        subtitle="Set automated security update policies for WordPress Core, Plugins, and Themes."
+        bodyClassName="p-6 space-y-3 text-xs"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowAutoupdateModal(false)}
+              className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await api.post(`/sites/${id}/wordpress/autoupdate-settings`, {
+                    enabled: autoUpdateCore !== "disabled",
+                  });
+                  showGlobalNotification("success", "Autoupdate settings saved");
+                  setShowAutoupdateModal(false);
+                } catch (e) {
+                  showGlobalNotification("error", e instanceof Error ? e.message : "Failed to save autoupdate settings");
+                }
+              }}
+              className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
+            >
+              Save
+            </button>
+          </>
+        }
+      >
+        <div>
+          <label htmlFor="wp-autoupdate-core" className="block text-dark-200 mb-1 font-medium">Core Updates</label>
+          <select
+            id="wp-autoupdate-core"
+            value={autoUpdateCore}
+            onChange={(e) => setAutoUpdateCore(e.target.value as "minor" | "all" | "disabled")}
+            className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-dark-100 outline-none"
+          >
+            <option value="minor">Minor updates only (Recommended)</option>
+            <option value="all">Major & minor updates</option>
+            <option value="disabled">Disable automatic core updates</option>
+          </select>
         </div>
-      )}
+        <div className="p-3 bg-dark-900 rounded border border-dark-700 space-y-2">
+          <label className="flex items-center justify-between cursor-pointer">
+            <span className="text-dark-100">Plugins Autoupdate</span>
+            <input
+              type="checkbox"
+              checked={autoUpdatePlugins}
+              onChange={(e) => setAutoUpdatePlugins(e.target.checked)}
+              className="rounded border-dark-500 bg-dark-800 text-rust-500"
+            />
+          </label>
+          <label className="flex items-center justify-between cursor-pointer">
+            <span className="text-dark-100">Themes Autoupdate</span>
+            <input
+              type="checkbox"
+              checked={autoUpdateThemes}
+              onChange={(e) => setAutoUpdateThemes(e.target.checked)}
+              className="rounded border-dark-500 bg-dark-800 text-rust-500"
+            />
+          </label>
+        </div>
+      </Modal>
 
       {/* Hotlink Protection Modal */}
-      {showHotlinkModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-sm w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">Hotlink Protection</h3>
-              <button onClick={() => setShowHotlinkModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">
-              Prevents other websites from embedding your images, saving server bandwidth and preventing content scraping.
-            </p>
-            <div className="p-3 bg-dark-900 rounded border border-dark-700 text-xs text-dark-200">
-              <div>Protected Extensions: .jpg, .jpeg, .png, .gif, .webp, .svg</div>
-              <div className="mt-1 text-dark-400">Allowed Referrers: {domain}, google.com, bing.com</div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
-              <button
-                onClick={() => setShowHotlinkModal(false)}
-                className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
-              >
-                Close
-              </button>
-              <button
-                onClick={() => {
-                  handleToggleFeature("hotlink_protection", !hotlinkProtect);
-                  setShowHotlinkModal(false);
-                }}
-                className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
-              >
-                {hotlinkProtect ? "Disable Hotlink Protection" : "Enable Hotlink Protection"}
-              </button>
-            </div>
-          </div>
+      <Modal
+        isOpen={showHotlinkModal}
+        onClose={() => setShowHotlinkModal(false)}
+        size="sm"
+        title="Hotlink Protection"
+        subtitle="Prevents other websites from embedding your images, saving server bandwidth and preventing content scraping."
+        bodyClassName="p-6"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowHotlinkModal(false)}
+              className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleToggleFeature("hotlink_protection", !hotlinkProtect);
+                setShowHotlinkModal(false);
+              }}
+              className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
+            >
+              {hotlinkProtect ? "Disable Hotlink Protection" : "Enable Hotlink Protection"}
+            </button>
+          </>
+        }
+      >
+        <div className="p-3 bg-dark-900 rounded border border-dark-700 text-xs text-dark-200">
+          <div>Protected Extensions: .jpg, .jpeg, .png, .gif, .webp, .svg</div>
+          <div className="mt-1 text-dark-400">Allowed Referrers: {domain}, google.com, bing.com</div>
         </div>
-      )}
+      </Modal>
 
       {/* Install Plugin Modal */}
-      {showInstallPluginModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-lg w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">Install WordPress Plugin</h3>
-              <button onClick={() => setShowInstallPluginModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">
-              Search the WordPress.org Plugin Directory or enter a plugin slug directly.
-            </p>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={wpOrgQuery}
-                onChange={(e) => setWpOrgQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") searchWpOrg("plugin", wpOrgQuery);
-                }}
-                placeholder="Search WordPress.org plugins (e.g. seo, cache, forms)..."
-                className="flex-1 px-3 py-2 bg-dark-900 border border-dark-600 rounded text-xs text-dark-100 outline-none focus:border-rust-500"
-              />
-              <button
-                type="button"
-                onClick={() => searchWpOrg("plugin", wpOrgQuery)}
-                disabled={wpOrgSearching}
-                className="px-3 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium disabled:opacity-50"
-              >
-                {wpOrgSearching ? "Searching..." : "Search"}
-              </button>
-            </div>
-            {wpOrgResults.length > 0 && (
-              <div className="max-h-52 overflow-y-auto divide-y divide-dark-700 border border-dark-700 rounded bg-dark-900/60">
-                {wpOrgResults.map((item) => (
-                  <div key={item.slug} className="p-2.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-dark-100 truncate">
-                        {item.name} <span className="font-mono text-dark-400">v{item.version}</span>
-                      </div>
-                      <div className="text-[11px] text-dark-400 truncate">{item.short_description || item.slug}</div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={installingItem}
-                      onClick={() => handleInstallCustomPlugin(item.slug)}
-                      className="shrink-0 px-2.5 py-1 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
-                    >
-                      Install
-                    </button>
+      <Modal
+        isOpen={showInstallPluginModal}
+        onClose={() => setShowInstallPluginModal(false)}
+        preventClose={installingItem}
+        size="lg"
+        title="Install WordPress Plugin"
+        subtitle="Search the WordPress.org Plugin Directory or enter a plugin slug directly."
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowInstallPluginModal(false)}
+              disabled={installingItem}
+              className="px-4 py-2 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => handleInstallCustomPlugin()}
+              disabled={installingItem || !newPluginSlug.trim()}
+              className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
+            >
+              {installingItem ? "Installing..." : "Install & Activate"}
+            </button>
+          </>
+        }
+      >
+        <div className="flex gap-2">
+          <input
+            aria-label="Search WordPress.org plugins"
+            type="text"
+            value={wpOrgQuery}
+            onChange={(e) => setWpOrgQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") searchWpOrg("plugin", wpOrgQuery);
+            }}
+            placeholder="Search WordPress.org plugins (e.g. seo, cache, forms)..."
+            className="flex-1 px-3 py-2 bg-dark-900 border border-dark-600 rounded text-xs text-dark-100 outline-none focus:border-rust-500"
+          />
+          <button
+            type="button"
+            onClick={() => searchWpOrg("plugin", wpOrgQuery)}
+            disabled={wpOrgSearching}
+            className="px-3 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium disabled:opacity-50"
+          >
+            {wpOrgSearching ? "Searching..." : "Search"}
+          </button>
+        </div>
+        {wpOrgResults.length > 0 && (
+          <div className="max-h-52 overflow-y-auto divide-y divide-dark-700 border border-dark-700 rounded bg-dark-900/60">
+            {wpOrgResults.map((item) => (
+              <div key={item.slug} className="p-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-dark-100 truncate">
+                    {item.name} <span className="font-mono text-dark-400">v{item.version}</span>
                   </div>
-                ))}
+                  <div className="text-[11px] text-dark-400 truncate">{item.short_description || item.slug}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={installingItem}
+                  onClick={() => handleInstallCustomPlugin(item.slug)}
+                  className="shrink-0 px-2.5 py-1 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+                >
+                  Install
+                </button>
               </div>
-            )}
-            <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Or Install by Plugin Slug</label>
-              <input
-                type="text"
-                value={newPluginSlug}
-                onChange={(e) => setNewPluginSlug(e.target.value)}
-                placeholder="e.g. classic-editor, contact-form-7, woocommerce"
-                className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <div className="text-[11px] text-dark-400 font-mono">Popular suggestions:</div>
-              <div className="flex flex-wrap gap-1.5">
-                {["classic-editor", "contact-form-7", "woocommerce", "elementor", "wordpress-seo", "wordfence"].map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setNewPluginSlug(s)}
-                    className="px-2 py-0.5 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-[11px] font-mono transition-colors"
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
+            ))}
+          </div>
+        )}
+        <div>
+          <label htmlFor="wp-plugin-slug" className="block text-xs font-medium text-dark-200 mb-1">Or Install by Plugin Slug</label>
+          <input
+            id="wp-plugin-slug"
+            type="text"
+            value={newPluginSlug}
+            onChange={(e) => setNewPluginSlug(e.target.value)}
+            placeholder="e.g. classic-editor, contact-form-7, woocommerce"
+            className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-dark-400 font-mono">Popular suggestions:</div>
+          <div className="flex flex-wrap gap-1.5">
+            {["classic-editor", "contact-form-7", "woocommerce", "elementor", "wordpress-seo", "wordfence"].map((s) => (
               <button
-                onClick={() => setShowInstallPluginModal(false)}
-                className="px-4 py-2 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+                key={s}
+                type="button"
+                onClick={() => setNewPluginSlug(s)}
+                className="px-2 py-0.5 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-[11px] font-mono transition-colors"
               >
-                Cancel
+                {s}
               </button>
-              <button
-                onClick={() => handleInstallCustomPlugin()}
-                disabled={installingItem || !newPluginSlug.trim()}
-                className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
-              >
-                {installingItem ? "Installing..." : "Install & Activate"}
-              </button>
-            </div>
+            ))}
           </div>
         </div>
-      )}
+      </Modal>
 
       {/* Install Theme Modal */}
-      {showInstallThemeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-lg w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">Install WordPress Theme</h3>
-              <button onClick={() => setShowInstallThemeModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <p className="text-xs text-dark-300">
-              Search the WordPress.org Theme Directory or enter a theme slug directly.
-            </p>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={wpOrgQuery}
-                onChange={(e) => setWpOrgQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") searchWpOrg("theme", wpOrgQuery);
-                }}
-                placeholder="Search WordPress.org themes (e.g. astra, starter, blog)..."
-                className="flex-1 px-3 py-2 bg-dark-900 border border-dark-600 rounded text-xs text-dark-100 outline-none focus:border-rust-500"
-              />
-              <button
-                type="button"
-                onClick={() => searchWpOrg("theme", wpOrgQuery)}
-                disabled={wpOrgSearching}
-                className="px-3 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium disabled:opacity-50"
-              >
-                {wpOrgSearching ? "Searching..." : "Search"}
-              </button>
-            </div>
-            {wpOrgResults.length > 0 && (
-              <div className="max-h-52 overflow-y-auto divide-y divide-dark-700 border border-dark-700 rounded bg-dark-900/60">
-                {wpOrgResults.map((item) => (
-                  <div key={item.slug} className="p-2.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-dark-100 truncate">
-                        {item.name} <span className="font-mono text-dark-400">v{item.version}</span>
-                      </div>
-                      <div className="text-[11px] text-dark-400 truncate">{item.short_description || item.slug}</div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={installingItem}
-                      onClick={() => handleInstallCustomTheme(item.slug)}
-                      className="shrink-0 px-2.5 py-1 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
-                    >
-                      Install
-                    </button>
+      <Modal
+        isOpen={showInstallThemeModal}
+        onClose={() => setShowInstallThemeModal(false)}
+        preventClose={installingItem}
+        size="lg"
+        title="Install WordPress Theme"
+        subtitle="Search the WordPress.org Theme Directory or enter a theme slug directly."
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowInstallThemeModal(false)}
+              disabled={installingItem}
+              className="px-4 py-2 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => handleInstallCustomTheme()}
+              disabled={installingItem || !newThemeSlug.trim()}
+              className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
+            >
+              {installingItem ? "Installing..." : "Install Theme"}
+            </button>
+          </>
+        }
+      >
+        <div className="flex gap-2">
+          <input
+            aria-label="Search WordPress.org themes"
+            type="text"
+            value={wpOrgQuery}
+            onChange={(e) => setWpOrgQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") searchWpOrg("theme", wpOrgQuery);
+            }}
+            placeholder="Search WordPress.org themes (e.g. astra, starter, blog)..."
+            className="flex-1 px-3 py-2 bg-dark-900 border border-dark-600 rounded text-xs text-dark-100 outline-none focus:border-rust-500"
+          />
+          <button
+            type="button"
+            onClick={() => searchWpOrg("theme", wpOrgQuery)}
+            disabled={wpOrgSearching}
+            className="px-3 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium disabled:opacity-50"
+          >
+            {wpOrgSearching ? "Searching..." : "Search"}
+          </button>
+        </div>
+        {wpOrgResults.length > 0 && (
+          <div className="max-h-52 overflow-y-auto divide-y divide-dark-700 border border-dark-700 rounded bg-dark-900/60">
+            {wpOrgResults.map((item) => (
+              <div key={item.slug} className="p-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-dark-100 truncate">
+                    {item.name} <span className="font-mono text-dark-400">v{item.version}</span>
                   </div>
-                ))}
+                  <div className="text-[11px] text-dark-400 truncate">{item.short_description || item.slug}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={installingItem}
+                  onClick={() => handleInstallCustomTheme(item.slug)}
+                  className="shrink-0 px-2.5 py-1 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+                >
+                  Install
+                </button>
               </div>
-            )}
-            <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">Or Install by Theme Slug</label>
-              <input
-                type="text"
-                value={newThemeSlug}
-                onChange={(e) => setNewThemeSlug(e.target.value)}
-                placeholder="e.g. astra, generatepress, twentytwentyfour"
-                className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <div className="text-[11px] text-dark-400 font-mono">Popular suggestions:</div>
-              <div className="flex flex-wrap gap-1.5">
-                {["astra", "generatepress", "twentytwentyfour", "oceanwp", "neve", "hello-elementor"].map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setNewThemeSlug(s)}
-                    className="px-2 py-0.5 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-[11px] font-mono transition-colors"
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
+            ))}
+          </div>
+        )}
+        <div>
+          <label htmlFor="wp-theme-slug" className="block text-xs font-medium text-dark-200 mb-1">Or Install by Theme Slug</label>
+          <input
+            id="wp-theme-slug"
+            type="text"
+            value={newThemeSlug}
+            onChange={(e) => setNewThemeSlug(e.target.value)}
+            placeholder="e.g. astra, generatepress, twentytwentyfour"
+            className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-dark-400 font-mono">Popular suggestions:</div>
+          <div className="flex flex-wrap gap-1.5">
+            {["astra", "generatepress", "twentytwentyfour", "oceanwp", "neve", "hello-elementor"].map((s) => (
               <button
-                onClick={() => setShowInstallThemeModal(false)}
-                className="px-4 py-2 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+                key={s}
+                type="button"
+                onClick={() => setNewThemeSlug(s)}
+                className="px-2 py-0.5 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-[11px] font-mono transition-colors"
               >
-                Cancel
+                {s}
               </button>
-              <button
-                onClick={() => handleInstallCustomTheme()}
-                disabled={installingItem || !newThemeSlug.trim()}
-                className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
-              >
-                {installingItem ? "Installing..." : "Install Theme"}
-              </button>
-            </div>
+            ))}
           </div>
         </div>
-      )}
+      </Modal>
 
       {/* Version Rollback Modal */}
-      {rollbackTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-md w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">
-                Rollback {rollbackTarget.kind === "plugin" ? "Plugin" : "Theme"} Version
-              </h3>
-              <button onClick={() => setRollbackTarget(null)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
+      <Modal
+        isOpen={Boolean(rollbackTarget)}
+        onClose={() => setRollbackTarget(null)}
+        preventClose={rollbackApplying}
+        size="md"
+        title={
+          rollbackTarget
+            ? `Rollback ${rollbackTarget.kind === "plugin" ? "Plugin" : "Theme"} Version`
+            : "Rollback Version"
+        }
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setRollbackTarget(null)}
+              disabled={rollbackApplying}
+              className="px-4 py-2 bg-dark-700 text-dark-200 rounded text-xs"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleApplyRollback}
+              disabled={rollbackApplying || !rollbackSelected || rollbackVersions.length === 0}
+              className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+            >
+              {rollbackApplying ? "Rolling back..." : `Install v${rollbackSelected || "..."}`}
+            </button>
+          </>
+        }
+      >
+        {rollbackTarget && (
+          <>
             <div className="text-xs text-dark-300 space-y-1">
               <div>
                 Target: <span className="font-mono text-dark-100">{rollbackTarget.title}</span> ({rollbackTarget.slug})
@@ -3173,8 +3210,9 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
               </div>
             ) : (
               <div>
-                <label className="block text-xs font-medium text-dark-200 mb-1">Select Target Version</label>
+                <label htmlFor="wp-rollback-version" className="block text-xs font-medium text-dark-200 mb-1">Select Target Version</label>
                 <select
+                  id="wp-rollback-version"
                   value={rollbackSelected}
                   onChange={(e) => setRollbackSelected(e.target.value)}
                   className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
@@ -3187,105 +3225,116 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 </select>
               </div>
             )}
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
+          </>
+        )}
+      </Modal>
+
+      {/* Change Database User Password Modal */}
+      <Modal
+        isOpen={showDbUserModal}
+        onClose={() => setShowDbUserModal(false)}
+        preventClose={changingDbPass}
+        size="md"
+        title="Database User Settings"
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <div className="w-full flex justify-between items-center gap-2">
+            <Link
+              to={dbInfo?.db_id ? `/databases?dbId=${encodeURIComponent(dbInfo.db_id)}&search=${encodeURIComponent(dbInfo.db_name || "")}&autoOpen=true` : `/databases?search=${encodeURIComponent(dbInfo?.db_name || "")}&autoOpen=true`}
+              className="text-xs text-accent-400 hover:underline flex items-center gap-1"
+            >
+              Manage in Database Manager →
+            </Link>
+            <div className="flex gap-2">
               <button
-                onClick={() => setRollbackTarget(null)}
-                disabled={rollbackApplying}
-                className="px-4 py-2 bg-dark-700 text-dark-200 rounded text-xs"
+                type="button"
+                onClick={() => setShowDbUserModal(false)}
+                disabled={changingDbPass}
+                className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
               >
                 Cancel
               </button>
               <button
-                onClick={handleApplyRollback}
-                disabled={rollbackApplying || !rollbackSelected || rollbackVersions.length === 0}
-                className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+                type="button"
+                onClick={handleChangeDbPassword}
+                disabled={changingDbPass || !newDbPassword}
+                className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
               >
-                {rollbackApplying ? "Rolling back..." : `Install v${rollbackSelected || "..."}`}
+                {changingDbPass ? "Updating..." : "Update Password"}
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* Change Database User Password Modal */}
-      {showDbUserModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-md w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50">Database User Settings</h3>
-              <button onClick={() => setShowDbUserModal(false)} className="text-dark-400 hover:text-dark-100">✕</button>
-            </div>
-            <div className="text-xs text-dark-300 space-y-2">
-              <div className="flex justify-between py-1 border-b border-dark-700">
-                <span>Database User:</span>
-                <span className="font-mono text-dark-100">{dbInfo?.db_user || "wp_user"}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-dark-700">
-                <span>Database Name:</span>
-                <span className="font-mono text-dark-100">{dbInfo?.db_name || "wp_db"}</span>
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-dark-200 mb-1">
-                New Database Password <span className="text-dark-400 font-normal">(min 12 chars: letters, digits, - or _)</span>
-              </label>
-              <input
-                type="password"
-                value={newDbPassword}
-                onChange={(e) => setNewDbPassword(e.target.value)}
-                placeholder="At least 12 characters"
-                className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
-              />
-            </div>
-            <div className="flex justify-between gap-2 pt-2 border-t border-dark-700">
-              <Link
-                to={dbInfo?.db_id ? `/databases?dbId=${encodeURIComponent(dbInfo.db_id)}&search=${encodeURIComponent(dbInfo.db_name || "")}&autoOpen=true` : `/databases?search=${encodeURIComponent(dbInfo?.db_name || "")}&autoOpen=true`}
-                className="text-xs text-accent-400 hover:underline flex items-center gap-1"
-              >
-                Manage in Database Manager →
-              </Link>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setShowDbUserModal(false)}
-                  className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleChangeDbPassword}
-                  disabled={changingDbPass || !newDbPassword}
-                  className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors"
-                >
-                  {changingDbPass ? "Updating..." : "Update Password"}
-                </button>
-              </div>
-            </div>
+        }
+      >
+        <div className="text-xs text-dark-300 space-y-2">
+          <div className="flex justify-between py-1 border-b border-dark-700">
+            <span>Database User:</span>
+            <span className="font-mono text-dark-100">{dbInfo?.db_user || "wp_user"}</span>
+          </div>
+          <div className="flex justify-between py-1 border-b border-dark-700">
+            <span>Database Name:</span>
+            <span className="font-mono text-dark-100">{dbInfo?.db_name || "wp_db"}</span>
           </div>
         </div>
-      )}
+        <div>
+          <label htmlFor="wp-db-new-pass" className="block text-xs font-medium text-dark-200 mb-1">
+            New Database Password <span className="text-dark-400 font-normal">(min 12 chars: letters, digits, - or _)</span>
+          </label>
+          <input
+            id="wp-db-new-pass"
+            type="password"
+            value={newDbPassword}
+            onChange={(e) => setNewDbPassword(e.target.value)}
+            placeholder="At least 12 characters"
+            className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-sm text-dark-100 font-mono outline-none focus:border-rust-500"
+          />
+        </div>
+      </Modal>
+
       {/* Install Plugin Updates Selection Modal */}
-      {showPluginUpdatesModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-xl w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50 flex items-center gap-2">
-                <svg className="w-5 h-5 text-warn-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-                Install Plugin Updates
-              </h3>
-              <button
-                onClick={() => !batchUpdating && setShowPluginUpdatesModal(false)}
-                disabled={batchUpdating}
-                className="text-dark-400 hover:text-dark-100 disabled:opacity-40"
-              >
-                ✕
-              </button>
-            </div>
-            <p className="text-xs text-dark-300">
-              Select which plugins to update. All plugins requiring updates or security patches are selected by default.
-            </p>
-
+      <Modal
+        isOpen={showPluginUpdatesModal}
+        onClose={() => !batchUpdating && setShowPluginUpdatesModal(false)}
+        preventClose={batchUpdating}
+        size="xl"
+        title={
+          <span className="flex items-center gap-2">
+            <svg className="w-5 h-5 text-warn-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            Install Plugin Updates
+          </span>
+        }
+        subtitle="Select which plugins to update. All plugins requiring updates or security patches are selected by default."
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowPluginUpdatesModal(false)}
+              disabled={batchUpdating}
+              className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors disabled:opacity-40"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleRunBatchPluginUpdates}
+              disabled={batchUpdating || selectedPluginUpdates.size === 0}
+              className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors flex items-center gap-2"
+            >
+              {batchUpdating ? (
+                <>
+                  <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  Updating Selected...
+                </>
+              ) : (
+                `Update Selected (${selectedPluginUpdates.size})`
+              )}
+            </button>
+          </>
+        }
+      >
             {batchUpdating && (
               <div className="p-3 bg-dark-900 border border-dark-700 rounded-lg space-y-2">
                 <div className="flex items-center justify-between text-xs text-dark-200">
@@ -3386,57 +3435,52 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 </div>
               );
             })()}
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
-              <button
-                onClick={() => setShowPluginUpdatesModal(false)}
-                disabled={batchUpdating}
-                className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors disabled:opacity-40"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleRunBatchPluginUpdates}
-                disabled={batchUpdating || selectedPluginUpdates.size === 0}
-                className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors flex items-center gap-2"
-              >
-                {batchUpdating ? (
-                  <>
-                    <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    Updating Selected...
-                  </>
-                ) : (
-                  `Update Selected (${selectedPluginUpdates.size})`
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Install Theme Updates Selection Modal */}
-      {showThemeUpdatesModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 max-w-xl w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-dark-50 flex items-center gap-2">
-                <svg className="w-5 h-5 text-warn-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-                Install Theme Updates
-              </h3>
-              <button
-                onClick={() => !batchUpdating && setShowThemeUpdatesModal(false)}
-                disabled={batchUpdating}
-                className="text-dark-400 hover:text-dark-100 disabled:opacity-40"
-              >
-                ✕
-              </button>
-            </div>
-            <p className="text-xs text-dark-300">
-              Select which themes to update. All themes requiring updates or security patches are selected by default.
-            </p>
-
+      <Modal
+        isOpen={showThemeUpdatesModal}
+        onClose={() => !batchUpdating && setShowThemeUpdatesModal(false)}
+        preventClose={batchUpdating}
+        size="xl"
+        title={
+          <span className="flex items-center gap-2">
+            <svg className="w-5 h-5 text-warn-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            Install Theme Updates
+          </span>
+        }
+        subtitle="Select which themes to update. All themes requiring updates or security patches are selected by default."
+        bodyClassName="p-6 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowThemeUpdatesModal(false)}
+              disabled={batchUpdating}
+              className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors disabled:opacity-40"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleRunBatchThemeUpdates}
+              disabled={batchUpdating || selectedThemeUpdates.size === 0}
+              className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors flex items-center gap-2"
+            >
+              {batchUpdating ? (
+                <>
+                  <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  Updating Selected...
+                </>
+              ) : (
+                `Update Selected (${selectedThemeUpdates.size})`
+              )}
+            </button>
+          </>
+        }
+      >
             {batchUpdating && (
               <div className="p-3 bg-dark-900 border border-dark-700 rounded-lg space-y-2">
                 <div className="flex items-center justify-between text-xs text-dark-200">
@@ -3536,33 +3580,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 </div>
               );
             })()}
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-dark-700">
-              <button
-                onClick={() => setShowThemeUpdatesModal(false)}
-                disabled={batchUpdating}
-                className="px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-200 rounded text-xs transition-colors disabled:opacity-40"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleRunBatchThemeUpdates}
-                disabled={batchUpdating || selectedThemeUpdates.size === 0}
-                className="px-5 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50 transition-colors flex items-center gap-2"
-              >
-                {batchUpdating ? (
-                  <>
-                    <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    Updating Selected...
-                  </>
-                ) : (
-                  `Update Selected (${selectedThemeUpdates.size})`
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

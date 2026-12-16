@@ -6,6 +6,7 @@ import SiteThumbnail from "../components/SiteThumbnail";
 import SiteFavicon from "../components/SiteFavicon";
 import { showGlobalNotification } from "../context/NotificationContext";
 import ConfirmDialog from "../components/ConfirmDialog";
+import Tabs from "../components/Tabs";
 import { isDesktopApp } from "../utils/desktop";
 import {
   buildWpSiteUrl,
@@ -986,21 +987,14 @@ export default function WordPressToolkit() {
       )}
 
       {/* Tabs */}
-      <div className="flex gap-1 mb-6 flex-wrap">
-        {tabs.map((t) => (
-          <button
-            key={t.key}
-            onClick={() => setTab(t.key)}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-              tab === t.key
-                ? "bg-rust-500 text-white"
-                : "bg-dark-700 text-dark-200 hover:bg-dark-600"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        ariaLabel="WordPress Toolkit sections"
+        variant="pill"
+        className="mb-6"
+        activeKey={tab}
+        onChange={setTab}
+        items={tabs}
+      />
 
       {/* No sites */}
       {sites.length === 0 && (

@@ -6,6 +6,7 @@ import { UPLOAD_MAX_FILE_BYTES, uploadTooLargeMessage } from "../constants";
 import { showGlobalNotification } from "../context/NotificationContext";
 import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
 import ConfirmDialog from "../components/ConfirmDialog";
+import Modal from "../components/Modal";
 import { formatDate as formatDateShared, formatSize as formatSizeShared } from "../utils/format";
 import type { SiteSummary as Site } from "../types/site";
 
@@ -1451,486 +1452,549 @@ export default function Files() {
       </div>
 
       {/* Extract Modal */}
-      {extractArchiveTarget && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 dp-modal-overlay">
-          <div className="bg-dark-800 rounded-lg shadow-2xl p-6 w-[450px] border border-dark-600 dp-modal animate-fade-in font-mono">
-            <h3 className="text-xs font-semibold text-warn-400 uppercase tracking-wider mb-2 flex items-center gap-2">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-              </svg>
-              Extract Archive
-            </h3>
-            <p className="text-xs text-dark-300 mb-4 break-all">
-              Extract <span className="text-dark-100 font-semibold">{extractArchiveTarget}</span>
-            </p>
+      <Modal
+        isOpen={Boolean(extractArchiveTarget)}
+        onClose={() => setExtractArchiveTarget(null)}
+        preventClose={extracting}
+        size="md"
+        title={
+          <span className="text-xs font-semibold text-warn-400 uppercase tracking-wider flex items-center gap-2 font-mono">
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+            </svg>
+            Extract Archive
+          </span>
+        }
+        bodyClassName="p-6 font-mono"
+      >
+        <p className="text-xs text-dark-300 mb-4 break-all">
+          Extract <span className="text-dark-100 font-semibold">{extractArchiveTarget}</span>
+        </p>
 
-            <label className="block text-xs text-dark-300 mb-1">
-              Destination Directory (relative to site root):
-            </label>
-            <input
-              type="text"
-              value={extractDestination}
-              onChange={(e) => setExtractDestination(e.target.value)}
-              placeholder="e.g. public or ."
-              className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 focus:border-rust-500 mb-3"
-            />
-            <div className="flex gap-2 mb-4 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setExtractDestination(currentPath)}
-                className="text-rust-400 hover:text-rust-300 underline"
-              >
-                Use current folder ({currentPath})
-              </button>
-              <span className="text-dark-500">•</span>
-              <button
-                type="button"
-                onClick={() => setExtractDestination("public")}
-                className="text-rust-400 hover:text-rust-300 underline"
-              >
-                Use public/
-              </button>
-            </div>
-
-            <p className="text-[11px] text-dark-400 mb-4">
-              Note: Extracted files will automatically have correct <code className="text-warn-400">www-data:www-data</code> permissions.
-            </p>
-
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setExtractArchiveTarget(null)}
-                disabled={extracting}
-                className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleExtract}
-                disabled={extracting}
-                className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50 flex items-center gap-1.5"
-              >
-                {extracting ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    Extracting...
-                  </>
-                ) : (
-                  "Extract Here"
-                )}
-              </button>
-            </div>
-          </div>
+        <label htmlFor="files-extract-dest" className="block text-xs text-dark-300 mb-1">
+          Destination Directory (relative to site root):
+        </label>
+        <input
+          id="files-extract-dest"
+          type="text"
+          value={extractDestination}
+          onChange={(e) => setExtractDestination(e.target.value)}
+          placeholder="e.g. public or ."
+          className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 focus:border-rust-500 mb-3"
+        />
+        <div className="flex gap-2 mb-4 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setExtractDestination(currentPath)}
+            className="text-rust-400 hover:text-rust-300 underline"
+          >
+            Use current folder ({currentPath})
+          </button>
+          <span className="text-dark-500">•</span>
+          <button
+            type="button"
+            onClick={() => setExtractDestination("public")}
+            className="text-rust-400 hover:text-rust-300 underline"
+          >
+            Use public/
+          </button>
         </div>
-      )}
+
+        <p className="text-[11px] text-dark-400 mb-4">
+          Note: Extracted files will automatically have correct <code className="text-warn-400">www-data:www-data</code> permissions.
+        </p>
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setExtractArchiveTarget(null)}
+            disabled={extracting}
+            className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleExtract}
+            disabled={extracting}
+            className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50 flex items-center gap-1.5"
+          >
+            {extracting ? (
+              <>
+                <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                Extracting...
+              </>
+            ) : (
+              "Extract Here"
+            )}
+          </button>
+        </div>
+      </Modal>
 
       {/* Compress Modal */}
-      {showCompress && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 dp-modal-overlay">
-          <div className="bg-dark-800 rounded-lg shadow-2xl p-6 w-[450px] border border-dark-600 dp-modal animate-fade-in font-mono">
-            <h3 className="text-xs font-semibold text-rust-400 uppercase tracking-wider mb-2">
-              Compress {selected.size} Item(s)
-            </h3>
-            <p className="text-xs text-dark-300 mb-4">
-              Selected: {Array.from(selected).slice(0, 3).join(", ")}
-              {selected.size > 3 ? ` and ${selected.size - 3} more` : ""}
-            </p>
+      <Modal
+        isOpen={showCompress}
+        onClose={() => setShowCompress(false)}
+        preventClose={compressing}
+        size="md"
+        title={
+          <span className="text-xs font-semibold text-rust-400 uppercase tracking-wider font-mono">
+            Compress {selected.size} Item(s)
+          </span>
+        }
+        bodyClassName="p-6 font-mono"
+      >
+        <p className="text-xs text-dark-300 mb-4">
+          Selected: {Array.from(selected).slice(0, 3).join(", ")}
+          {selected.size > 3 ? ` and ${selected.size - 3} more` : ""}
+        </p>
 
-            <label className="block text-xs text-dark-300 mb-1">Archive Format:</label>
-            <div className="flex gap-2 mb-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setCompressFormat("zip");
-                  setCompressName((prev) => prev.replace(/\.tar\.gz$/, ".zip"));
-                }}
-                className={`flex-1 py-1.5 rounded text-xs font-medium transition-colors ${
-                  compressFormat === "zip"
-                    ? "bg-rust-500 text-white"
-                    : "bg-dark-700 text-dark-200 hover:bg-dark-600"
-                }`}
-              >
-                .zip (Standard)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCompressFormat("tar.gz");
-                  setCompressName((prev) => prev.replace(/\.zip$/, ".tar.gz"));
-                }}
-                className={`flex-1 py-1.5 rounded text-xs font-medium transition-colors ${
-                  compressFormat === "tar.gz"
-                    ? "bg-rust-500 text-white"
-                    : "bg-dark-700 text-dark-200 hover:bg-dark-600"
-                }`}
-              >
-                .tar.gz (Gzipped)
-              </button>
-            </div>
-
-            <label className="block text-xs text-dark-300 mb-1">Archive File Name:</label>
-            <input
-              type="text"
-              value={compressName}
-              onChange={(e) => setCompressName(e.target.value)}
-              className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 mb-4"
-            />
-
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setShowCompress(false)}
-                disabled={compressing}
-                className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleCompress}
-                disabled={compressing || !compressName.trim()}
-                className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50 flex items-center gap-1.5"
-              >
-                {compressing ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    Compressing...
-                  </>
-                ) : (
-                  "Compress"
-                )}
-              </button>
-            </div>
-          </div>
+        <span className="block text-xs text-dark-300 mb-1">Archive Format:</span>
+        <div className="flex gap-2 mb-4">
+          <button
+            type="button"
+            onClick={() => {
+              setCompressFormat("zip");
+              setCompressName((prev) => prev.replace(/\.tar\.gz$/, ".zip"));
+            }}
+            className={`flex-1 py-1.5 rounded text-xs font-medium transition-colors ${
+              compressFormat === "zip"
+                ? "bg-rust-500 text-white"
+                : "bg-dark-700 text-dark-200 hover:bg-dark-600"
+            }`}
+          >
+            .zip (Standard)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCompressFormat("tar.gz");
+              setCompressName((prev) => prev.replace(/\.zip$/, ".tar.gz"));
+            }}
+            className={`flex-1 py-1.5 rounded text-xs font-medium transition-colors ${
+              compressFormat === "tar.gz"
+                ? "bg-rust-500 text-white"
+                : "bg-dark-700 text-dark-200 hover:bg-dark-600"
+            }`}
+          >
+            .tar.gz (Gzipped)
+          </button>
         </div>
-      )}
+
+        <label htmlFor="files-compress-name" className="block text-xs text-dark-300 mb-1">Archive File Name:</label>
+        <input
+          id="files-compress-name"
+          type="text"
+          value={compressName}
+          onChange={(e) => setCompressName(e.target.value)}
+          className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 mb-4"
+        />
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setShowCompress(false)}
+            disabled={compressing}
+            className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleCompress}
+            disabled={compressing || !compressName.trim()}
+            className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50 flex items-center gap-1.5"
+          >
+            {compressing ? (
+              <>
+                <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                Compressing...
+              </>
+            ) : (
+              "Compress"
+            )}
+          </button>
+        </div>
+      </Modal>
 
       {/* Copy / Move Modal */}
-      {copyMoveAction && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 dp-modal-overlay">
-          <div className="bg-dark-800 rounded-lg shadow-2xl p-6 w-[450px] border border-dark-600 dp-modal animate-fade-in font-mono">
-            <h3 className="text-xs font-semibold text-dark-100 uppercase tracking-wider mb-2">
-              {copyMoveAction === "copy" ? "Copy" : "Move"} {selected.size} Item(s)
-            </h3>
-            <p className="text-xs text-dark-300 mb-4">
-              Destination directory (relative to site root):
-            </p>
+      <Modal
+        isOpen={Boolean(copyMoveAction)}
+        onClose={() => setCopyMoveAction(null)}
+        preventClose={copyMoveLoading}
+        size="md"
+        title={
+          <span className="text-xs font-semibold text-dark-100 uppercase tracking-wider font-mono">
+            {copyMoveAction === "copy" ? "Copy" : "Move"} {selected.size} Item(s)
+          </span>
+        }
+        bodyClassName="p-6 font-mono"
+      >
+        <label htmlFor="files-copymove-dest" className="block text-xs text-dark-300 mb-4">
+          Destination directory (relative to site root):
+        </label>
 
-            <input
-              type="text"
-              value={copyMoveDestination}
-              onChange={(e) => setCopyMoveDestination(e.target.value)}
-              placeholder="e.g. public/backup or ."
-              className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 mb-4"
-            />
+        <input
+          id="files-copymove-dest"
+          type="text"
+          value={copyMoveDestination}
+          onChange={(e) => setCopyMoveDestination(e.target.value)}
+          placeholder="e.g. public/backup or ."
+          className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 mb-4"
+        />
 
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setCopyMoveAction(null)}
-                disabled={copyMoveLoading}
-                className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleCopyMove}
-                disabled={copyMoveLoading}
-                className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50 flex items-center gap-1.5"
-              >
-                {copyMoveLoading ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    Processing...
-                  </>
-                ) : (
-                  copyMoveAction === "copy" ? "Copy Here" : "Move Here"
-                )}
-              </button>
-            </div>
-          </div>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setCopyMoveAction(null)}
+            disabled={copyMoveLoading}
+            className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleCopyMove}
+            disabled={copyMoveLoading}
+            className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50 flex items-center gap-1.5"
+          >
+            {copyMoveLoading ? (
+              <>
+                <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                Processing...
+              </>
+            ) : (
+              copyMoveAction === "copy" ? "Copy Here" : "Move Here"
+            )}
+          </button>
         </div>
-      )}
+      </Modal>
 
       {/* Chmod Modal */}
-      {chmodTarget && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 dp-modal-overlay">
-          <div className="bg-dark-800 rounded-lg shadow-2xl p-6 w-96 border border-dark-600 dp-modal animate-fade-in font-mono">
-            <h3 className="text-xs font-semibold text-dark-100 uppercase tracking-wider mb-2">
-              Change Permissions
-            </h3>
-            <p className="text-xs text-dark-300 mb-4 truncate">
-              Target: <span className="text-dark-100 font-semibold">{chmodTarget}</span>
-            </p>
+      <Modal
+        isOpen={Boolean(chmodTarget)}
+        onClose={() => setChmodTarget(null)}
+        preventClose={chmodLoading}
+        size="sm"
+        title={
+          <span className="text-xs font-semibold text-dark-100 uppercase tracking-wider font-mono">
+            Change Permissions
+          </span>
+        }
+        bodyClassName="p-6 font-mono"
+      >
+        <p className="text-xs text-dark-300 mb-4 truncate">
+          Target: <span className="text-dark-100 font-semibold">{chmodTarget}</span>
+        </p>
 
-            <label className="block text-xs text-dark-300 mb-1">Octal Mode (e.g. 0755, 0644):</label>
-            <input
-              type="text"
-              value={chmodMode}
-              onChange={(e) => setChmodMode(e.target.value)}
-              className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 mb-3"
-            />
+        <label htmlFor="files-chmod-mode" className="block text-xs text-dark-300 mb-1">Octal Mode (e.g. 0755, 0644):</label>
+        <input
+          id="files-chmod-mode"
+          type="text"
+          value={chmodMode}
+          onChange={(e) => setChmodMode(e.target.value)}
+          className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 mb-3"
+        />
 
-            <div className="grid grid-cols-2 gap-1.5 mb-4 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setChmodMode("0755")}
-                className="py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
-              >
-                0755 (Standard Dir)
-              </button>
-              <button
-                type="button"
-                onClick={() => setChmodMode("0644")}
-                className="py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
-              >
-                0644 (Standard File)
-              </button>
-              <button
-                type="button"
-                onClick={() => setChmodMode("0640")}
-                className="py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
-              >
-                0640 (Protected Config)
-              </button>
-              <button
-                type="button"
-                onClick={() => setChmodMode("0777")}
-                className="py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-warn-400 text-center"
-              >
-                0777 (Full Access)
-              </button>
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-dark-300 mb-4 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={chmodRecursive}
-                onChange={(e) => setChmodRecursive(e.target.checked)}
-                className="rounded border-dark-500 bg-dark-700 text-rust-500"
-              />
-              Apply recursively (-R) to all subitems
-            </label>
-
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setChmodTarget(null)}
-                disabled={chmodLoading}
-                className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleChmod}
-                disabled={chmodLoading}
-                className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50"
-              >
-                {chmodLoading ? "Applying..." : "Apply Permissions"}
-              </button>
-            </div>
-          </div>
+        <div className="grid grid-cols-2 gap-1.5 mb-4 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setChmodMode("0755")}
+            className="py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
+          >
+            0755 (Standard Dir)
+          </button>
+          <button
+            type="button"
+            onClick={() => setChmodMode("0644")}
+            className="py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
+          >
+            0644 (Standard File)
+          </button>
+          <button
+            type="button"
+            onClick={() => setChmodMode("0640")}
+            className="py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
+          >
+            0640 (Protected Config)
+          </button>
+          <button
+            type="button"
+            onClick={() => setChmodMode("0777")}
+            className="py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-warn-400 text-center"
+          >
+            0777 (Full Access)
+          </button>
         </div>
-      )}
+
+        <label className="flex items-center gap-2 text-xs text-dark-300 mb-4 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={chmodRecursive}
+            onChange={(e) => setChmodRecursive(e.target.checked)}
+            className="rounded border-dark-500 bg-dark-700 text-rust-500"
+          />
+          Apply recursively (-R) to all subitems
+        </label>
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setChmodTarget(null)}
+            disabled={chmodLoading}
+            className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleChmod}
+            disabled={chmodLoading}
+            className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50"
+          >
+            {chmodLoading ? "Applying..." : "Apply Permissions"}
+          </button>
+        </div>
+      </Modal>
 
       {/* Chown Modal */}
-      {chownTarget && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 dp-modal-overlay">
-          <div className="bg-dark-800 rounded-lg shadow-2xl p-6 w-96 border border-dark-600 dp-modal animate-fade-in font-mono">
-            <h3 className="text-xs font-semibold text-dark-100 uppercase tracking-wider mb-2">
-              Change Ownership
-            </h3>
-            <p className="text-xs text-dark-300 mb-4 truncate">
-              Target: <span className="text-dark-100 font-semibold">{chownTarget}</span>
-            </p>
+      <Modal
+        isOpen={Boolean(chownTarget)}
+        onClose={() => setChownTarget(null)}
+        preventClose={chownLoading}
+        size="sm"
+        title={
+          <span className="text-xs font-semibold text-dark-100 uppercase tracking-wider font-mono">
+            Change Ownership
+          </span>
+        }
+        bodyClassName="p-6 font-mono"
+      >
+        <p className="text-xs text-dark-300 mb-4 truncate">
+          Target: <span className="text-dark-100 font-semibold">{chownTarget}</span>
+        </p>
 
-            <label className="block text-xs text-dark-300 mb-1">User:Group (e.g. www-data:www-data):</label>
-            <input
-              type="text"
-              value={chownOwner}
-              onChange={(e) => setChownOwner(e.target.value)}
-              className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 mb-3"
-            />
+        <label htmlFor="files-chown-owner" className="block text-xs text-dark-300 mb-1">User:Group (e.g. www-data:www-data):</label>
+        <input
+          id="files-chown-owner"
+          type="text"
+          value={chownOwner}
+          onChange={(e) => setChownOwner(e.target.value)}
+          className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500 mb-3"
+        />
 
-            <div className="flex gap-2 mb-4 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setChownOwner("www-data:www-data")}
-                className="flex-1 py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
-              >
-                www-data:www-data (Web)
-              </button>
-              <button
-                type="button"
-                onClick={() => setChownOwner("root:root")}
-                className="flex-1 py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
-              >
-                root:root (System)
-              </button>
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-dark-300 mb-4 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={chownRecursive}
-                onChange={(e) => setChownRecursive(e.target.checked)}
-                className="rounded border-dark-500 bg-dark-700 text-rust-500"
-              />
-              Apply recursively (-R) to all subitems
-            </label>
-
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setChownTarget(null)}
-                disabled={chownLoading}
-                className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleChown}
-                disabled={chownLoading}
-                className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50"
-              >
-                {chownLoading ? "Applying..." : "Apply Ownership"}
-              </button>
-            </div>
-          </div>
+        <div className="flex gap-2 mb-4 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setChownOwner("www-data:www-data")}
+            className="flex-1 py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
+          >
+            www-data:www-data (Web)
+          </button>
+          <button
+            type="button"
+            onClick={() => setChownOwner("root:root")}
+            className="flex-1 py-1 px-2 bg-dark-700 hover:bg-dark-600 rounded text-dark-200 text-center"
+          >
+            root:root (System)
+          </button>
         </div>
-      )}
+
+        <label className="flex items-center gap-2 text-xs text-dark-300 mb-4 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={chownRecursive}
+            onChange={(e) => setChownRecursive(e.target.checked)}
+            className="rounded border-dark-500 bg-dark-700 text-rust-500"
+          />
+          Apply recursively (-R) to all subitems
+        </label>
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setChownTarget(null)}
+            disabled={chownLoading}
+            className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleChown}
+            disabled={chownLoading}
+            className="px-4 py-2 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium disabled:opacity-50"
+          >
+            {chownLoading ? "Applying..." : "Apply Ownership"}
+          </button>
+        </div>
+      </Modal>
 
       {/* Create Modal */}
-      {showCreate && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 dp-modal-overlay">
-          <div className="bg-dark-800 rounded-lg shadow-2xl p-6 w-96 border border-dark-600 dp-modal animate-fade-in font-mono">
-            <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">
-              Create New
-            </h3>
-            <div className="flex gap-2 mb-4">
-              <button
-                type="button"
-                onClick={() => setCreateType("file")}
-                className={`flex-1 py-2 rounded-lg text-xs font-medium transition-colors ${
-                  createType === "file"
-                    ? "bg-rust-500 text-white"
-                    : "bg-dark-700 text-dark-200 hover:bg-dark-600"
-                }`}
-              >
-                File
-              </button>
-              <button
-                type="button"
-                onClick={() => setCreateType("dir")}
-                className={`flex-1 py-2 rounded-lg text-xs font-medium transition-colors ${
-                  createType === "dir"
-                    ? "bg-rust-500 text-white"
-                    : "bg-dark-700 text-dark-200 hover:bg-dark-600"
-                }`}
-              >
-                Folder
-              </button>
-            </div>
-            <input
-              type="text"
-              value={createName}
-              onChange={(e) => setCreateName(e.target.value)}
-              placeholder={createType === "dir" ? "folder-name" : "filename.txt"}
-              className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500"
-              autoFocus
-              onKeyDown={(e) => e.key === "Enter" && handleCreate()}
-            />
-            <div className="flex justify-end gap-2 mt-4">
-              <button
-                onClick={() => {
-                  setShowCreate(false);
-                  setCreateName("");
-                }}
-                disabled={creating}
-                className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleCreate}
-                disabled={creating || !createName.trim()}
-                className="px-4 py-2 bg-rust-500 text-white rounded-lg text-xs font-medium hover:bg-rust-600 disabled:opacity-50"
-              >
-                {creating ? "Creating..." : "Create"}
-              </button>
-            </div>
-          </div>
+      <Modal
+        isOpen={showCreate}
+        onClose={() => {
+          setShowCreate(false);
+          setCreateName("");
+        }}
+        preventClose={creating}
+        size="sm"
+        title={
+          <span className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
+            Create New
+          </span>
+        }
+        bodyClassName="p-6 font-mono"
+      >
+        <div className="flex gap-2 mb-4">
+          <button
+            type="button"
+            onClick={() => setCreateType("file")}
+            className={`flex-1 py-2 rounded-lg text-xs font-medium transition-colors ${
+              createType === "file"
+                ? "bg-rust-500 text-white"
+                : "bg-dark-700 text-dark-200 hover:bg-dark-600"
+            }`}
+          >
+            File
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateType("dir")}
+            className={`flex-1 py-2 rounded-lg text-xs font-medium transition-colors ${
+              createType === "dir"
+                ? "bg-rust-500 text-white"
+                : "bg-dark-700 text-dark-200 hover:bg-dark-600"
+            }`}
+          >
+            Folder
+          </button>
         </div>
-      )}
+        <label htmlFor="files-create-name" className="sr-only">
+          {createType === "dir" ? "Folder name" : "File name"}
+        </label>
+        <input
+          id="files-create-name"
+          type="text"
+          value={createName}
+          onChange={(e) => setCreateName(e.target.value)}
+          placeholder={createType === "dir" ? "folder-name" : "filename.txt"}
+          className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500"
+          autoFocus
+          onKeyDown={(e) => e.key === "Enter" && handleCreate()}
+        />
+        <div className="flex justify-end gap-2 mt-4">
+          <button
+            type="button"
+            onClick={() => {
+              setShowCreate(false);
+              setCreateName("");
+            }}
+            disabled={creating}
+            className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleCreate}
+            disabled={creating || !createName.trim()}
+            className="px-4 py-2 bg-rust-500 text-white rounded-lg text-xs font-medium hover:bg-rust-600 disabled:opacity-50"
+          >
+            {creating ? "Creating..." : "Create"}
+          </button>
+        </div>
+      </Modal>
 
       {/* Rename Modal */}
-      {renaming && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 dp-modal-overlay">
-          <div className="bg-dark-800 rounded-lg shadow-2xl p-6 w-96 border border-dark-600 dp-modal animate-fade-in font-mono">
-            <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">
-              Rename "{renaming}"
-            </h3>
-            <input
-              type="text"
-              value={renameTo}
-              onChange={(e) => setRenameTo(e.target.value)}
-              className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500"
-              autoFocus
-              onKeyDown={(e) => e.key === "Enter" && handleRename()}
-            />
-            <div className="flex justify-end gap-2 mt-4">
-              <button
-                onClick={() => setRenaming(null)}
-                disabled={renamingLoading}
-                className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleRename}
-                disabled={renamingLoading || !renameTo.trim()}
-                className="px-4 py-2 bg-rust-500 text-white rounded-lg text-xs font-medium hover:bg-rust-600 disabled:opacity-50"
-              >
-                {renamingLoading ? "Renaming..." : "Rename"}
-              </button>
-            </div>
-          </div>
+      <Modal
+        isOpen={Boolean(renaming)}
+        onClose={() => setRenaming(null)}
+        preventClose={renamingLoading}
+        size="sm"
+        title={
+          <span className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
+            Rename &quot;{renaming}&quot;
+          </span>
+        }
+        bodyClassName="p-6 font-mono"
+      >
+        <label htmlFor="files-rename-input" className="sr-only">New name</label>
+        <input
+          id="files-rename-input"
+          type="text"
+          value={renameTo}
+          onChange={(e) => setRenameTo(e.target.value)}
+          className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-2 focus:ring-rust-500"
+          autoFocus
+          onKeyDown={(e) => e.key === "Enter" && handleRename()}
+        />
+        <div className="flex justify-end gap-2 mt-4">
+          <button
+            type="button"
+            onClick={() => setRenaming(null)}
+            disabled={renamingLoading}
+            className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleRename}
+            disabled={renamingLoading || !renameTo.trim()}
+            className="px-4 py-2 bg-rust-500 text-white rounded-lg text-xs font-medium hover:bg-rust-600 disabled:opacity-50"
+          >
+            {renamingLoading ? "Renaming..." : "Rename"}
+          </button>
         </div>
-      )}
+      </Modal>
 
       {/* Delete Confirmation Modal */}
-      {deleteTargets.length > 0 && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 dp-modal-overlay">
-          <div className="bg-dark-800 rounded-lg shadow-2xl p-6 w-96 border border-dark-600 dp-modal animate-fade-in font-mono">
-            <h3 className="text-xs font-medium text-danger-400 uppercase font-mono tracking-widest mb-2 flex items-center gap-2">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-              </svg>
-              Delete {deleteTargets.length === 1 ? `"${deleteTargets[0]}"` : `${deleteTargets.length} items`}?
-            </h3>
-            <p className="text-xs text-dark-300 mb-4">
-              This action cannot be undone. Files and directories will be permanently removed.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setDeleteTargets([])}
-                disabled={deleting}
-                className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleDeleteConfirmed}
-                disabled={deleting}
-                className="px-4 py-2 bg-danger-500 text-white rounded-lg text-xs font-medium hover:bg-danger-600 disabled:opacity-50 flex items-center gap-1.5"
-              >
-                {deleting ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    Deleting...
-                  </>
-                ) : (
-                  "Delete Permanently"
-                )}
-              </button>
-            </div>
-          </div>
+      <Modal
+        isOpen={deleteTargets.length > 0}
+        onClose={() => setDeleteTargets([])}
+        preventClose={deleting}
+        role="alertdialog"
+        size="sm"
+        title={
+          <span className="text-xs font-medium text-danger-400 uppercase font-mono tracking-widest flex items-center gap-2">
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+            </svg>
+            Delete {deleteTargets.length === 1 ? `"${deleteTargets[0]}"` : `${deleteTargets.length} items`}?
+          </span>
+        }
+        bodyClassName="p-6 font-mono"
+      >
+        <p className="text-xs text-dark-300 mb-4">
+          This action cannot be undone. Files and directories will be permanently removed.
+        </p>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setDeleteTargets([])}
+            disabled={deleting}
+            className="px-4 py-2 text-xs text-dark-300 hover:text-dark-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleDeleteConfirmed}
+            disabled={deleting}
+            className="px-4 py-2 bg-danger-500 text-white rounded-lg text-xs font-medium hover:bg-danger-600 disabled:opacity-50 flex items-center gap-1.5"
+          >
+            {deleting ? (
+              <>
+                <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                Deleting...
+              </>
+            ) : (
+              "Delete Permanently"
+            )}
+          </button>
         </div>
-      )}
+      </Modal>
       {/* Unsaved Edits Guard */}
       {pendingDiscardAction && (
         <ConfirmDialog

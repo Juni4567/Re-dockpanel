@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { api } from "../api";
+import Modal from "../components/Modal";
 
 interface Policy {
   id: string;
@@ -156,89 +157,95 @@ export default function ContainerPolicies() {
       )}
 
       {/* Policy Form Modal */}
-      {showForm && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" onClick={resetForm}>
-          <div className="bg-dark-800 rounded-lg border border-dark-500 p-6 w-full max-w-lg" onClick={e => e.stopPropagation()}>
-            <h2 className="text-lg font-semibold text-dark-50 mb-4">
-              {editUserId ? "Edit Policy" : "Create Policy"}
-            </h2>
-
-            <div className="space-y-4">
-              {!editUserId && (
-                <div>
-                  <label className="block text-sm text-dark-200 mb-1">User</label>
-                  <select
-                    value={formUserId}
-                    onChange={e => setFormUserId(e.target.value)}
-                    className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
-                  >
-                    <option value="">Select a user...</option>
-                    {usersWithoutPolicy.map(u => (
-                      <option key={u.id} value={u.id}>{u.email} ({u.role})</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm text-dark-200 mb-1">Max Containers</label>
-                  <input
-                    type="number" min={1} max={1000}
-                    value={maxContainers}
-                    onChange={e => setMaxContainers(parseInt(e.target.value) || 1)}
-                    className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm text-dark-200 mb-1">Max Memory (MB)</label>
-                  <input
-                    type="number" min={128} max={1048576}
-                    value={maxMemory}
-                    onChange={e => setMaxMemory(parseInt(e.target.value) || 128)}
-                    className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-sm text-dark-200 mb-1">Max CPU (%)</label>
-                <input
-                  type="number" min={10} max={10000}
-                  value={maxCpu}
-                  onChange={e => setMaxCpu(parseInt(e.target.value) || 10)}
-                  className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
-                />
-                <p className="text-xs text-dark-400 mt-1">100% = 1 CPU core. 400% = 4 cores.</p>
-              </div>
-
-              <div>
-                <label className="block text-sm text-dark-200 mb-1">Allowed Images (comma-separated, optional)</label>
-                <input
-                  type="text"
-                  value={allowedImages}
-                  onChange={e => setAllowedImages(e.target.value)}
-                  className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
-                  placeholder="postgres, redis, nginx (or * for all)"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 mt-6">
-              <button onClick={resetForm} className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors">
-                Cancel
-              </button>
-              <button
-                onClick={handleSave}
-                disabled={saving || (!editUserId && !formUserId)}
-                className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50 transition-colors"
+      <Modal
+        isOpen={showForm}
+        onClose={resetForm}
+        preventClose={saving}
+        size="lg"
+        title={editUserId ? "Edit Policy" : "Create Policy"}
+        bodyClassName="p-6"
+        footer={
+          <>
+            <button type="button" onClick={resetForm} disabled={saving} className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors">
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving || (!editUserId && !formUserId)}
+              className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50 transition-colors"
+            >
+              {saving ? "Saving..." : editUserId ? "Update" : "Create"}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          {!editUserId && (
+            <div>
+              <label htmlFor="policy-user" className="block text-sm text-dark-200 mb-1">User</label>
+              <select
+                id="policy-user"
+                value={formUserId}
+                onChange={e => setFormUserId(e.target.value)}
+                className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
               >
-                {saving ? "Saving..." : editUserId ? "Update" : "Create"}
-              </button>
+                <option value="">Select a user...</option>
+                {usersWithoutPolicy.map(u => (
+                  <option key={u.id} value={u.id}>{u.email} ({u.role})</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="policy-max-containers" className="block text-sm text-dark-200 mb-1">Max Containers</label>
+              <input
+                id="policy-max-containers"
+                type="number" min={1} max={1000}
+                value={maxContainers}
+                onChange={e => setMaxContainers(parseInt(e.target.value) || 1)}
+                className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="policy-max-memory" className="block text-sm text-dark-200 mb-1">Max Memory (MB)</label>
+              <input
+                id="policy-max-memory"
+                type="number" min={128} max={1048576}
+                value={maxMemory}
+                onChange={e => setMaxMemory(parseInt(e.target.value) || 128)}
+                className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
+              />
             </div>
           </div>
+
+          <div>
+            <label htmlFor="policy-max-cpu" className="block text-sm text-dark-200 mb-1">Max CPU (%)</label>
+            <input
+              id="policy-max-cpu"
+              type="number" min={10} max={10000}
+              value={maxCpu}
+              onChange={e => setMaxCpu(parseInt(e.target.value) || 10)}
+              className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
+            />
+            <p className="text-xs text-dark-400 mt-1">100% = 1 CPU core. 400% = 4 cores.</p>
+          </div>
+
+          <div>
+            <label htmlFor="policy-allowed-images" className="block text-sm text-dark-200 mb-1">Allowed Images (comma-separated, optional)</label>
+            <input
+              id="policy-allowed-images"
+              type="text"
+              value={allowedImages}
+              onChange={e => setAllowedImages(e.target.value)}
+              className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm"
+              placeholder="postgres, redis, nginx (or * for all)"
+            />
+          </div>
         </div>
-      )}
+      </Modal>
 
       {unreachableServers > 0 && (
         <div className="px-4 py-2 text-xs text-warn-400 bg-warn-500/10 border border-warn-500/20 rounded-lg">
