@@ -207,7 +207,11 @@ pub fn delete_entry(base_dir: &Path, rel_path: &str) -> Result<(), String> {
 
 fn should_skip_clone_rel_path(rel_unix: &str, name: &str, is_dir: bool, skip_caches: bool) -> bool {
     let lower_name = name.to_ascii_lowercase();
-    if is_dir && (lower_name == ".dockpanel-db" || lower_name == ".dockpanel-backups") {
+    if is_dir
+        && (lower_name == ".dockpanel-db"
+            || lower_name == ".dockpanel-backups"
+            || lower_name == ".dockpanel-blueprints")
+    {
         return true;
     }
     if !skip_caches {
@@ -347,6 +351,7 @@ pub fn should_skip_backup_rel_path(rel_unix: &str, name: &str, is_dir: bool) -> 
                 | ".git"
                 | ".dockpanel-db"
                 | ".dockpanel-backups"
+                | ".dockpanel-blueprints"
                 | ".next"
                 | ".nuxt"
                 | ".cache"

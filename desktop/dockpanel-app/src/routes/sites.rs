@@ -2842,3 +2842,111 @@ pub(crate) async fn site_tunnel_stop_handler(
     .into_response()
 }
 
+pub(crate) async fn site_xdebug_get_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let php_exe = state::find_php_binary_exact(&site.php_version)
+        .or_else(|| state::find_php_binary(Some(&site.php_version)));
+    let installed = php_exe
+        .as_deref()
+        .map(crate::xdebug::is_xdebug_installed_for_php)
+        .unwrap_or(false);
+    let dll_path = php_exe
+        .as_deref()
+        .and_then(crate::xdebug::xdebug_dll_path_for_php)
+        .map(|p| p.to_string_lossy().to_string());
+    Json(serde_json::json!({
+        "mode": site.xdebug_mode,
+        "port": site.xdebug_port,
+        "php_version": site.php_version,
+        "installed": installed,
+        "dll_path": dll_path,
+        "profiles_dir": crate::xdebug::xdebug_profiles_dir(&state.config_dir).to_string_lossy().to_string(),
+    }))
+    .into_response()
+}
+
+pub(crate) async fn site_xdebug_put_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let raw_mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("off");
+    let mode = match crate::xdebug::validate_xdebug_mode(raw_mode) {
+        Ok(m) => m,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
+    };
+    let port = payload
+        .get("port")
+        .and_then(|v| v.as_u64())
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap_or(site.xdebug_port);
+    let auto_install = payload
+        .get("auto_install")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    if mode != "off" && auto_install {
+        let Some(php_exe) = state::find_php_binary_exact(&site.php_version)
+            .or_else(|| state::find_php_binary(Some(&site.php_version)))
+        else {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                format!("PHP {} binary not found; install PHP {} first", site.php_version, site.php_version),
+            );
+        };
+        if !crate::xdebug::is_xdebug_installed_for_php(&php_exe) {
+            if let Err(e) = crate::xdebug::ensure_xdebug_installed(&php_exe).await {
+                return json_err(StatusCode::BAD_GATEWAY, e);
+            }
+        }
+    }
+
+    match state.update_site_xdebug(&site.id, &mode, port) {
+        Ok(updated) => {
+            state.record_event(
+                "xdebug_toggle",
+                "site",
+                &updated.domain,
+                "Xdebug Mode Updated",
+                &format!("Set Xdebug mode to '{}' (port {}) for {}", updated.xdebug_mode, updated.xdebug_port, updated.domain),
+                "info",
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "mode": updated.xdebug_mode,
+                "port": updated.xdebug_port,
+                "installed": true,
+            }))
+            .into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn site_xdebug_vscode_config_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let site_dir = state.site_dir(&site);
+    match crate::xdebug::write_vscode_launch_config(&site_dir, &site.domain, site.xdebug_port) {
+        Ok(path) => Json(serde_json::json!({
+            "ok": true,
+            "path": path.to_string_lossy().to_string(),
+            "port": site.xdebug_port,
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+

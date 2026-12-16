@@ -68,6 +68,18 @@ pub struct LocalSite {
     pub aliases: Vec<String>,
     #[serde(default)]
     pub redirects: Vec<SiteRedirect>,
+    #[serde(default = "default_xdebug_mode")]
+    pub xdebug_mode: String,
+    #[serde(default = "default_xdebug_port")]
+    pub xdebug_port: u16,
+}
+
+fn default_xdebug_mode() -> String {
+    "off".to_string()
+}
+
+fn default_xdebug_port() -> u16 {
+    crate::xdebug::DEFAULT_XDEBUG_PORT
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2937,6 +2949,8 @@ server.listen(port, '127.0.0.1', () => {{
             proxy_port,
             aliases: Vec::new(),
             redirects: Vec::new(),
+            xdebug_mode: default_xdebug_mode(),
+            xdebug_port: default_xdebug_port(),
         };
 
         {
@@ -3201,6 +3215,17 @@ server.listen(port, '127.0.0.1', () => {{
             .unwrap_or_else(|| PathBuf::from(doc_root));
         let effective_doc_root_str = effective_doc_root.to_string_lossy().to_string();
 
+        let (xdebug_mode, xdebug_port) = self
+            .get_site(&clean)
+            .map(|s| (s.xdebug_mode, s.xdebug_port))
+            .unwrap_or_else(|| ("off".to_string(), crate::xdebug::DEFAULT_XDEBUG_PORT));
+        let xdebug_args = crate::xdebug::build_xdebug_php_args(
+            &php_exe,
+            &xdebug_mode,
+            xdebug_port,
+            &crate::xdebug::xdebug_profiles_dir(&self.config_dir),
+        );
+
         let mut spawned_children = Vec::with_capacity(worker_count);
         let mut spawned_ports = Vec::with_capacity(worker_count);
 
@@ -3223,6 +3248,9 @@ server.listen(port, '127.0.0.1', () => {{
                 "-d",
                 "max_execution_time=120",
             ]);
+            if !xdebug_args.is_empty() {
+                cmd.args(&xdebug_args);
+            }
             if let Some(ref sp) = shim_path {
                 cmd.args([
                     "-d",
@@ -4185,6 +4213,40 @@ return false;
 
     pub fn get_active_tunnel_url(&self, domain: &str) -> Option<String> {
         crate::tunnels::get_site_tunnel(self, domain).map(|t| t.public_url)
+    }
+
+    pub fn update_site_xdebug(
+        &self,
+        id_or_domain: &str,
+        mode: &str,
+        port: u16,
+    ) -> Result<LocalSite, String> {
+        let clean_mode = crate::xdebug::validate_xdebug_mode(mode)?;
+        let effective_port = if port == 0 {
+            crate::xdebug::DEFAULT_XDEBUG_PORT
+        } else {
+            port
+        };
+        let updated = {
+            let mut data = self.data.lock().unwrap();
+            let Some(site) = data
+                .sites
+                .iter_mut()
+                .find(|s| s.id == id_or_domain || s.domain.eq_ignore_ascii_case(id_or_domain))
+            else {
+                return Err("Site not found".to_string());
+            };
+            site.xdebug_mode = clean_mode;
+            site.xdebug_port = effective_port;
+            site.updated_at = chrono::Utc::now().to_rfc3339();
+            site.clone()
+        };
+        self.save_data();
+        if updated.status == "active" && updated.runtime == "php" {
+            self.stop_domain_workers(&updated.domain);
+            let _ = self.start_site(&updated.id);
+        }
+        Ok(updated)
     }
 
     pub fn record_event(

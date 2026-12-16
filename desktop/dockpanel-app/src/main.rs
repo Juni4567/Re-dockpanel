@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backups;
+pub mod blueprints;
 mod cleanup;
 mod databases;
 mod downloads;
@@ -20,6 +21,7 @@ mod tray;
 pub mod tunnels;
 mod updater;
 pub mod wordpress;
+pub mod xdebug;
 
 use axum::{
     extract::{Path, State},

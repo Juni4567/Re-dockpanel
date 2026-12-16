@@ -10,6 +10,7 @@ import SiteThumbnail from "../components/SiteThumbnail";
 import type { CloneSiteResponse } from "../components/CloneSiteModal";
 import DesktopSiteActions from "../components/DesktopSiteActions";
 import SiteTunnelCard from "../components/SiteTunnelCard";
+import SiteDevToolsStrip from "../components/SiteDevToolsStrip";
 import { buildSiteExternalUrl } from "../components/PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
 import { useAuth } from "../context/AuthContext";
@@ -1283,9 +1284,12 @@ export default function SiteDetail() {
         }`}>{transferMsg}</div>
       )}
 
-      {/* Desktop Live Preview Tunnel */}
+      {/* Desktop Live Preview Tunnel & Dev Tools (Xdebug / Blueprints) */}
       {desktop && site && (
-        <SiteTunnelCard siteId={site.id} domain={site.domain} />
+        <>
+          <SiteTunnelCard siteId={site.id} domain={site.domain} />
+          <SiteDevToolsStrip siteId={site.id} domain={site.domain} runtime={site.runtime} />
+        </>
       )}
 
       {/* Details */}

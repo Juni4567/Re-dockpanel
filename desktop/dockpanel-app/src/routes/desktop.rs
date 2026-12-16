@@ -1616,3 +1616,113 @@ pub(crate) async fn desktop_sleep_workers_handler(State(state): State<Arc<AppSta
     Json(serde_json::json!({ "ok": true, "slept_sites": slept }))
 }
 
+pub(crate) async fn desktop_list_blueprints_handler(
+    State(state): State<Arc<AppState>>,
+) -> Json<serde_json::Value> {
+    let sites_dir = state.get_default_sites_dir();
+    let list = tokio::task::spawn_blocking(move || crate::blueprints::list_blueprints(&sites_dir))
+        .await
+        .unwrap_or_default();
+    Json(serde_json::json!({ "blueprints": list }))
+}
+
+pub(crate) async fn desktop_create_blueprint_handler(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let site_id = payload
+        .get("site_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let name = payload
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let description = payload
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if site_id.is_empty() || name.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "site_id and name are required");
+    }
+    let st = state.clone();
+    match tokio::task::spawn_blocking(move || {
+        crate::blueprints::create_blueprint_from_site(&st, &site_id, &name, &description)
+    })
+    .await
+    {
+        Ok(Ok(meta)) => {
+            state.record_event(
+                "create_blueprint",
+                "blueprint",
+                &meta.name,
+                "Site Blueprint Saved",
+                &format!("Saved blueprint '{}' from {}", meta.name, meta.source_domain),
+                "success",
+            );
+            (StatusCode::CREATED, Json(meta)).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+pub(crate) async fn desktop_provision_blueprint_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let domain = payload
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let php_override = payload
+        .get("php_version")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    if domain.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "domain is required");
+    }
+    let st = state.clone();
+    let bp_id = id.clone();
+    match tokio::task::spawn_blocking(move || {
+        crate::blueprints::provision_site_from_blueprint(&st, &bp_id, &domain, php_override.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(site)) => {
+            state.record_event(
+                "provision_blueprint",
+                "site",
+                &site.domain,
+                "Site Provisioned from Blueprint",
+                &format!("Created {} from blueprint '{}'", site.domain, id),
+                "success",
+            );
+            (StatusCode::CREATED, Json(site)).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+pub(crate) async fn desktop_delete_blueprint_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let sites_dir = state.get_default_sites_dir();
+    let bp_id = id.clone();
+    match tokio::task::spawn_blocking(move || crate::blueprints::delete_blueprint(&sites_dir, &bp_id)).await {
+        Ok(Ok(())) => Json(serde_json::json!({ "ok": true, "id": id })).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+

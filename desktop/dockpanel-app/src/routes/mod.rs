@@ -410,6 +410,18 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/desktop/sleep-workers", post(desktop_sleep_workers_handler))
         .route("/desktop/clear-cache", post(desktop_clear_cache_handler))
         .route(
+            "/desktop/blueprints",
+            get(desktop_list_blueprints_handler).post(desktop_create_blueprint_handler),
+        )
+        .route(
+            "/desktop/blueprints/{id}",
+            delete(desktop_delete_blueprint_handler),
+        )
+        .route(
+            "/desktop/blueprints/{id}/provision",
+            post(desktop_provision_blueprint_handler),
+        )
+        .route(
             "/sites/{id}/wordpress/import-database",
             post(wordpress_import_database_handler)
                 .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024 * 1024)),
@@ -428,6 +440,14 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/tunnel", get(site_tunnel_status_handler))
         .route("/sites/{id}/tunnel/start", post(site_tunnel_start_handler))
         .route("/sites/{id}/tunnel/stop", post(site_tunnel_stop_handler))
+        .route(
+            "/sites/{id}/xdebug",
+            get(site_xdebug_get_handler).put(site_xdebug_put_handler),
+        )
+        .route(
+            "/sites/{id}/xdebug/vscode-config",
+            post(site_xdebug_vscode_config_handler),
+        )
         .route(
             "/sites/{id}/wordpress/import-log/{job_id}",
             get(|State(s): State<Arc<AppState>>, Path((_id, job_id)): Path<(String, String)>| async move {

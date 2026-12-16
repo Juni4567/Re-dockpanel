@@ -15,6 +15,7 @@ import PhpVersionPicker from "../components/PhpVersionPicker";
 import SiteThumbnail, { warmSiteThumbnailCache } from "../components/SiteThumbnail";
 import SiteFavicon from "../components/SiteFavicon";
 import DesktopSiteActions from "../components/DesktopSiteActions";
+import DesktopBlueprintsCard from "../components/DesktopBlueprintsCard";
 import DiscoveredFoldersPanel, {
   type DiscoveredFolder,
   type FolderImportRequest,
@@ -1172,6 +1173,14 @@ export default function Sites() {
             Scan Again
           </button>
         </div>
+      )}
+
+      {isDesktopApp() && !isClient && (
+        <DesktopBlueprintsCard
+          onProvisioned={() => {
+            fetchSites();
+          }}
+        />
       )}
 
       {isDesktopApp() && !isClient && (

@@ -11,9 +11,9 @@
 - [x] **1B. Modularize `desktop/dockpanel-app/src/main.rs`:** Split the 14,000-line / 223-route monolith into clean domain route modules (`routes/{mod,sites,wordpress,databases,backups,sync,mail,desktop,system}.rs`) with zero API behavior changes.
 
 ## Milestone 2 — Instant Client Sharing, Blueprints & Zero-Config Xdebug
-- [ ] **2A. One-Click Public Preview Tunnels (`cloudflared`):** On-demand verified `cloudflared.exe` Quick Tunnels (`*.trycloudflare.com`), router/PHP dynamic URL rewriting, job-object cleanup, and Site Detail Share Bar + QR code.
-- [ ] **2B. Site Blueprints / Starter Templates:** Save any site (bloat-excluded files + DB dump + metadata) under `<default_sites_dir>\.dockpanel-blueprints\` and scaffold new isolated sites from blueprints with automatic domain/serialized-PHP rewriting.
-- [ ] **2C. Zero-Config Xdebug & Profiling:** Auto-install matching Windows `php_xdebug.dll` per PHP version, per-site `off`/`debug`/`profile`/`develop,debug` `-d` injection (zero overhead when off), and 1-click `.vscode/launch.json` generator.
+- [x] **2A. One-Click Public Preview Tunnels (`cloudflared`):** On-demand verified `cloudflared.exe` Quick Tunnels (`*.trycloudflare.com`), router/PHP dynamic URL rewriting, job-object cleanup, and Site Detail Share Bar + QR code.
+- [x] **2B. Site Blueprints / Starter Templates:** Save any site (bloat-excluded files + DB dump + metadata) under `<default_sites_dir>\.dockpanel-blueprints\` and scaffold new isolated sites from blueprints with automatic domain/serialized-PHP rewriting.
+- [x] **2C. Zero-Config Xdebug & Profiling:** Auto-install matching Windows `php_xdebug.dll` per PHP version, per-site `off`/`debug`/`profile`/`develop,debug` `-d` injection (zero overhead when off), and 1-click `.vscode/launch.json` generator.
 
 ## Milestone 3 — Full-Stack Local Runtime (Redis, Processes, DB Admin & Local Cron)
 - [ ] **3A. Optional Local Redis Service:** Auto-detect existing Memurai/Redis or download verified portable Windows Redis (~4 MB) on demand, loopback-only `--save "" --maxmemory 128mb`, pure-Rust RESP status/flush client, auto-inject `REDIS_HOST`/`REDIS_PORT`.
