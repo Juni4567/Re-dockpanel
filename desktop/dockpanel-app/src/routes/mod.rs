@@ -505,6 +505,18 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
             }),
         )
         .route(
+            "/sites/{id}/sync/diff",
+            post(|State(s): State<Arc<AppState>>, Path(id): Path<String>, Json(req): Json<live_sync::SyncRequest>| async move {
+                match live_sync::execute_diff(s, &id, &req).await {
+                    Ok(report) => (StatusCode::OK, Json(serde_json::to_value(report).unwrap())).into_response(),
+                    Err((code, msg)) => {
+                        let st = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+                        json_err(st, msg)
+                    }
+                }
+            }),
+        )
+        .route(
             "/sites/{id}/sync/push",
             post(|State(s): State<Arc<AppState>>, Path(id): Path<String>, Json(req): Json<live_sync::SyncRequest>| async move {
                 match live_sync::execute_push(s, &id, &req).await {

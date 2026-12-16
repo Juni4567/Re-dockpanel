@@ -53,7 +53,28 @@ pub struct PreflightCheckResponse {
     pub can_pull: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+pub const WOOCOMMERCE_SAFE_EXCLUDE_TABLES: &[&str] = &[
+    "wp_woocommerce_order_items",
+    "wp_woocommerce_order_itemmeta",
+    "wp_wc_orders",
+    "wp_wc_order_addresses",
+    "wp_wc_order_operational_data",
+    "wp_wc_order_stats",
+    "wp_wc_customer_lookup",
+    "wp_wc_sessions",
+    "wp_users",
+    "wp_usermeta",
+    "wp_comments",
+    "wp_commentmeta",
+    "wp_actionscheduler_actions",
+    "wp_actionscheduler_logs",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncRequest {
     pub remote_url: String,
     pub api_token: String,
@@ -65,6 +86,38 @@ pub struct SyncRequest {
     pub dry_run: bool,
     #[serde(default)]
     pub remote_site_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub delta_mode: bool,
+    #[serde(default)]
+    pub exclude_uploads: bool,
+    #[serde(default)]
+    pub woocommerce_safe: bool,
+    #[serde(default)]
+    pub exclude_tables: Vec<String>,
+    #[serde(default)]
+    pub direction: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ManifestFileEntry {
+    pub size: u64,
+    #[serde(default)]
+    pub mtime: i64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncDiffReport {
+    pub direction: String,
+    pub remote_domain: String,
+    pub delta_supported: bool,
+    pub files_to_add: Vec<String>,
+    pub files_to_update: Vec<String>,
+    pub files_to_delete: Vec<String>,
+    pub bytes_to_transfer: u64,
+    pub total_local_files: usize,
+    pub total_remote_files: usize,
+    pub excluded_tables: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -855,6 +908,18 @@ try {
 }
 
 fn should_exclude_from_push(root: &Path, path: &Path, rel_slash: &str, name: &str, skip_wp_config: bool, has_local_sqlite: bool) -> bool {
+    should_exclude_from_push_ex(root, path, rel_slash, name, skip_wp_config, has_local_sqlite, false)
+}
+
+fn should_exclude_from_push_ex(
+    root: &Path,
+    path: &Path,
+    rel_slash: &str,
+    name: &str,
+    skip_wp_config: bool,
+    has_local_sqlite: bool,
+    exclude_uploads: bool,
+) -> bool {
     let lower_name = name.to_ascii_lowercase();
     let lower_rel = rel_slash.to_ascii_lowercase();
     if matches!(
@@ -879,6 +944,9 @@ fn should_exclude_from_push(root: &Path, path: &Path, rel_slash: &str, name: &st
     {
         return true;
     }
+    if exclude_uploads && (lower_rel == "wp-content/uploads" || lower_rel.starts_with("wp-content/uploads/")) {
+        return true;
+    }
     // Never push local WordPress SQLite drop-in onto a remote MariaDB server.
     if has_local_sqlite && lower_rel == "wp-content/db.php" {
         return true;
@@ -886,9 +954,379 @@ fn should_exclude_from_push(root: &Path, path: &Path, rel_slash: &str, name: &st
     false
 }
 
+pub fn effective_excluded_tables(req: &SyncRequest) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    if req.woocommerce_safe {
+        for t in WOOCOMMERCE_SAFE_EXCLUDE_TABLES {
+            set.insert((*t).to_string());
+        }
+    }
+    for raw in &req.exclude_tables {
+        let clean = raw.trim();
+        if !clean.is_empty()
+            && clean.len() <= 64
+            && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            set.insert(clean.to_string());
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Filters out DDL/DML statements targeting any table in `excluded_tables` from a SQL dump
+/// so live production tables (e.g. WooCommerce orders/users/comments) are never overwritten.
+pub fn filter_sql_excluded_tables(sql: &str, excluded_tables: &[String]) -> String {
+    if excluded_tables.is_empty() {
+        return sql.to_string();
+    }
+    let lower_set: std::collections::HashSet<String> = excluded_tables
+        .iter()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if lower_set.is_empty() {
+        return sql.to_string();
+    }
+
+    let extract_table_name = |line: &str| -> Option<String> {
+        let trimmed = line.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        let rest = if upper.starts_with("DROP TABLE") {
+            let after = trimmed[10..].trim_start();
+            if after.to_ascii_uppercase().starts_with("IF EXISTS") {
+                after[9..].trim_start()
+            } else {
+                after
+            }
+        } else if upper.starts_with("CREATE TABLE") {
+            let after = trimmed[12..].trim_start();
+            if after.to_ascii_uppercase().starts_with("IF NOT EXISTS") {
+                after[13..].trim_start()
+            } else {
+                after
+            }
+        } else if upper.starts_with("INSERT INTO") {
+            trimmed[11..].trim_start()
+        } else if upper.starts_with("INSERT IGNORE INTO") {
+            trimmed[18..].trim_start()
+        } else if upper.starts_with("REPLACE INTO") {
+            trimmed[12..].trim_start()
+        } else if upper.starts_with("LOCK TABLES") {
+            trimmed[11..].trim_start()
+        } else if upper.starts_with("ALTER TABLE") {
+            trimmed[11..].trim_start()
+        } else {
+            return None;
+        };
+        let token = rest
+            .split(|c: char| c.is_whitespace() || c == '(' || c == ';')
+            .next()
+            .unwrap_or("")
+            .trim_matches('`')
+            .trim_matches('"');
+        if token.is_empty() {
+            None
+        } else {
+            Some(token.to_ascii_lowercase())
+        }
+    };
+
+    let mut out = String::with_capacity(sql.len());
+    let mut skipping_until_semicolon = false;
+    let mut skipping_locked_table = false;
+
+    for line in sql.lines() {
+        let trimmed = line.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        if skipping_until_semicolon {
+            if trimmed.ends_with(';') {
+                skipping_until_semicolon = false;
+            }
+            continue;
+        }
+        if skipping_locked_table {
+            if upper.starts_with("UNLOCK TABLES") {
+                skipping_locked_table = false;
+            }
+            continue;
+        }
+        if let Some(tbl) = extract_table_name(trimmed) {
+            if lower_set.contains(&tbl) {
+                if upper.starts_with("LOCK TABLES") {
+                    skipping_locked_table = true;
+                } else if !trimmed.ends_with(';') {
+                    skipping_until_semicolon = true;
+                }
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+pub fn compute_local_file_manifest(
+    site_dir: &Path,
+    exclude_uploads: bool,
+) -> Result<std::collections::HashMap<String, ManifestFileEntry>, String> {
+    use sha2::{Digest, Sha256};
+
+    let mut map = std::collections::HashMap::new();
+    if !site_dir.is_dir() {
+        return Ok(map);
+    }
+    let has_local_sqlite = site_dir.join("wp-content").join("database").join(".ht.sqlite").is_file();
+
+    fn walk(
+        root: &Path,
+        cur: &Path,
+        has_local_sqlite: bool,
+        exclude_uploads: bool,
+        out: &mut std::collections::HashMap<String, ManifestFileEntry>,
+    ) -> Result<(), String> {
+        for entry in fs::read_dir(cur).map_err(|e| e.to_string())?.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let rel = p
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if should_exclude_from_push_ex(root, &p, &rel, &name, true, has_local_sqlite, exclude_uploads) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                walk(root, &p, has_local_sqlite, exclude_uploads, out)?;
+            } else if meta.is_file() {
+                let mut hasher = Sha256::new();
+                if let Ok(mut f) = fs::File::open(&p) {
+                    let mut buf = [0u8; 65536];
+                    while let Ok(n) = f.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        hasher.update(&buf[..n]);
+                    }
+                }
+                let sha256 = hex::encode(hasher.finalize());
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                out.insert(
+                    rel,
+                    ManifestFileEntry {
+                        size: meta.len(),
+                        mtime,
+                        sha256,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    walk(site_dir, site_dir, has_local_sqlite, exclude_uploads, &mut map)?;
+    Ok(map)
+}
+
+pub fn compute_manifest_diff(
+    source: &std::collections::HashMap<String, ManifestFileEntry>,
+    target: &std::collections::HashMap<String, ManifestFileEntry>,
+    direction: &str,
+    remote_domain: &str,
+    total_local_files: usize,
+    total_remote_files: usize,
+    excluded_tables: Vec<String>,
+) -> SyncDiffReport {
+    let mut files_to_add = Vec::new();
+    let mut files_to_update = Vec::new();
+    let mut files_to_delete = Vec::new();
+    let mut bytes_to_transfer = 0u64;
+
+    for (path, src_entry) in source {
+        match target.get(path) {
+            None => {
+                files_to_add.push(path.clone());
+                bytes_to_transfer = bytes_to_transfer.saturating_add(src_entry.size);
+            }
+            Some(tgt_entry) => {
+                if src_entry.sha256 != tgt_entry.sha256 || src_entry.size != tgt_entry.size {
+                    files_to_update.push(path.clone());
+                    bytes_to_transfer = bytes_to_transfer.saturating_add(src_entry.size);
+                }
+            }
+        }
+    }
+    for path in target.keys() {
+        if !source.contains_key(path) {
+            files_to_delete.push(path.clone());
+        }
+    }
+
+    files_to_add.sort();
+    files_to_update.sort();
+    files_to_delete.sort();
+
+    SyncDiffReport {
+        direction: direction.to_string(),
+        remote_domain: remote_domain.to_string(),
+        delta_supported: true,
+        files_to_add,
+        files_to_update,
+        files_to_delete,
+        bytes_to_transfer,
+        total_local_files,
+        total_remote_files,
+        excluded_tables,
+    }
+}
+
+fn collect_delta_zip_to_file(
+    site_dir: &Path,
+    rel_paths: &[String],
+    dest_zip: &Path,
+) -> Result<u64, String> {
+    let file = fs::File::create(dest_zip).map_err(|e| e.to_string())?;
+    let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for rel in rel_paths {
+        let p = site_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if p.is_file() {
+            writer.start_file(rel, opts).map_err(|e| e.to_string())?;
+            let mut src = fs::File::open(&p).map_err(|e| e.to_string())?;
+            std::io::copy(&mut src, &mut writer).map_err(|e| e.to_string())?;
+        }
+    }
+    let mut inner = writer.finish().map_err(|e| e.to_string())?;
+    inner.flush().map_err(|e| e.to_string())?;
+    Ok(fs::metadata(dest_zip).map(|m| m.len()).unwrap_or(0))
+}
+
+async fn fetch_remote_manifest(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    remote_site_id: &str,
+    exclude_uploads: bool,
+) -> Option<std::collections::HashMap<String, ManifestFileEntry>> {
+    let res = client
+        .post(format!("{base_url}/api/sites/{remote_site_id}/files/manifest"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({ "exclude_uploads": exclude_uploads }))
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = res.json().await.ok()?;
+    let files_val = body.get("files")?;
+    serde_json::from_value(files_val.clone()).ok()
+}
+
+/// Computes a dry-run diff report comparing local and remote site file manifests plus excluded DB tables.
+pub async fn execute_diff(
+    state: Arc<AppState>,
+    site_id: &str,
+    req: &SyncRequest,
+) -> Result<SyncDiffReport, (u16, String)> {
+    let site = state
+        .get_site(site_id)
+        .ok_or((404, "Site not found".to_string()))?;
+    let local_domain = site.domain.clone();
+    let site_dir = state.site_dir(&site);
+    let direction = req.direction.as_deref().unwrap_or("push");
+    let excluded_tables = effective_excluded_tables(req);
+
+    let preflight = check_preflight(
+        &PreflightCheckRequest {
+            remote_url: req.remote_url.clone(),
+            api_token: req.api_token.clone(),
+            remote_site_id: req.remote_site_id.clone(),
+        },
+        Some(&local_domain),
+    )
+    .await;
+    if !preflight.success {
+        return Err((400, format!("Preflight check failed: {}", preflight.message)));
+    }
+    let remote_site_id = req
+        .remote_site_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or(preflight.remote_site_id.clone())
+        .ok_or((400, "No matching remote site found".to_string()))?;
+    let remote_domain = preflight.remote_domain.unwrap_or_else(|| local_domain.clone());
+
+    let sd_clone = site_dir.clone();
+    let ex_up = req.exclude_uploads;
+    let local_manifest = tokio::task::spawn_blocking(move || compute_local_file_manifest(&sd_clone, ex_up))
+        .await
+        .map_err(|e| (500, e.to_string()))?
+        .map_err(|e| (500, e))?;
+
+    let base_url = req.remote_url.trim().trim_end_matches('/');
+    let token = req.api_token.trim();
+    let client = build_http_client(120);
+    let Some(remote_manifest) =
+        fetch_remote_manifest(&client, base_url, token, &remote_site_id, req.exclude_uploads).await
+    else {
+        return Ok(SyncDiffReport {
+            direction: direction.to_string(),
+            remote_domain,
+            delta_supported: false,
+            files_to_add: Vec::new(),
+            files_to_update: Vec::new(),
+            files_to_delete: Vec::new(),
+            bytes_to_transfer: 0,
+            total_local_files: local_manifest.len(),
+            total_remote_files: 0,
+            excluded_tables,
+        });
+    };
+
+    let report = if direction.eq_ignore_ascii_case("pull") {
+        compute_manifest_diff(
+            &remote_manifest,
+            &local_manifest,
+            "pull",
+            &remote_domain,
+            local_manifest.len(),
+            remote_manifest.len(),
+            excluded_tables,
+        )
+    } else {
+        compute_manifest_diff(
+            &local_manifest,
+            &remote_manifest,
+            "push",
+            &remote_domain,
+            local_manifest.len(),
+            remote_manifest.len(),
+            excluded_tables,
+        )
+    };
+    Ok(report)
+}
+
 /// Streams `site_dir` into a disk-backed ZIP file at `dest_zip` with Push exclusions
 /// and chunked `std::io::copy` so large sites never buffer every file in RAM.
-fn collect_zip_to_file(site_dir: &Path, dest_zip: &Path, skip_wp_config: bool) -> Result<u64, String> {
+fn collect_zip_to_file_ex(
+    site_dir: &Path,
+    dest_zip: &Path,
+    skip_wp_config: bool,
+    exclude_uploads: bool,
+) -> Result<u64, String> {
     let file = fs::File::create(dest_zip).map_err(|e| e.to_string())?;
     let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(file));
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -901,6 +1339,7 @@ fn collect_zip_to_file(site_dir: &Path, dest_zip: &Path, skip_wp_config: bool) -
         opts: SimpleFileOptions,
         skip_wp_config: bool,
         has_local_sqlite: bool,
+        exclude_uploads: bool,
     ) -> Result<(), String> {
         let entries = fs::read_dir(current).map_err(|e| e.to_string())?;
         for entry in entries.flatten() {
@@ -911,14 +1350,14 @@ fn collect_zip_to_file(site_dir: &Path, dest_zip: &Path, skip_wp_config: bool) -
                 .map_err(|e| e.to_string())?
                 .to_string_lossy()
                 .replace('\\', "/");
-            if should_exclude_from_push(root, &path, &rel, &name, skip_wp_config, has_local_sqlite) {
+            if should_exclude_from_push_ex(root, &path, &rel, &name, skip_wp_config, has_local_sqlite, exclude_uploads) {
                 continue;
             }
             if path.is_dir() {
                 writer
                     .add_directory(format!("{rel}/"), opts)
                     .map_err(|e| e.to_string())?;
-                walk_dir(root, &path, writer, opts, skip_wp_config, has_local_sqlite)?;
+                walk_dir(root, &path, writer, opts, skip_wp_config, has_local_sqlite, exclude_uploads)?;
             } else if path.is_file() {
                 writer.start_file(&rel, opts).map_err(|e| e.to_string())?;
                 let mut src = fs::File::open(&path).map_err(|e| e.to_string())?;
@@ -928,7 +1367,7 @@ fn collect_zip_to_file(site_dir: &Path, dest_zip: &Path, skip_wp_config: bool) -
         Ok(())
     }
 
-    walk_dir(site_dir, site_dir, &mut writer, opts, skip_wp_config, has_local_sqlite)?;
+    walk_dir(site_dir, site_dir, &mut writer, opts, skip_wp_config, has_local_sqlite, exclude_uploads)?;
     let mut inner = writer.finish().map_err(|e| e.to_string())?;
     inner.flush().map_err(|e| e.to_string())?;
     Ok(fs::metadata(dest_zip).map(|m| m.len()).unwrap_or(0))
@@ -1121,6 +1560,37 @@ pub async fn execute_pull(
         message: Some(format!("Connected to {} ({})", remote_domain, remote_site_id)),
     }];
 
+    // Automatic local pre-sync rollback snapshot before mutating local DB or files
+    let snap_sites_dir = state.get_default_sites_dir();
+    let snap_site_dir = site_dir.clone();
+    let snap_domain = local_domain.clone();
+    let snap_mdb = state.get_mariadb_port();
+    let snap_keep = state
+        .get_settings()
+        .get("backup_retention_count")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(crate::backups::DEFAULT_BACKUP_RETENTION_COUNT);
+    if let Ok(Ok((entry, _))) = tokio::task::spawn_blocking(move || {
+        crate::backups::create_archive_for_sites_dir(
+            &snap_sites_dir,
+            &snap_site_dir,
+            &snap_domain,
+            snap_mdb,
+            snap_keep,
+        )
+    })
+    .await
+    {
+        progress.push(SyncProgress {
+            step: "local_snapshot".into(),
+            label: "Created local pre-sync rollback snapshot".into(),
+            status: "done".into(),
+            message: Some(entry.filename),
+        });
+    }
+
+    let excluded_tables = effective_excluded_tables(req);
+
     if req.sync_db {
         let r_db_id = resolve_remote_database(&client, base_url, token, &remote_site_id, &remote_domain)
             .await
@@ -1132,6 +1602,7 @@ pub async fn execute_pull(
         let export_res = client
             .post(format!("{base_url}/api/databases/{r_db_id}/export"))
             .header("Authorization", format!("Bearer {token}"))
+            .json(&serde_json::json!({ "exclude_tables": excluded_tables }))
             .send()
             .await
             .map_err(|e| (502, format!("Failed triggering remote DB export: {e}")))?;
@@ -1185,7 +1656,8 @@ pub async fn execute_pull(
             message: Some(format!("Fetched {} ({} bytes)", filename, raw_sql.len())),
         });
 
-        let rewritten_sql = rewrite_domains(&raw_sql, &remote_domain, &local_domain);
+        let filtered_sql = filter_sql_excluded_tables(&raw_sql, &excluded_tables);
+        let rewritten_sql = rewrite_domains(&filtered_sql, &remote_domain, &local_domain);
         progress.push(SyncProgress {
             step: "domain_rewrite".into(),
             label: "Rewrote URLs & serialized PHP metadata".into(),
@@ -1231,34 +1703,105 @@ pub async fn execute_pull(
     if req.sync_files {
         crate::cleanup::preflight_disk_space(&site_dir, 250 * 1024 * 1024, "Live Sync file pull")
             .map_err(|e| (507, e))?;
-        let temp_archive = ".dockpanel_sync_pull.zip";
-        let comp_res = client
-            .post(format!("{base_url}/api/sites/{remote_site_id}/files/compress"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&serde_json::json!({
-                "sources": ["."],
-                "destination": temp_archive,
-                "format": "zip"
-            }))
-            .send()
-            .await
-            .map_err(|e| (502, format!("Failed compressing remote site files: {e}")))?;
-        if !comp_res.status().is_success() {
-            return Err((
-                502,
-                format!("Remote file compression failed (HTTP {})", comp_res.status()),
-            ));
+
+        let mut delta_sources: Option<Vec<String>> = None;
+        if req.delta_mode {
+            if let Some(remote_manifest) =
+                fetch_remote_manifest(&client, base_url, token, &remote_site_id, req.exclude_uploads).await
+            {
+                let sd_cl = site_dir.clone();
+                let ex_up = req.exclude_uploads;
+                if let Ok(Ok(local_manifest)) =
+                    tokio::task::spawn_blocking(move || compute_local_file_manifest(&sd_cl, ex_up)).await
+                {
+                    let diff = compute_manifest_diff(
+                        &remote_manifest,
+                        &local_manifest,
+                        "pull",
+                        &remote_domain,
+                        local_manifest.len(),
+                        remote_manifest.len(),
+                        Vec::new(),
+                    );
+                    let mut changed = diff.files_to_add;
+                    changed.extend(diff.files_to_update);
+                    if changed.len() <= 2000 {
+                        delta_sources = Some(changed);
+                    }
+                }
+            }
         }
 
-        let mut dl_res = client
-            .get(format!(
-                "{base_url}/api/sites/{remote_site_id}/files/download?path={temp_archive}"
-            ))
-            .header("Authorization", format!("Bearer {token}"))
-            .send()
-            .await
-            .map_err(|e| (502, format!("Failed downloading remote files archive: {e}")))?;
-        if !dl_res.status().is_success() {
+        if let Some(ref changed) = delta_sources {
+            if changed.is_empty() {
+                progress.push(SyncProgress {
+                    step: "file_sync".into(),
+                    label: "Files already in sync (delta check)".into(),
+                    status: "done".into(),
+                    message: Some("0 changed files — skipped download".into()),
+                });
+            }
+        }
+
+        let need_transfer = delta_sources.as_ref().map(|v| !v.is_empty()).unwrap_or(true);
+        if need_transfer {
+            let sources_payload: Vec<String> = delta_sources.clone().unwrap_or_else(|| vec![".".to_string()]);
+            let temp_archive = ".dockpanel_sync_pull.zip";
+            let comp_res = client
+                .post(format!("{base_url}/api/sites/{remote_site_id}/files/compress"))
+                .header("Authorization", format!("Bearer {token}"))
+                .json(&serde_json::json!({
+                    "sources": sources_payload,
+                    "destination": temp_archive,
+                    "format": "zip"
+                }))
+                .send()
+                .await
+                .map_err(|e| (502, format!("Failed compressing remote site files: {e}")))?;
+            if !comp_res.status().is_success() {
+                return Err((
+                    502,
+                    format!("Remote file compression failed (HTTP {})", comp_res.status()),
+                ));
+            }
+
+            let mut dl_res = client
+                .get(format!(
+                    "{base_url}/api/sites/{remote_site_id}/files/download?path={temp_archive}"
+                ))
+                .header("Authorization", format!("Bearer {token}"))
+                .send()
+                .await
+                .map_err(|e| (502, format!("Failed downloading remote files archive: {e}")))?;
+            if !dl_res.status().is_success() {
+                let _ = client
+                    .delete(format!(
+                        "{base_url}/api/sites/{remote_site_id}/files?path={temp_archive}"
+                    ))
+                    .header("Authorization", format!("Bearer {token}"))
+                    .send()
+                    .await;
+                return Err((
+                    502,
+                    format!("Remote file archive download failed (HTTP {})", dl_res.status()),
+                ));
+            }
+
+            // Stream downloaded archive chunk-by-chunk directly to disk (bounded memory + guaranteed cleanup).
+            let tmp_zip = std::env::temp_dir().join(format!("dp_pull_{}.zip", uuid::Uuid::new_v4()));
+            let _zip_guard = TempFileGuard(tmp_zip.clone());
+            {
+                let mut out_file = fs::File::create(&tmp_zip).map_err(|e| (500, e.to_string()))?;
+                while let Some(chunk) = dl_res
+                    .chunk()
+                    .await
+                    .map_err(|e| (502, format!("Failed reading remote archive stream: {e}")))?
+                {
+                    out_file.write_all(&chunk).map_err(|e| (500, e.to_string()))?;
+                }
+                out_file.flush().map_err(|e| (500, e.to_string()))?;
+            }
+
             let _ = client
                 .delete(format!(
                     "{base_url}/api/sites/{remote_site_id}/files?path={temp_archive}"
@@ -1266,52 +1809,26 @@ pub async fn execute_pull(
                 .header("Authorization", format!("Bearer {token}"))
                 .send()
                 .await;
-            return Err((
-                502,
-                format!("Remote file archive download failed (HTTP {})", dl_res.status()),
-            ));
+
+            let target_dir = site_dir.clone();
+            let zip_for_extract = tmp_zip.clone();
+            let extracted_res = tokio::task::spawn_blocking(move || {
+                let res = extract_zip_file_staged(&zip_for_extract, &target_dir);
+                let _ = fs::remove_file(&zip_for_extract);
+                res
+            })
+            .await
+            .map_err(|e| (500, e.to_string()))?;
+            let extracted = extracted_res.map_err(|e| (500, e))?;
+
+            let mode_tag = if delta_sources.is_some() { "delta" } else { "full" };
+            progress.push(SyncProgress {
+                step: "file_sync".into(),
+                label: format!("Synchronized remote site files locally ({mode_tag})"),
+                status: "done".into(),
+                message: Some(format!("Extracted {} files into {}", extracted, site_dir.display())),
+            });
         }
-
-        // Stream downloaded archive chunk-by-chunk directly to disk (bounded memory + guaranteed cleanup).
-        let tmp_zip = std::env::temp_dir().join(format!("dp_pull_{}.zip", uuid::Uuid::new_v4()));
-        let _zip_guard = TempFileGuard(tmp_zip.clone());
-        {
-            let mut out_file = fs::File::create(&tmp_zip).map_err(|e| (500, e.to_string()))?;
-            while let Some(chunk) = dl_res
-                .chunk()
-                .await
-                .map_err(|e| (502, format!("Failed reading remote archive stream: {e}")))?
-            {
-                out_file.write_all(&chunk).map_err(|e| (500, e.to_string()))?;
-            }
-            out_file.flush().map_err(|e| (500, e.to_string()))?;
-        }
-
-        let _ = client
-            .delete(format!(
-                "{base_url}/api/sites/{remote_site_id}/files?path={temp_archive}"
-            ))
-            .header("Authorization", format!("Bearer {token}"))
-            .send()
-            .await;
-
-        let target_dir = site_dir.clone();
-        let zip_for_extract = tmp_zip.clone();
-        let extracted_res = tokio::task::spawn_blocking(move || {
-            let res = extract_zip_file_staged(&zip_for_extract, &target_dir);
-            let _ = fs::remove_file(&zip_for_extract);
-            res
-        })
-        .await
-        .map_err(|e| (500, e.to_string()))?;
-        let extracted = extracted_res.map_err(|e| (500, e))?;
-
-        progress.push(SyncProgress {
-            step: "file_sync".into(),
-            label: "Synchronized remote site files locally".into(),
-            status: "done".into(),
-            message: Some(format!("Extracted {} files into {}", extracted, site_dir.display())),
-        });
     }
 
     progress.push(SyncProgress {
@@ -1492,12 +2009,23 @@ pub async fn execute_push(
             ));
         };
 
-        let rewritten_sql = rewrite_domains(&local_sql, &local_domain, &remote_domain);
+        let excluded_tables = effective_excluded_tables(req);
+        let filtered_sql = filter_sql_excluded_tables(&local_sql, &excluded_tables);
+        let rewritten_sql = rewrite_domains(&filtered_sql, &local_domain, &remote_domain);
         progress.push(SyncProgress {
             step: "domain_rewrite".into(),
             label: "Rewrote URLs & serialized PHP metadata".into(),
             status: "done".into(),
-            message: Some(format!("{} -> {}", local_domain, remote_domain)),
+            message: Some(if excluded_tables.is_empty() {
+                format!("{} -> {}", local_domain, remote_domain)
+            } else {
+                format!(
+                    "{} -> {} (protected {} live table(s))",
+                    local_domain,
+                    remote_domain,
+                    excluded_tables.len()
+                )
+            }),
         });
 
         let r_db_id = resolve_remote_database(&client, base_url, token, &remote_site_id, &remote_domain)
@@ -1533,68 +2061,120 @@ pub async fn execute_push(
     }
 
     if req.sync_files {
-        let src_dir = site_dir.clone();
-        let tmp_zip = std::env::temp_dir().join(format!("dp_push_{}.zip", uuid::Uuid::new_v4()));
-        let _zip_guard = TempFileGuard(tmp_zip.clone());
-        let zip_out = tmp_zip.clone();
-        let zip_size = tokio::task::spawn_blocking(move || collect_zip_to_file(&src_dir, &zip_out, true))
+        let mut delta_paths: Option<Vec<String>> = None;
+        if req.delta_mode {
+            if let Some(remote_manifest) =
+                fetch_remote_manifest(&client, base_url, token, &remote_site_id, req.exclude_uploads).await
+            {
+                let sd_cl = site_dir.clone();
+                let ex_up = req.exclude_uploads;
+                if let Ok(Ok(local_manifest)) =
+                    tokio::task::spawn_blocking(move || compute_local_file_manifest(&sd_cl, ex_up)).await
+                {
+                    let diff = compute_manifest_diff(
+                        &local_manifest,
+                        &remote_manifest,
+                        "push",
+                        &remote_domain,
+                        local_manifest.len(),
+                        remote_manifest.len(),
+                        Vec::new(),
+                    );
+                    let mut changed = diff.files_to_add;
+                    changed.extend(diff.files_to_update);
+                    delta_paths = Some(changed);
+                }
+            }
+        }
+
+        if let Some(ref paths) = delta_paths {
+            if paths.is_empty() {
+                progress.push(SyncProgress {
+                    step: "file_sync".into(),
+                    label: "Remote files already up to date (delta check)".into(),
+                    status: "done".into(),
+                    message: Some("0 changed files — skipped upload".into()),
+                });
+            }
+        }
+
+        let need_upload = delta_paths.as_ref().map(|v| !v.is_empty()).unwrap_or(true);
+        if need_upload {
+            let src_dir = site_dir.clone();
+            let tmp_zip = std::env::temp_dir().join(format!("dp_push_{}.zip", uuid::Uuid::new_v4()));
+            let _zip_guard = TempFileGuard(tmp_zip.clone());
+            let zip_out = tmp_zip.clone();
+            let ex_up = req.exclude_uploads;
+            let delta_cl = delta_paths.clone();
+            let zip_size = tokio::task::spawn_blocking(move || {
+                if let Some(paths) = delta_cl {
+                    collect_delta_zip_to_file(&src_dir, &paths, &zip_out)
+                } else {
+                    collect_zip_to_file_ex(&src_dir, &zip_out, true, ex_up)
+                }
+            })
             .await
             .map_err(|e| (500, e.to_string()))?
             .map_err(|e| (500, e))?;
 
-        let zip_bytes = fs::read(&tmp_zip).map_err(|e| (500, e.to_string()))?;
-        drop(_zip_guard);
+            let zip_bytes = fs::read(&tmp_zip).map_err(|e| (500, e.to_string()))?;
+            drop(_zip_guard);
 
-        let temp_archive = ".dockpanel_sync_push.zip";
-        let upload_res = client
-            .post(format!("{base_url}/api/sites/{remote_site_id}/files/upload"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&serde_json::json!({
-                "path": ".",
-                "filename": temp_archive,
-                "content": B64.encode(&zip_bytes),
-            }))
-            .send()
-            .await
-            .map_err(|e| (502, format!("Failed uploading site archive: {e}")))?;
+            let temp_archive = ".dockpanel_sync_push.zip";
+            let upload_res = client
+                .post(format!("{base_url}/api/sites/{remote_site_id}/files/upload"))
+                .header("Authorization", format!("Bearer {token}"))
+                .json(&serde_json::json!({
+                    "path": ".",
+                    "filename": temp_archive,
+                    "content": B64.encode(&zip_bytes),
+                }))
+                .send()
+                .await
+                .map_err(|e| (502, format!("Failed uploading site archive: {e}")))?;
 
-        if !upload_res.status().is_success() {
-            let err_text = upload_res.text().await.unwrap_or_default();
-            return Err((502, format!("Remote file upload failed: {err_text}")));
+            if !upload_res.status().is_success() {
+                let err_text = upload_res.text().await.unwrap_or_default();
+                return Err((502, format!("Remote file upload failed: {err_text}")));
+            }
+
+            let extract_res = client
+                .post(format!("{base_url}/api/sites/{remote_site_id}/files/extract"))
+                .header("Authorization", format!("Bearer {token}"))
+                .json(&serde_json::json!({
+                    "archive": temp_archive,
+                    "destination": "."
+                }))
+                .send()
+                .await
+                .map_err(|e| (502, format!("Failed extracting remote site archive: {e}")))?;
+
+            let _ = client
+                .delete(format!(
+                    "{base_url}/api/sites/{remote_site_id}/files?path={temp_archive}"
+                ))
+                .header("Authorization", format!("Bearer {token}"))
+                .send()
+                .await;
+
+            if !extract_res.status().is_success() {
+                return Err((
+                    502,
+                    format!("Remote file extraction failed (HTTP {})", extract_res.status()),
+                ));
+            }
+
+            let mode_label = match &delta_paths {
+                Some(p) => format!("delta: {} file(s), {} bytes", p.len(), zip_size),
+                None => format!("full archive: {} bytes", zip_size),
+            };
+            progress.push(SyncProgress {
+                step: "file_sync".into(),
+                label: "Pushed & extracted site files remotely".into(),
+                status: "done".into(),
+                message: Some(format!("Uploaded {} to {}", mode_label, remote_domain)),
+            });
         }
-
-        let extract_res = client
-            .post(format!("{base_url}/api/sites/{remote_site_id}/files/extract"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&serde_json::json!({
-                "archive": temp_archive,
-                "destination": "."
-            }))
-            .send()
-            .await
-            .map_err(|e| (502, format!("Failed extracting remote site archive: {e}")))?;
-
-        let _ = client
-            .delete(format!(
-                "{base_url}/api/sites/{remote_site_id}/files?path={temp_archive}"
-            ))
-            .header("Authorization", format!("Bearer {token}"))
-            .send()
-            .await;
-
-        if !extract_res.status().is_success() {
-            return Err((
-                502,
-                format!("Remote file extraction failed (HTTP {})", extract_res.status()),
-            ));
-        }
-
-        progress.push(SyncProgress {
-            step: "file_sync".into(),
-            label: "Pushed & extracted site files remotely".into(),
-            status: "done".into(),
-            message: Some(format!("Uploaded {} bytes to {}", zip_size, remote_domain)),
-        });
     }
 
     progress.push(SyncProgress {
@@ -1752,6 +2332,7 @@ mod tests {
                 sync_db: false,
                 dry_run: false,
                 remote_site_id: None,
+                ..Default::default()
             },
         )
         .await;
@@ -1769,6 +2350,7 @@ mod tests {
                 sync_db: true,
                 dry_run: true,
                 remote_site_id: None,
+                ..Default::default()
             },
         )
         .await
@@ -1786,6 +2368,7 @@ mod tests {
                 sync_db: true,
                 dry_run: true,
                 remote_site_id: None,
+                ..Default::default()
             },
         )
         .await
@@ -1895,6 +2478,7 @@ mod tests {
                 sync_db: false,
                 dry_run: false,
                 remote_site_id: None,
+                ..Default::default()
             },
         )
         .await
@@ -1920,6 +2504,7 @@ mod tests {
                 sync_db: false,
                 dry_run: false,
                 remote_site_id: None,
+                ..Default::default()
             },
         )
         .await
@@ -1998,5 +2583,46 @@ mod tests {
         assert!(!leftover, "staging directory must be cleaned up on error");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_manifest_diff_and_woocommerce_sql_table_filter() {
+        let mut local = std::collections::HashMap::new();
+        local.insert("index.php".into(), ManifestFileEntry { size: 100, mtime: 10, sha256: "aaa".into() });
+        local.insert("theme.css".into(), ManifestFileEntry { size: 250, mtime: 20, sha256: "bbb-new".into() });
+        local.insert("new.js".into(), ManifestFileEntry { size: 50, mtime: 30, sha256: "ccc".into() });
+
+        let mut remote = std::collections::HashMap::new();
+        remote.insert("index.php".into(), ManifestFileEntry { size: 100, mtime: 10, sha256: "aaa".into() });
+        remote.insert("theme.css".into(), ManifestFileEntry { size: 240, mtime: 15, sha256: "bbb-old".into() });
+        remote.insert("stale.php".into(), ManifestFileEntry { size: 80, mtime: 5, sha256: "ddd".into() });
+
+        let diff = compute_manifest_diff(&local, &remote, "push", "shop.com", 3, 3, vec!["wp_wc_orders".into()]);
+        assert_eq!(diff.files_to_add, vec!["new.js"]);
+        assert_eq!(diff.files_to_update, vec!["theme.css"]);
+        assert_eq!(diff.files_to_delete, vec!["stale.php"]);
+        assert_eq!(diff.bytes_to_transfer, 300);
+
+        let sql = concat!(
+            "DROP TABLE IF EXISTS `wp_posts`;\n",
+            "CREATE TABLE `wp_posts` (id INT);\n",
+            "INSERT INTO `wp_posts` VALUES (1);\n",
+            "DROP TABLE IF EXISTS `wp_wc_orders`;\n",
+            "CREATE TABLE `wp_wc_orders` (\n  id BIGINT\n);\n",
+            "LOCK TABLES `wp_wc_orders` WRITE;\n",
+            "INSERT INTO `wp_wc_orders` VALUES (99);\n",
+            "UNLOCK TABLES;\n",
+            "INSERT INTO `wp_options` VALUES (1, 'home', 'https://shop.com');\n"
+        );
+        let req = SyncRequest {
+            woocommerce_safe: true,
+            ..Default::default()
+        };
+        let excluded = effective_excluded_tables(&req);
+        assert!(excluded.iter().any(|t| t == "wp_wc_orders"));
+        let filtered = filter_sql_excluded_tables(sql, &excluded);
+        assert!(filtered.contains("wp_posts"));
+        assert!(filtered.contains("wp_options"));
+        assert!(!filtered.contains("wp_wc_orders"));
     }
 }

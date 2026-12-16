@@ -433,6 +433,34 @@ pub async fn compress_entries(
     Ok(Json(result))
 }
 
+#[derive(Deserialize, Default)]
+pub struct FileManifestBody {
+    #[serde(default)]
+    pub exclude_uploads: bool,
+}
+
+/// POST /api/sites/{id}/files/manifest — Return SHA-256 + mtime file manifest for delta sync
+pub async fn file_manifest(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+    body: Option<Json<FileManifestBody>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let exclude_uploads = body.map(|Json(b)| b.exclude_uploads).unwrap_or(false);
+    let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
+    let agent_path = format!("/files/{}/manifest", domain);
+    let result = agent
+        .post_long(
+            &agent_path,
+            Some(serde_json::json!({ "exclude_uploads": exclude_uploads })),
+            300,
+        )
+        .await
+        .map_err(|e| agent_error("File manifest", e))?;
+
+    Ok(Json(result))
+}
+
 /// POST /api/sites/{id}/files/copy — Copy single or batch entries
 pub async fn copy_entry(
     State(state): State<AppState>,

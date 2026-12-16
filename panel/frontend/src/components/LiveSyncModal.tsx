@@ -31,6 +31,19 @@ interface ProgressStep {
   message?: string;
 }
 
+interface SyncDiffReport {
+  direction: string;
+  remote_domain: string;
+  delta_supported: boolean;
+  files_to_add: string[];
+  files_to_update: string[];
+  files_to_delete: string[];
+  bytes_to_transfer: number;
+  total_local_files: number;
+  total_remote_files: number;
+  excluded_tables: string[];
+}
+
 export default function LiveSyncModal({
   site,
   isOpen,
@@ -50,6 +63,12 @@ export default function LiveSyncModal({
   const [syncDb, setSyncDb] = useState(true);
   const [syncFiles, setSyncFiles] = useState(true);
   const [dryRun, setDryRun] = useState(false);
+  const [deltaMode, setDeltaMode] = useState(true);
+  const [excludeUploads, setExcludeUploads] = useState(false);
+  const [woocommerceSafe, setWoocommerceSafe] = useState(false);
+  const [customExcludeTables, setCustomExcludeTables] = useState("");
+  const [previewingDiff, setPreviewingDiff] = useState(false);
+  const [diffReport, setDiffReport] = useState<SyncDiffReport | null>(null);
 
   const [testingConnection, setTestingConnection] = useState(false);
   const [preflightStatus, setPreflightStatus] = useState<PreflightStatus | null>(null);
@@ -121,6 +140,39 @@ export default function LiveSyncModal({
     }
   };
 
+  const parsedExcludeTables = () =>
+    customExcludeTables
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const handlePreviewDiff = async () => {
+    if (!remoteUrl.trim() || !apiToken.trim()) {
+      setError("Remote Panel URL and API Token are required to preview diff.");
+      return;
+    }
+    setError(null);
+    setPreviewingDiff(true);
+    setDiffReport(null);
+    try {
+      const rep = await api.post<SyncDiffReport>(`/sites/${site.id}/sync/diff`, {
+        remote_url: remoteUrl.trim(),
+        api_token: apiToken.trim(),
+        remote_site_id: remoteSiteId || undefined,
+        direction: mode,
+        delta_mode: deltaMode,
+        exclude_uploads: excludeUploads,
+        woocommerce_safe: woocommerceSafe,
+        exclude_tables: parsedExcludeTables(),
+      });
+      setDiffReport(rep);
+    } catch (err: any) {
+      setError(err.message || "Failed computing diff preview");
+    } finally {
+      setPreviewingDiff(false);
+    }
+  };
+
   const handleStartSync = async () => {
     if (!remoteUrl.trim() || !apiToken.trim()) {
       setError("Remote Panel URL and API Token are required.");
@@ -160,6 +212,10 @@ export default function LiveSyncModal({
         sync_db: syncDb,
         sync_files: syncFiles,
         dry_run: dryRun,
+        delta_mode: deltaMode,
+        exclude_uploads: excludeUploads,
+        woocommerce_safe: woocommerceSafe,
+        exclude_tables: parsedExcludeTables(),
         remote_site_id: remoteSiteId || undefined,
       });
 
@@ -407,6 +463,87 @@ export default function LiveSyncModal({
               Dry Run
             </label>
           </div>
+
+          {/* Delta & WooCommerce Production-Safe Options */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+            <label className="flex items-center gap-2 text-xs text-dark-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deltaMode}
+                onChange={(e) => setDeltaMode(e.target.checked)}
+                className="rounded border-dark-600 bg-dark-800 text-accent-500 focus:ring-0"
+              />
+              Delta Sync Only (changed files)
+            </label>
+
+            <label className="flex items-center gap-2 text-xs text-dark-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={excludeUploads}
+                onChange={(e) => setExcludeUploads(e.target.checked)}
+                className="rounded border-dark-600 bg-dark-800 text-accent-500 focus:ring-0"
+              />
+              Exclude wp-content/uploads
+            </label>
+
+            <label
+              className="flex items-center gap-2 text-xs text-emerald-300 cursor-pointer"
+              title="Skips wp_wc_orders, wp_woocommerce_order_items, wp_users, wp_usermeta, wp_comments, and Action Scheduler tables"
+            >
+              <input
+                type="checkbox"
+                checked={woocommerceSafe}
+                onChange={(e) => setWoocommerceSafe(e.target.checked)}
+                className="rounded border-dark-600 bg-dark-800 text-emerald-500 focus:ring-0"
+              />
+              WooCommerce Safe Preset
+            </label>
+          </div>
+
+          {syncDb && (
+            <div className="pt-1">
+              <label htmlFor="live-sync-exclude-tables" className="block text-[11px] text-dark-400 mb-1">
+                Additional Excluded DB Tables (comma-separated, optional)
+              </label>
+              <input
+                id="live-sync-exclude-tables"
+                type="text"
+                value={customExcludeTables}
+                onChange={(e) => setCustomExcludeTables(e.target.value)}
+                placeholder="e.g. wp_gf_entry, wp_custom_logs"
+                className="w-full px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-200 placeholder-dark-500 focus:outline-none focus:border-accent-500"
+              />
+            </div>
+          )}
+
+          {/* Dry-Run Diff Preview Summary */}
+          {diffReport && (
+            <div className="mt-2 p-3 rounded-lg bg-dark-900/90 border border-dark-600 text-xs space-y-1.5 font-mono">
+              <div className="flex items-center justify-between">
+                <span className="text-dark-200 font-semibold">
+                  Diff Preview ({diffReport.direction.toUpperCase()} &middot; {diffReport.remote_domain})
+                </span>
+                <span className="text-dark-400">
+                  {diffReport.delta_supported
+                    ? `${(diffReport.bytes_to_transfer / 1024).toFixed(1)} KB to transfer`
+                    : "Remote server uses full-archive sync"}
+                </span>
+              </div>
+              {diffReport.delta_supported && (
+                <div className="flex flex-wrap gap-3 text-[11px]">
+                  <span className="text-emerald-400">+{diffReport.files_to_add.length} new</span>
+                  <span className="text-amber-300">~{diffReport.files_to_update.length} modified</span>
+                  <span className="text-dark-400">{diffReport.files_to_delete.length} extra on target</span>
+                </div>
+              )}
+              {diffReport.excluded_tables.length > 0 && (
+                <div className="text-[11px] text-emerald-300">
+                  Protected DB tables ({diffReport.excluded_tables.length}): {diffReport.excluded_tables.slice(0, 6).join(", ")}
+                  {diffReport.excluded_tables.length > 6 ? "…" : ""}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Error message */}
@@ -470,6 +607,14 @@ export default function LiveSyncModal({
             className="px-4 py-2 text-xs font-medium text-dark-300 hover:text-dark-100 transition-colors disabled:opacity-50"
           >
             Close
+          </button>
+          <button
+            type="button"
+            onClick={handlePreviewDiff}
+            disabled={syncing || previewingDiff}
+            className="px-3.5 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 text-xs font-medium rounded-lg border border-dark-600 transition-colors disabled:opacity-50"
+          >
+            {previewingDiff ? "Scanning Diff..." : "Preview Diff"}
           </button>
           <button
             type="button"

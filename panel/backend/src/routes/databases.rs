@@ -1805,6 +1805,8 @@ pub struct ExportDbRequest {
     pub new_db_name: Option<String>,
     #[serde(default)]
     pub target_server: Option<String>,
+    #[serde(default)]
+    pub exclude_tables: Vec<String>,
 }
 
 /// POST /api/databases/{id}/export — Trigger an on-demand dump of the database.
@@ -1812,11 +1814,12 @@ pub async fn export(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path(id): Path<Uuid>,
-    _body: Option<Json<ExportDbRequest>>,
+    body: Option<Json<ExportDbRequest>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (name, engine, password, _port, site_server_id) =
         get_db_info(&state, id, claims.sub).await?;
     let agent = crate::helpers::agent_for_site_server(&state, site_server_id, &name).await?;
+    let exclude_tables = body.map(|Json(b)| b.exclude_tables).unwrap_or_default();
 
     let agent_body = serde_json::json!({
         "container_name": format!("dockpanel-db-{name}"),
@@ -1824,6 +1827,7 @@ pub async fn export(
         "db_type": engine,
         "user": name,
         "password": password,
+        "exclude_tables": exclude_tables,
     });
 
     let res = agent

@@ -167,6 +167,16 @@ pub async fn dump_mysql(
     user: &str,
     password: &str,
 ) -> Result<BackupInfo, String> {
+    dump_mysql_with_exclusions(container_name, db_name, user, password, &[]).await
+}
+
+pub async fn dump_mysql_with_exclusions(
+    container_name: &str,
+    db_name: &str,
+    user: &str,
+    password: &str,
+    exclude_tables: &[String],
+) -> Result<BackupInfo, String> {
     if !is_safe_db_identifier(container_name) {
         return Err("Invalid container name".into());
     }
@@ -175,6 +185,17 @@ pub async fn dump_mysql(
     }
     if !is_safe_db_identifier(user) {
         return Err("Invalid username".into());
+    }
+    let mut ignore_args: Vec<String> = Vec::new();
+    for tbl in exclude_tables {
+        let clean = tbl.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if !is_safe_db_identifier(clean) {
+            return Err(format!("Invalid excluded table name: {clean}"));
+        }
+        ignore_args.push(format!("--ignore-table={db_name}.{clean}"));
     }
 
     let dest_dir = backup_dir(db_name);
@@ -191,7 +212,8 @@ pub async fn dump_mysql(
     // Credential via --env-file, not `-e KEY=value`: see `DockerEnvFile`.
     let env_file = DockerEnvFile::new(&[("MYSQL_PWD", password)])
         .map_err(|e| format!("Failed to prepare credentials: {e}"))?;
-    let mut docker_child = safe_command("docker")
+    let mut docker_cmd = safe_command("docker");
+    docker_cmd
         .arg("exec")
         .arg("--env-file").arg(env_file.path())
         .args([
@@ -199,8 +221,12 @@ pub async fn dump_mysql(
             "mariadb-dump",
             "-u", user,
             "--single-transaction", "--routines", "--triggers",
-            db_name,
-        ])
+        ]);
+    for ig in &ignore_args {
+        docker_cmd.arg(ig);
+    }
+    let mut docker_child = docker_cmd
+        .arg(db_name)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)

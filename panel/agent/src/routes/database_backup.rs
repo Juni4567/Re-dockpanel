@@ -22,6 +22,8 @@ pub struct DumpRequest {
     pub user: String,
     pub password: String,
     pub encryption_key: Option<String>,
+    #[serde(default)]
+    pub exclude_tables: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -31,6 +33,8 @@ pub struct RestoreRequest {
     pub user: String,
     pub password: String,
     pub encryption_key: Option<String>,
+    #[serde(default)]
+    pub exclude_tables: Vec<String>,
 }
 
 /// POST /db-backups/dump — Dump a database.
@@ -57,7 +61,13 @@ async fn dump(
 
     let mut info = match req.db_type.as_str() {
         "mysql" | "mariadb" => {
-            database_backup::dump_mysql(&req.container_name, &req.db_name, &req.user, &req.password)
+            database_backup::dump_mysql_with_exclusions(
+                &req.container_name,
+                &req.db_name,
+                &req.user,
+                &req.password,
+                &req.exclude_tables,
+            )
                 .await
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?
         }

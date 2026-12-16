@@ -54,6 +54,10 @@ describe("LiveSyncModal Component", () => {
     expect(html).toContain("Sync Database");
     expect(html).toContain("Sync Files");
     expect(html).toContain("Dry Run");
+    expect(html).toContain("Delta Sync Only");
+    expect(html).toContain("Exclude wp-content/uploads");
+    expect(html).toContain("WooCommerce Safe Preset");
+    expect(html).toContain("Preview Diff");
 
     // Safety badge for Push mode
     expect(html).toContain("Automatic remote safety snapshot before overwrite");

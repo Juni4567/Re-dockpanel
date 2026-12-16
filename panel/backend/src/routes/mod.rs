@@ -1198,6 +1198,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/sites/{id}/files/rename", post(files::rename_entry))
         .route("/api/sites/{id}/files/extract", post(files::extract_archive))
         .route("/api/sites/{id}/files/compress", post(files::compress_entries))
+        .route("/api/sites/{id}/files/manifest", post(files::file_manifest))
         .route("/api/sites/{id}/files/copy", post(files::copy_entry))
         .route("/api/sites/{id}/files/move", post(files::move_entries))
         .route("/api/sites/{id}/files/chmod", post(files::chmod_entry))

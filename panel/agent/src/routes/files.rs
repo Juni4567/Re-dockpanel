@@ -79,6 +79,12 @@ struct DeleteBatchRequest {
     paths: Vec<String>,
 }
 
+#[derive(Deserialize, Default)]
+struct ManifestRequest {
+    #[serde(default)]
+    exclude_uploads: bool,
+}
+
 type ApiErr = (StatusCode, Json<serde_json::Value>);
 
 fn err(status: StatusCode, msg: &str) -> ApiErr {
@@ -487,6 +493,118 @@ async fn delete_batch(
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
+/// POST /files/{domain}/manifest — Compute SHA-256 + size + mtime manifest for delta sync.
+async fn file_manifest(
+    Path(domain): Path<String>,
+    body: Option<Json<ManifestRequest>>,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    if !is_valid_domain(&domain) {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid domain format"));
+    }
+    let exclude_uploads = body.map(|Json(b)| b.exclude_uploads).unwrap_or(false);
+    let root = files::resolve_safe_path(&domain, "/")
+        .map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
+    if !root.is_dir() {
+        return Err(err(StatusCode::NOT_FOUND, "Site root not found"));
+    }
+
+    let manifest = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        use sha2::{Digest, Sha256};
+        use std::collections::BTreeMap;
+        use std::io::Read;
+
+        let mut files_map: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        let mut total_bytes: u64 = 0;
+
+        fn walk(
+            root: &std::path::Path,
+            cur: &std::path::Path,
+            exclude_uploads: bool,
+            out: &mut BTreeMap<String, serde_json::Value>,
+            total_bytes: &mut u64,
+        ) -> Result<(), String> {
+            let rd = std::fs::read_dir(cur).map_err(|e| e.to_string())?;
+            for entry in rd.flatten() {
+                let p = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                let lower = name.to_ascii_lowercase();
+                let rel = p
+                    .strip_prefix(root)
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let rel_lower = rel.to_ascii_lowercase();
+
+                if matches!(lower.as_str(), ".git" | "node_modules" | ".ds_store" | "thumbs.db")
+                    || lower.starts_with(".dockpanel_sync")
+                    || lower.starts_with(".dockpanel_pull")
+                    || (p.parent() == Some(root) && (lower == ".env" || lower == "wp-config.php"))
+                    || rel_lower == "wp-content/cache"
+                    || rel_lower.starts_with("wp-content/cache/")
+                    || rel_lower == "storage/logs"
+                    || rel_lower.starts_with("storage/logs/")
+                    || (exclude_uploads
+                        && (rel_lower == "wp-content/uploads"
+                            || rel_lower.starts_with("wp-content/uploads/")))
+                {
+                    continue;
+                }
+
+                let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    walk(root, &p, exclude_uploads, out, total_bytes)?;
+                } else if meta.is_file() {
+                    let size = meta.len();
+                    let mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let mut hasher = Sha256::new();
+                    if let Ok(mut f) = std::fs::File::open(&p) {
+                        let mut buf = [0u8; 65536];
+                        while let Ok(n) = f.read(&mut buf) {
+                            if n == 0 {
+                                break;
+                            }
+                            hasher.update(&buf[..n]);
+                        }
+                    }
+                    let sha256 = hex::encode(hasher.finalize());
+                    *total_bytes = total_bytes.saturating_add(size);
+                    out.insert(
+                        rel,
+                        serde_json::json!({
+                            "size": size,
+                            "mtime": mtime,
+                            "sha256": sha256,
+                        }),
+                    );
+                }
+            }
+            Ok(())
+        }
+
+        walk(&root, &root, exclude_uploads, &mut files_map, &mut total_bytes)?;
+        Ok(serde_json::json!({
+            "files": files_map,
+            "total_files": files_map.len(),
+            "total_bytes": total_bytes,
+        }))
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+
+    Ok(Json(manifest))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/files/{domain}/list", get(list_dir))
@@ -500,6 +618,7 @@ pub fn router() -> Router<AppState> {
         .route("/files/{domain}/delete-batch", post(delete_batch))
         .route("/files/{domain}/extract", post(extract_archive))
         .route("/files/{domain}/compress", post(compress_entries))
+        .route("/files/{domain}/manifest", post(file_manifest))
         .route("/files/{domain}/copy", post(copy_entry))
         .route("/files/{domain}/move", post(move_entries))
         .route("/files/{domain}/chmod", post(chmod_entry))
