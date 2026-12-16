@@ -5,6 +5,7 @@ import {
   useEffect,
   ReactNode,
   useCallback,
+  useMemo,
   useRef,
 } from "react";
 import { ApiError } from "../api";
@@ -538,40 +539,51 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     setNotifications([]);
   }, []);
 
-  const notify = {
-    success: useCallback(
-      (message: string, title?: string, details?: string, meta?: NotificationMeta) =>
-        pushNotification("success", message, title, details, meta),
-      [pushNotification]
-    ),
-    error: useCallback(
-      (message: string, title?: string, details?: string, meta?: NotificationMeta) =>
-        pushNotification("error", message, title, details, meta),
-      [pushNotification]
-    ),
-    warn: useCallback(
-      (message: string, title?: string, details?: string, meta?: NotificationMeta) =>
-        pushNotification("warn", message, title, details, meta),
-      [pushNotification]
-    ),
-    info: useCallback(
-      (message: string, title?: string, details?: string, meta?: NotificationMeta) =>
-        pushNotification("info", message, title, details, meta),
-      [pushNotification]
-    ),
-    dismiss,
-    pin,
-    clear,
-  };
+  const notifySuccess = useCallback(
+    (message: string, title?: string, details?: string, meta?: NotificationMeta) =>
+      pushNotification("success", message, title, details, meta),
+    [pushNotification]
+  );
+  const notifyError = useCallback(
+    (message: string, title?: string, details?: string, meta?: NotificationMeta) =>
+      pushNotification("error", message, title, details, meta),
+    [pushNotification]
+  );
+  const notifyWarn = useCallback(
+    (message: string, title?: string, details?: string, meta?: NotificationMeta) =>
+      pushNotification("warn", message, title, details, meta),
+    [pushNotification]
+  );
+  const notifyInfo = useCallback(
+    (message: string, title?: string, details?: string, meta?: NotificationMeta) =>
+      pushNotification("info", message, title, details, meta),
+    [pushNotification]
+  );
+
+  const notify = useMemo(
+    () => ({
+      success: notifySuccess,
+      error: notifyError,
+      warn: notifyWarn,
+      info: notifyInfo,
+      dismiss,
+      pin,
+      clear,
+    }),
+    [notifySuccess, notifyError, notifyWarn, notifyInfo, dismiss, pin, clear]
+  );
+
+  const contextValue = useMemo(
+    () => ({
+      notification: notifications[0] ?? null,
+      notifications,
+      notify,
+    }),
+    [notifications, notify]
+  );
 
   return (
-    <NotificationContext.Provider
-      value={{
-        notification: notifications[0] ?? null,
-        notifications,
-        notify,
-      }}
-    >
+    <NotificationContext.Provider value={contextValue}>
       {children}
     </NotificationContext.Provider>
   );
@@ -677,47 +689,37 @@ export function NotificationCard({
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [remainingMs, setRemainingMs] = useState<number>(item.autoDismissMs);
-  const lastTickRef = useRef<number>(Date.now());
+  // Zero-interval auto-dismiss: single setTimeout paused cleanly on hover/sticky,
+  // while the visual countdown bar animates purely on the GPU via CSS keyframes.
+  const remainingRef = useRef<number>(item.autoDismissMs);
+  const startedAtRef = useRef<number>(Date.now());
 
   const isSticky = Boolean(item.pinned || expanded || item.autoDismissMs <= 0);
   const styles = getTypeStyle(item.type);
 
   // Reset countdown when card is updated in-place by SSE confirmation
   useEffect(() => {
-    setRemainingMs(item.autoDismissMs);
-    lastTickRef.current = Date.now();
+    remainingRef.current = item.autoDismissMs;
+    startedAtRef.current = Date.now();
   }, [item.updatedAt, item.autoDismissMs]);
 
   useEffect(() => {
-    if (isSticky || hovered) {
-      lastTickRef.current = Date.now();
+    if (isSticky || hovered || remainingRef.current <= 0) {
       return;
     }
 
-    lastTickRef.current = Date.now();
-    const timer = setInterval(() => {
-      const now = Date.now();
-      const delta = now - lastTickRef.current;
-      lastTickRef.current = now;
-      setRemainingMs((prev) => {
-        const next = prev - delta;
-        if (next <= 0) {
-          clearInterval(timer);
-          onDismiss(item.id);
-          return 0;
-        }
-        return next;
-      });
-    }, 100);
+    startedAtRef.current = Date.now();
+    const timer = setTimeout(() => {
+      remainingRef.current = 0;
+      onDismiss(item.id);
+    }, remainingRef.current);
 
-    return () => clearInterval(timer);
-  }, [isSticky, hovered, item.id, onDismiss]);
-
-  const progressPct =
-    item.autoDismissMs > 0
-      ? Math.max(0, Math.min(100, (remainingMs / item.autoDismissMs) * 100))
-      : 100;
+    return () => {
+      clearTimeout(timer);
+      const elapsed = Date.now() - startedAtRef.current;
+      remainingRef.current = Math.max(0, remainingRef.current - elapsed);
+    };
+  }, [isSticky, hovered, item.id, item.updatedAt, item.autoDismissMs, onDismiss]);
 
   const diagnosticDump = (() => {
     const metaLines: string[] = [];
@@ -930,12 +932,19 @@ export function NotificationCard({
         </div>
       </div>
 
-      {/* Live auto-dismiss countdown progress strip */}
+      {/* Live auto-dismiss countdown progress strip (pure CSS animation, zero JS timer re-renders) */}
       {!isSticky && item.autoDismissMs > 0 && (
-        <div className="h-0.5 w-full bg-dark-700/60">
+        <div className="h-0.5 w-full bg-dark-700/60 overflow-hidden">
           <div
-            className={`h-full transition-[width] duration-100 ease-linear ${styles.bar}`}
-            style={{ width: `${progressPct}%` }}
+            key={`${item.id}-${item.updatedAt}-${item.autoDismissMs}`}
+            className={`h-full w-full origin-left ${styles.bar}`}
+            style={{
+              animationName: "dp-toast-countdown",
+              animationDuration: `${item.autoDismissMs}ms`,
+              animationTimingFunction: "linear",
+              animationFillMode: "forwards",
+              animationPlayState: hovered ? "paused" : "running",
+            }}
           />
         </div>
       )}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, FormEvent } from "react";
+import { useState, useEffect, useRef, FormEvent, lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { formatDate, formatSize } from "../utils/format";
@@ -22,8 +22,6 @@ import DiscoveredFoldersPanel, {
   MEMORY_LIMIT_OPTIONS,
 } from "../components/DiscoveredFoldersPanel";
 import DirectoryDbSelector from "../components/DirectoryDbSelector";
-import InstallWordPressModal from "../components/InstallWordPressModal";
-import LiveSyncModal from "../components/LiveSyncModal";
 import PortConflictModal, {
   PortConflictInfo,
   buildSiteExternalUrl,
@@ -32,6 +30,9 @@ import { FRAMEWORK_PRESETS, resolveFrameworkPreset } from "../data/frameworkPres
 import { isDesktopApp, formatDesktopDomain, pickDefaultSourceUrl } from "../utils/desktop";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { useAuth } from "../context/AuthContext";
+
+const InstallWordPressModal = lazy(() => import("../components/InstallWordPressModal"));
+const LiveSyncModal = lazy(() => import("../components/LiveSyncModal"));
 
 interface SiteMetrics {
   disk_usage_bytes: number;
@@ -2400,20 +2401,24 @@ export default function Sites() {
         </div>
       )}
       {syncSite && (
-        <LiveSyncModal
-          site={syncSite}
-          isOpen={!!syncSite}
-          onClose={() => setSyncSite(null)}
-        />
+        <Suspense fallback={null}>
+          <LiveSyncModal
+            site={syncSite}
+            isOpen={!!syncSite}
+            onClose={() => setSyncSite(null)}
+          />
+        </Suspense>
       )}
       {wpInstallSite && (
-        <InstallWordPressModal
-          isOpen={!!wpInstallSite}
-          onClose={() => setWpInstallSite(null)}
-          siteId={wpInstallSite.id}
-          domain={wpInstallSite.domain}
-          onSuccess={fetchSites}
-        />
+        <Suspense fallback={null}>
+          <InstallWordPressModal
+            isOpen={!!wpInstallSite}
+            onClose={() => setWpInstallSite(null)}
+            siteId={wpInstallSite.id}
+            domain={wpInstallSite.domain}
+            onSuccess={fetchSites}
+          />
+        </Suspense>
       )}
       <PortConflictModal
         isOpen={showPortModal}

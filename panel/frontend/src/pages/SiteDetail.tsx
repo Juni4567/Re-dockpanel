@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { useParams, useNavigate, Link, useSearchParams } from "react-router-dom";
 import { api, ApiError, withDesktopToken } from "../api";
 import { formatDate } from "../utils/format";
@@ -7,17 +7,19 @@ import { PrereqCallout, useDnsPrereq, prereqBlocks } from "../components/Prerequ
 import PhpVersionPicker from "../components/PhpVersionPicker";
 import ConfirmDialog from "../components/ConfirmDialog";
 import SiteThumbnail from "../components/SiteThumbnail";
-import InstallWordPressModal from "../components/InstallWordPressModal";
-import CloneSiteModal, { type CloneSiteResponse } from "../components/CloneSiteModal";
+import type { CloneSiteResponse } from "../components/CloneSiteModal";
 import DesktopSiteActions from "../components/DesktopSiteActions";
-import DatabaseImportPanel from "../components/DatabaseImportPanel";
 import { buildSiteExternalUrl } from "../components/PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
 import { useAuth } from "../context/AuthContext";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
-import { WordPressPanel } from "./WordPress";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+
+const WordPressPanel = lazy(() => import("./WordPress").then((m) => ({ default: m.WordPressPanel })));
+const InstallWordPressModal = lazy(() => import("../components/InstallWordPressModal"));
+const CloneSiteModal = lazy(() => import("../components/CloneSiteModal"));
+const DatabaseImportPanel = lazy(() => import("../components/DatabaseImportPanel"));
 
 interface Site {
   id: string;
@@ -1218,7 +1220,9 @@ export default function SiteDetail() {
       />
 
       {activeSiteTab === "wordpress" ? (
-        <WordPressPanel siteId={id} embedded />
+        <Suspense fallback={<div className="py-12 text-center text-xs font-mono text-dark-300">Loading WordPress Manager...</div>}>
+          <WordPressPanel siteId={id} embedded />
+        </Suspense>
       ) : (
         <>
       {/* Disabled banner */}
@@ -3673,14 +3677,16 @@ export default function SiteDetail() {
 
       {desktop && (site.runtime === "php" || site.runtime === "static" || site.php_preset === "wordpress") && (
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 mt-6">
-          <DatabaseImportPanel
-            siteId={id!}
-            domain={site.domain}
-            isWordPress={site.php_preset === "wordpress" || wpDetected}
-            targetUrl={buildSiteExternalUrl(site.domain, sslPort || activePort, Boolean(sslPort || site.ssl_enabled))}
-            onImported={fetchSite}
-            compact={true}
-          />
+          <Suspense fallback={<div className="py-4 text-xs font-mono text-dark-300">Loading database import panel...</div>}>
+            <DatabaseImportPanel
+              siteId={id!}
+              domain={site.domain}
+              isWordPress={site.php_preset === "wordpress" || wpDetected}
+              targetUrl={buildSiteExternalUrl(site.domain, sslPort || activePort, Boolean(sslPort || site.ssl_enabled))}
+              onImported={fetchSite}
+              compact={true}
+            />
+          </Suspense>
         </div>
       )}
 
@@ -3744,25 +3750,28 @@ export default function SiteDetail() {
           far below the SSL card whose buttons produce it. It now renders inside
           that card instead (see the "SSL" row above). */}
 
-      {site && (
-        <InstallWordPressModal
-          isOpen={showInstallWpModal}
-          onClose={() => setShowInstallWpModal(false)}
-          siteId={id!}
-          domain={site.domain}
-          onSuccess={() => {
-            fetchSite();
-            setSearchParams({ tab: "wordpress" });
-          }}
-        />
+      {site && showInstallWpModal && (
+        <Suspense fallback={null}>
+          <InstallWordPressModal
+            isOpen={showInstallWpModal}
+            onClose={() => setShowInstallWpModal(false)}
+            siteId={id!}
+            domain={site.domain}
+            onSuccess={() => {
+              fetchSite();
+              setSearchParams({ tab: "wordpress" });
+            }}
+          />
+        </Suspense>
       )}
-      {site && (
-        <CloneSiteModal
-          isOpen={showCloneModal}
-          onClose={() => setShowCloneModal(false)}
-          siteId={id!}
-          domain={site.domain}
-          onCloned={(res: CloneSiteResponse) => {
+      {site && showCloneModal && (
+        <Suspense fallback={null}>
+          <CloneSiteModal
+            isOpen={showCloneModal}
+            onClose={() => setShowCloneModal(false)}
+            siteId={id!}
+            domain={site.domain}
+            onCloned={(res: CloneSiteResponse) => {
             const sum = res.clone_summary;
             const newId = res.id || res.site_id || null;
             setClonedTargetId(newId);
@@ -3782,6 +3791,7 @@ export default function SiteDetail() {
             }
           }}
         />
+        </Suspense>
       )}
     </div>
   );

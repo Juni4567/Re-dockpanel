@@ -1,11 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import MonitorsContent from "./Monitors";
-import AlertsContent from "./Alerts";
-import CertificatesContent from "./Certificates";
-import MaintenanceContent from "./Maintenance";
-import IncidentManagementContent from "./IncidentManagement";
+
+const MonitorsContent = lazy(() => import("./Monitors"));
+const AlertsContent = lazy(() => import("./Alerts"));
+const CertificatesContent = lazy(() => import("./Certificates"));
+const MaintenanceContent = lazy(() => import("./Maintenance"));
+const IncidentManagementContent = lazy(() => import("./IncidentManagement"));
 
 type MonitoringTab = "monitors" | "alerts" | "certificates" | "maintenance" | "statuspage";
 const MONITORING_TABS: readonly string[] = ["monitors", "alerts", "certificates", "maintenance", "statuspage"];
@@ -47,11 +48,13 @@ export default function Monitoring() {
           <button onClick={() => setTab("statuspage")} className={`whitespace-nowrap ${tab === "statuspage" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Status Page</button>
         )}
       </div>
-      {tab === "monitors" && <MonitorsContent />}
-      {tab === "alerts" && <AlertsContent />}
-      {tab === "certificates" && <CertificatesContent />}
-      {tab === "maintenance" && <MaintenanceContent />}
-      {tab === "statuspage" && isAdmin && <IncidentManagementContent />}
+      <Suspense fallback={<div className="py-12 text-center text-xs font-mono text-dark-300">Loading...</div>}>
+        {tab === "monitors" && <MonitorsContent />}
+        {tab === "alerts" && <AlertsContent />}
+        {tab === "certificates" && <CertificatesContent />}
+        {tab === "maintenance" && <MaintenanceContent />}
+        {tab === "statuspage" && isAdmin && <IncidentManagementContent />}
+      </Suspense>
     </div>
   );
 }

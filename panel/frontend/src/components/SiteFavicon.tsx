@@ -6,14 +6,37 @@ interface SiteFaviconProps {
   size?: number;
 }
 
+export function isLocalOrNonPublicHost(host: string): boolean {
+  const bare = host.split(":")[0].trim().toLowerCase();
+  if (!bare || !bare.includes(".")) return true;
+  if (
+    bare === "localhost" ||
+    bare.endsWith(".local") ||
+    bare.endsWith(".test") ||
+    bare.endsWith(".localhost") ||
+    bare.endsWith(".internal") ||
+    bare.endsWith(".lan") ||
+    bare.endsWith(".home.arpa") ||
+    bare.endsWith(".example") ||
+    bare.endsWith(".invalid")
+  ) {
+    return true;
+  }
+  // Skip IPv4 / IPv6 literals
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(bare) || bare.includes(":")) return true;
+  return false;
+}
+
 export default function SiteFavicon({
   domain,
   className = "w-4 h-4 rounded-sm flex-shrink-0",
   size = 32,
 }: SiteFaviconProps) {
-  const [stage, setStage] = useState<"unavatar" | "direct" | "google" | "monogram">("unavatar");
-
-  const cleanDomain = domain.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, "");
+  const cleanDomain = domain.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, "").split("/")[0];
+  const localHost = isLocalOrNonPublicHost(cleanDomain);
+  const [stage, setStage] = useState<"unavatar" | "direct" | "google" | "monogram">(
+    localHost ? "monogram" : "unavatar"
+  );
   const initial = cleanDomain.charAt(0).toUpperCase() || "W";
 
   // Stage 1: Unavatar (aggregates high-res touch-icons, web manifests, and favicons)
@@ -34,7 +57,7 @@ export default function SiteFavicon({
   const colorIndex = (cleanDomain.charCodeAt(0) + cleanDomain.length) % colors.length;
   const bgGradient = colors[colorIndex];
 
-  if (stage === "monogram") {
+  if (localHost || stage === "monogram") {
     return (
       <div
         className={`bg-gradient-to-br ${bgGradient} text-white font-mono text-[9px] font-bold flex items-center justify-center select-none uppercase shadow-xs ${className}`}

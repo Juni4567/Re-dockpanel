@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, useCallback, useMemo, type ReactNode } from "react";
 import { api } from "../api";
 import { useAuth } from "./AuthContext";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
@@ -119,21 +119,27 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     setActiveServerIdState(id);
   }, []);
 
-  const activeServer = servers.find((s) => s.id === activeServerId) ?? null;
+  const activeServer = useMemo(
+    () => servers.find((s) => s.id === activeServerId) ?? null,
+    [servers, activeServerId]
+  );
   const isLocal = activeServer?.is_local ?? true;
 
+  const value = useMemo(
+    () => ({
+      servers,
+      activeServer,
+      activeServerId,
+      setActiveServerId,
+      isLocal,
+      refreshServers: fetchServers,
+      loading,
+    }),
+    [servers, activeServer, activeServerId, setActiveServerId, isLocal, fetchServers, loading]
+  );
+
   return (
-    <ServerContext.Provider
-      value={{
-        servers,
-        activeServer,
-        activeServerId,
-        setActiveServerId,
-        isLocal,
-        refreshServers: fetchServers,
-        loading,
-      }}
-    >
+    <ServerContext.Provider value={value}>
       {children}
     </ServerContext.Provider>
   );

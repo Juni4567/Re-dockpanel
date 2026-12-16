@@ -294,6 +294,7 @@ export default function Dashboard() {
   const [fetchErrors, setFetchErrors] = useState<Record<string, string>>({});
   const error = Object.values(fetchErrors)[0] || "";
   const slowAbortRef = useRef<AbortController | null>(null);
+  const backgroundAbortRef = useRef<AbortController | null>(null);
   const realtimeAbortRef = useRef<AbortController | null>(null);
   const setSourceError = useCallback((source: string, msg: string | null) => {
     setFetchErrors((prev) => {
@@ -369,7 +370,7 @@ export default function Dashboard() {
     localStorage.setItem("dp-onboarding-dismissed", "1");
   }, []);
 
-  // Fetch endpoints NOT covered by WebSocket (slow-changing data)
+  // Medium-tier polling (15s): core operational state (sites, DBs, intelligence, activity, timeline, mail queue).
   const fetchSlowData = useCallback(() => {
     slowAbortRef.current?.abort();
     const ac = new AbortController();
@@ -425,25 +426,54 @@ export default function Dashboard() {
             : "Failed to load dashboard intelligence"
         );
       });
-    // Any authenticated user — this is the one on-call surface that isn't
-    // admin-gated, built specifically so a non-admin operator can self-check
-    // without seeing the schedule layout.
+    if (isAdmin) {
+      api
+        .get<ActivityItem[]>("/activity?limit=5", opts)
+        .then(setRecentActivity)
+        .catch(() => {});
+    }
+    api
+      .get<TimelineEvent[]>("/dashboard/timeline", opts)
+      .then(setTimeline)
+      .catch(() => {});
+    if (isAdmin && !desktop && widgetConfig["disk_io"] !== false) {
+      api
+        .get<DiskIoResponse>("/system/disk-io", opts)
+        .then(setDiskIo)
+        .catch(() => {});
+    }
+    if (isAdmin) {
+      api
+        .get<MailQueueResponse>("/mail/queue", opts)
+        .then((d) => {
+          const count = d.count ?? (Array.isArray(d.queue) ? d.queue.length : 0);
+          setMailQueue(count);
+        })
+        .catch(() => {});
+    }
+  }, [isAdmin, desktop, setSourceError, widgetConfig]);
+
+  // Slow-tier polling (60s): heavier or slowly-changing server/fleet reads.
+  // Also derives dockerInfo directly from /apps to eliminate duplicate /dashboard/docker round-trips.
+  const fetchBackgroundData = useCallback(() => {
+    backgroundAbortRef.current?.abort();
+    const ac = new AbortController();
+    backgroundAbortRef.current = ac;
+    const opts = { signal: ac.signal };
+
     api
       .get<{ schedule_id: string; schedule_name: string }[]>("/on-call/whoami", opts)
       .then(setOnCallSchedules)
       .catch(() => {});
-    // Every handler in `routes/docker_apps.rs` calls `require_admin`, this one
-    // included — containers on the box belong to nobody in particular, so there is
-    // no tenant view of them to ask for. Same reasoning as the reads below.
     if (isAdmin && !desktop) {
       api
-        .get<{ container_id: string }[]>("/apps", opts)
-        .then((list) => setAppCount(list.length))
+        .get<{ container_id: string; status?: string }[]>("/apps", opts)
+        .then((list) => {
+          setAppCount(list.length);
+          const running = list.filter((c) => c.status === "running").length;
+          setDockerInfo({ total: list.length, running, stopped: list.length - running });
+        })
         .catch(() => {});
-    }
-    // Admin-gated in `routes/system.rs`. Asking as anybody else produced the
-    // page's second error banner, beside the one from `/system/info`.
-    if (isAdmin && !desktop) {
       api
         .get<{ count: number; security: number; reboot_required: boolean }>("/system/updates/count", opts)
         .then((d) => {
@@ -460,53 +490,10 @@ export default function Dashboard() {
               : "Failed to load system update status"
           );
         });
-    }
-    api
-      .get<{ points: MetricPoint[] }>("/dashboard/metrics-history", opts)
-      .then((d) => setMetricsHistory(d.points || []))
-      .catch(() => {});
-    if (!desktop) {
-      api
-        .get<{ enabled: boolean }>("/auth/2fa/status", opts)
-        .then((d) => setTwoFaEnabled(d.enabled))
-        .catch(() => {});
-    }
-    api
-      .get<{ has_schedule: boolean; has_backup: boolean }>("/backup-setup-status", opts)
-      .then(setBackupSetup)
-      .catch(() => {});
-    // Feature #1: Docker container overview. Admin-gated in the backend since
-    // v2.77.0 — it asks the agent for the same `/apps` the list above does.
-    if (isAdmin && !desktop) {
-      api
-        .get<{ total: number; running: number; stopped: number }>("/dashboard/docker", opts)
-        .then(setDockerInfo)
-        .catch(() => {});
-    }
-    // Feature #2: Recent activity feed
-    // Admin-gated in the backend; asking as anybody else is a refusal
-    // every 5s that this page then swallows (activity feed).
-    if (isAdmin) {
-      api
-        .get<ActivityItem[]>("/activity?limit=5", opts)
-        .then(setRecentActivity)
-        .catch(() => {});
-    }
-    // Unified timeline — scoped to the caller's own resources server-side
-    // (AuthUser, not AdminUser), so safe to fetch for every role.
-    api
-      .get<TimelineEvent[]>("/dashboard/timeline", opts)
-      .then(setTimeline)
-      .catch(() => {});
-    // Fleet-wide health overview — admin only in the backend (AdminUser).
-    if (isAdmin && !desktop) {
       api
         .get<FleetOverview>("/dashboard/fleet", opts)
         .then(setFleetOverview)
         .catch(() => {});
-    }
-    // Feature #8: Docker image disk usage — `docker_apps` again, so admin only.
-    if (isAdmin && !desktop) {
       api
         .get<DockerImage[] | DockerImagesResponse>("/apps/images", opts)
         .then((d) => {
@@ -527,27 +514,28 @@ export default function Dashboard() {
         })
         .catch(() => {});
     }
-    // Feature #3: Disk I/O metrics (endpoint takes ~1s due to sampling)
-    // Admin-gated in `routes/system.rs` like the rest of that module.
-    if (isAdmin && !desktop) {
-      api
-        .get<DiskIoResponse>("/system/disk-io", opts)
-        .then(setDiskIo)
-        .catch(() => {});
-    }
-    // Feature #9: Mail queue count
-    // Admin-gated in the backend; asking as anybody else is a refusal
-    // every 5s that this page then swallows (mail queue).
-    if (isAdmin) {
-      api
-        .get<MailQueueResponse>("/mail/queue", opts)
-        .then((d) => {
-          const count = d.count ?? (Array.isArray(d.queue) ? d.queue.length : 0);
-          setMailQueue(count);
-        })
-        .catch(() => {});
-    }
+    api
+      .get<{ points: MetricPoint[] }>("/dashboard/metrics-history", opts)
+      .then((d) => setMetricsHistory(d.points || []))
+      .catch(() => {});
   }, [isAdmin, desktop, setSourceError]);
+
+  // One-shot setup status (refetched only on mount or server switch, never polled every 15s)
+  useEffect(() => {
+    const ac = new AbortController();
+    const opts = { signal: ac.signal };
+    if (!desktop) {
+      api
+        .get<{ enabled: boolean }>("/auth/2fa/status", opts)
+        .then((d) => setTwoFaEnabled(d.enabled))
+        .catch(() => {});
+    }
+    api
+      .get<{ has_schedule: boolean; has_backup: boolean }>("/backup-setup-status", opts)
+      .then(setBackupSetup)
+      .catch(() => {});
+    return () => ac.abort();
+  }, [activeServerId, desktop]);
 
   // Update check. Refetched every time the tab regains focus, because the row
   // behind this banner is cleared server-side — on the first boot after an
@@ -729,6 +717,16 @@ export default function Dashboard() {
   }, [activeServerId, fetchSlowData]);
 
   useVisibilityInterval(fetchSlowData, 15000);
+
+  // Slow-tier background data — 60s cadence (metrics history, fleet overview, Docker apps/images, OS updates).
+  useEffect(() => {
+    fetchBackgroundData();
+    return () => {
+      backgroundAbortRef.current?.abort();
+    };
+  }, [activeServerId, fetchBackgroundData]);
+
+  useVisibilityInterval(fetchBackgroundData, 60000);
 
   // Live tiles — 5s, and only when the socket is not already supplying them.
   useEffect(() => {

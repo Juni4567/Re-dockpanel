@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, FormEvent, ChangeEvent } from "react";
+import { useState, useEffect, useRef, useCallback, FormEvent, ChangeEvent, lazy, Suspense } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError, withDesktopToken } from "../api";
 import { formatDate } from "../utils/format";
@@ -6,9 +6,10 @@ import { useAuth } from "../context/AuthContext";
 import { isDesktopApp, deriveDbNameFromDomain } from "../utils/desktop";
 import ConfirmDialog from "../components/ConfirmDialog";
 import ProvisionLog from "../components/ProvisionLog";
-import DatabaseMaintenanceTab from "../components/DatabaseMaintenanceTab";
-import DatabaseCleanupModal from "../components/DatabaseCleanupModal";
 import { showGlobalNotification } from "../context/NotificationContext";
+
+const DatabaseMaintenanceTab = lazy(() => import("../components/DatabaseMaintenanceTab"));
+const DatabaseCleanupModal = lazy(() => import("../components/DatabaseCleanupModal"));
 
 interface Site {
   id: string;
@@ -2310,12 +2311,14 @@ function AdvancedDatabaseManager({
           )}
 
           {activeTab === "maintenance" && (
-            <DatabaseMaintenanceTab
-              databaseId={database.id}
-              databaseName={database.name}
-              engine={database.engine}
-              onChanged={loadTables}
-            />
+            <Suspense fallback={<div className="py-8 text-center text-xs font-mono text-dark-300">Loading maintenance tools...</div>}>
+              <DatabaseMaintenanceTab
+                databaseId={database.id}
+                databaseName={database.name}
+                engine={database.engine}
+                onChanged={loadTables}
+              />
+            </Suspense>
           )}
         </div>
       </div>
@@ -3565,12 +3568,14 @@ export default function Databases() {
         />
       )}
       {showCleanupModal && (
-        <DatabaseCleanupModal
-          onClose={() => setShowCleanupModal(false)}
-          onCompleted={() => {
-            fetchData();
-          }}
-        />
+        <Suspense fallback={null}>
+          <DatabaseCleanupModal
+            onClose={() => setShowCleanupModal(false)}
+            onCompleted={() => {
+              fetchData();
+            }}
+          />
+        </Suspense>
       )}
       </div>
     </div>

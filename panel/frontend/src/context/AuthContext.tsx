@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode } from "react";
 import { api, getDesktopAuthHeaders } from "../api";
 import { logger } from "../utils/logger";
 
@@ -47,7 +47,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setLoading(false));
   }, []);
 
-  const login = async (email: string, password: string): Promise<TwoFaChallenge | null> => {
+  const login = useCallback(async (email: string, password: string): Promise<TwoFaChallenge | null> => {
     const data = await api.post<{ user?: User; requires_2fa?: boolean; temp_token?: string }>("/auth/login", {
       email,
       password,
@@ -59,17 +59,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(data.user);
     }
     return null;
-  };
+  }, []);
 
-  const verify2fa = async (tempToken: string, code: string) => {
+  const verify2fa = useCallback(async (tempToken: string, code: string) => {
     const data = await api.post<{ user: User }>("/auth/2fa/verify", {
       temp_token: tempToken,
       code,
     });
     setUser(data.user);
-  };
+  }, []);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     try {
       await api.post("/auth/logout");
     } catch (e) {
@@ -86,10 +86,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sessionStorage.removeItem("dp:passkey-return");
       setUser(null);
     }
-  };
+  }, []);
+
+  const value = useMemo(
+    () => ({ user, login, verify2fa, logout, loading }),
+    [user, login, verify2fa, logout, loading]
+  );
 
   return (
-    <AuthContext.Provider value={{ user, login, verify2fa, logout, loading }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );

@@ -8,9 +8,6 @@ import { BrandingProvider } from "./context/BrandingContext";
 import { NotificationProvider } from "./context/NotificationContext";
 import LayoutShell from "./components/LayoutShell";
 import RequireRole from "./components/RequireRole";
-import Login from "./pages/Login";
-import Setup from "./pages/Setup";
-import Dashboard from "./pages/Dashboard";
 import "./index.css";
 
 // Theme + layout attributes. This is a `<script type="module">` (index.html), so
@@ -85,6 +82,9 @@ class ChunkErrorBoundary extends Component<{ children: ReactNode }, { hasError: 
   }
 }
 
+const Login = lazyRetry(() => import("./pages/Login"));
+const Setup = lazyRetry(() => import("./pages/Setup"));
+const Dashboard = lazyRetry(() => import("./pages/Dashboard"));
 const Register = lazyRetry(() => import("./pages/Register"));
 const ForgotPassword = lazyRetry(() => import("./pages/ForgotPassword"));
 const ResetPassword = lazyRetry(() => import("./pages/ResetPassword"));
