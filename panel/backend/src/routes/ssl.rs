@@ -1241,22 +1241,9 @@ pub async fn revoke(
 
     tracing::info!("SSL revoked for {} by {}", site.domain, claims.email);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "ssl.revoke",
-        Some("site"), Some(&site.domain), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "ssl.revoke",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("site"),
-        Some(&site.domain),
-        None,
-        None,
-        "warning",
-        claims.key_id,
+        Some("site"), Some(&site.domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "domain": site.domain })))

@@ -8,7 +8,6 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::{internal_error, err, ApiError};
-use crate::services::activity;
 use crate::AppState;
 
 #[derive(serde::Deserialize)]
@@ -87,14 +86,9 @@ pub async fn create(
     .map_err(|e| internal_error("create api_keys", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "api_key.created",
-        Some("api_key"), Some(name), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "api_key.created", Some(&claims.email), ip.as_deref(),
-        Some("api_key"), Some(name), None, None, "info", claims.key_id,
+        Some("api_key"), Some(name), None, ip.as_deref(), "info", claims.key_id,
     ).await;
 
     Ok((
@@ -140,14 +134,9 @@ pub async fn revoke(
     }
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "api_key.revoked",
-        Some("api_key"), Some(&key_name), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "api_key.revoked", Some(&claims.email), ip.as_deref(),
-        Some("api_key"), Some(&key_name), None, None, "info", claims.key_id,
+        Some("api_key"), Some(&key_name), None, ip.as_deref(), "info", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -196,14 +185,9 @@ pub async fn rotate(
     .map_err(|e| internal_error("rotate", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "api_key.rotated",
-        Some("api_key"), Some(&name), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "api_key.rotated", Some(&claims.email), ip.as_deref(),
-        Some("api_key"), Some(&name), None, None, "info", claims.key_id,
+        Some("api_key"), Some(&name), None, ip.as_deref(), "info", claims.key_id,
     ).await;
 
     Ok((

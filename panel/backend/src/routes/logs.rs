@@ -391,31 +391,10 @@ pub async fn truncate_log(
         .await
         .map_err(|e| agent_error("Truncate", e))?;
     let ip = crate::routes::client_ip(&headers);
-    crate::services::activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "logs.truncate",
-        None,
-        None,
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "logs.truncate",
-        Some(&claims.email),
-        ip.as_deref(),
-        None,
-        None,
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "logs.truncate",
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
+    ).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

@@ -473,23 +473,9 @@ pub async fn create_domain(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "mail.domain.create",
-        Some("mail"), Some(&domain),
-        grantee.as_ref().map(|(w,)| w.as_str()), ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "mail.domain.create",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("mail"),
-        Some(&domain),
-        grantee.as_ref().map(|(w,)| w.as_str()),
-        None,
-        "warning",
-        claims.key_id,
+        Some("mail"), Some(&domain), grantee.as_ref().map(|(w,)| w.as_str()), ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok((StatusCode::CREATED, Json(mail_domain)))
@@ -597,22 +583,9 @@ pub async fn delete_domain(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "mail.domain.delete",
-        Some("mail"), Some(&domain), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "mail.domain.delete",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("mail"),
-        Some(&domain),
-        None,
-        None,
-        "warning",
-        claims.key_id,
+        Some("mail"), Some(&domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -889,22 +862,9 @@ pub async fn update_account(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "mail.account.update",
-        Some("mail"), Some(&email), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "mail.account.update",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("mail"),
-        Some(&email),
-        None,
-        None,
-        "warning",
-        claims.key_id,
+        Some("mail"), Some(&email), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -933,22 +893,9 @@ pub async fn delete_account(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "mail.account.delete",
-        Some("mail"), Some(&email), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "mail.account.delete",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("mail"),
-        Some(&email),
-        None,
-        None,
-        "warning",
-        claims.key_id,
+        Some("mail"), Some(&email), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -1781,9 +1728,9 @@ pub async fn relay_configure(
     agent.post("/mail/relay/configure", Some(body)).await
         .map_err(|e| agent_error("SMTP relay", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(&state.db, claims.sub, &claims.email, "mail.relay_configure", None, None, None, ip.as_deref(), claims.key_id).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "mail.relay_configure", Some(&claims.email), ip.as_deref(), None, None, None, None, "warning", claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "mail.relay_configure",
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -2278,9 +2225,9 @@ pub async fn mailbox_backup_delete(
     agent.post("/mail/backups/delete", Some(body)).await
         .map_err(|e| agent_error("Delete backup", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(&state.db, claims.sub, &claims.email, "mail.backup_delete", None, None, None, ip.as_deref(), claims.key_id).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "mail.backup_delete", Some(&claims.email), ip.as_deref(), None, None, None, None, "warning", claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "mail.backup_delete",
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -2309,9 +2256,9 @@ pub async fn tls_enforce(
     agent.post("/mail/tls/enforce", Some(body)).await
         .map_err(|e| agent_error("TLS enforce", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(&state.db, claims.sub, &claims.email, "mail.tls_enforce", None, None, None, ip.as_deref(), claims.key_id).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "mail.tls_enforce", Some(&claims.email), ip.as_deref(), None, None, None, None, "warning", claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "mail.tls_enforce",
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }

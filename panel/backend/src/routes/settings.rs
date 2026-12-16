@@ -1075,14 +1075,9 @@ pub async fn import_config(
 
     let ip = crate::routes::client_ip(&headers);
 
-    crate::services::activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "settings.import",
-        Some("settings"), None, None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "settings.import", Some(&claims.email), ip.as_deref(),
-        Some("settings"), None, None, None, "warning", claims.key_id,
+        Some("settings"), None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({
@@ -1236,36 +1231,12 @@ pub async fn reencrypt_credentials(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "settings.credentials.reencrypt",
-        Some("settings"),
-        None,
-        Some(&format!(
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "settings.credentials.reencrypt",
+        Some("settings"), None, Some(&format!(
             "examined {examined}, rewritten {rewritten}, unreadable {unreadable}, raced {raced}"
-        )),
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "settings.credentials.reencrypt",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("settings"),
-        None,
-        Some(&format!(
-            "examined {examined}, rewritten {rewritten}, unreadable {unreadable}, raced {raced}"
-        )),
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+        )), ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     if unreadable > 0 {
         tracing::error!(

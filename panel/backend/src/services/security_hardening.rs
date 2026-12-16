@@ -157,6 +157,7 @@ fn write_to_audit_file(
         let det = details.unwrap_or("-");
         let _ = writeln!(file, "{ts}\t{severity}\t{event_type}\t{email}\t{ip}\t{det}");
     }
+    crate::services::audit::maybe_prune_default_audit_dir();
 }
 
 // ── Suspicious Event Tracking (Feature 4/9) ─────────────────────────────

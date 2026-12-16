@@ -553,29 +553,9 @@ pub async fn push_to_prod(
 
     tracing::info!("Pushed {} → {}", staging.domain, parent.domain);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "staging.push",
-        Some("site"),
-        Some(&staging.domain),
-        Some(&format!("{} → {}", staging.domain, parent.domain)),
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "staging.push",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("site"),
-        Some(&staging.domain),
-        Some(&format!("{} → {}", staging.domain, parent.domain)),
-        None,
-        "warning",
-        claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "staging.push",
+        Some("site"), Some(&staging.domain), Some(&format!("{} → {}", staging.domain, parent.domain)), ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "message": format!("Pushed {} → {}", staging.domain, parent.domain) })))
@@ -657,29 +637,9 @@ pub async fn destroy(
 
     tracing::info!("Staging deleted: {}", staging.domain);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "staging.delete",
-        Some("site"),
-        Some(&staging.domain),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "staging.delete",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("site"),
-        Some(&staging.domain),
-        None,
-        None,
-        "warning",
-        claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "staging.delete",
+        Some("site"), Some(&staging.domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "domain": staging.domain })))

@@ -733,10 +733,9 @@ pub async fn add_ssh_key(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let result = agent.post("/ssh-keys", Some(body)).await.map_err(|e| agent_error("Add SSH key", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(&state.db, claims.sub, &claims.email, "ssh.key.add", Some("system"), None, None, ip.as_deref(), claims.key_id).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "ssh.key.add", Some(&claims.email), ip.as_deref(),
-        Some("system"), None, None, None, "warning", claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "ssh.key.add",
+        Some("system"), None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(result))
 }
@@ -750,10 +749,9 @@ pub async fn remove_ssh_key(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let result = agent.delete(&format!("/ssh-keys/{fingerprint}")).await.map_err(|e| agent_error("Remove SSH key", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(&state.db, claims.sub, &claims.email, "ssh.key.remove", Some("system"), None, None, ip.as_deref(), claims.key_id).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "ssh.key.remove", Some(&claims.email), ip.as_deref(),
-        Some("system"), None, None, None, "warning", claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "ssh.key.remove",
+        Some("system"), None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(result))
 }
@@ -909,13 +907,9 @@ pub async fn install_powerdns(
 
                 emit("install", "Installing PowerDNS", "done", None);
                 emit("complete", "PowerDNS installed", "done", None);
-                activity::log_activity(
+                crate::services::audit::record_user(
                     &db, user_id, &email, "service.install",
-                    Some("system"), Some("powerdns"), None, ip.as_deref(), key_id,
-                ).await;
-                crate::services::security_hardening::audit_log(
-                    &db, "service.install", Some(&email), ip.as_deref(),
-                    Some("system"), Some("powerdns"), None, None, "warning", key_id,
+                    Some("system"), Some("powerdns"), None, ip.as_deref(), "warning", key_id,
                 ).await;
                 tracing::info!("Service installed: PowerDNS");
             }
@@ -1115,13 +1109,9 @@ pub async fn uninstall_powerdns(
 
                 emit("install", "Uninstalling PowerDNS", "done", None);
                 emit("complete", "PowerDNS uninstalled", "done", None);
-                activity::log_activity(
+                crate::services::audit::record_user(
                     &db, user_id, &email, "service.uninstall",
-                    Some("system"), Some("powerdns"), None, ip.as_deref(), key_id,
-                ).await;
-                crate::services::security_hardening::audit_log(
-                    &db, "service.uninstall", Some(&email), ip.as_deref(),
-                    Some("system"), Some("powerdns"), None, None, "warning", key_id,
+                    Some("system"), Some("powerdns"), None, ip.as_deref(), "warning", key_id,
                 ).await;
                 tracing::info!("Service uninstalled: PowerDNS");
             }
@@ -1202,10 +1192,9 @@ pub async fn traefik_install(
         .execute(&state.db).await.ok();
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(&state.db, claims.sub, &claims.email, "traefik.install", Some("system"), None, None, ip.as_deref(), claims.key_id).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "traefik.install", Some(&claims.email), ip.as_deref(),
-        Some("system"), None, None, None, "warning", claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "traefik.install",
+        Some("system"), None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(result))
@@ -1228,10 +1217,9 @@ pub async fn traefik_uninstall(
         .execute(&state.db).await.ok();
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(&state.db, claims.sub, &claims.email, "traefik.uninstall", Some("system"), None, None, ip.as_deref(), claims.key_id).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "traefik.uninstall", Some(&claims.email), ip.as_deref(),
-        Some("system"), None, None, None, "warning", claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "traefik.uninstall",
+        Some("system"), None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(result))

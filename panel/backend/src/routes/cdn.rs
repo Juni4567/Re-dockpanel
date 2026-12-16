@@ -260,14 +260,9 @@ pub async fn delete_zone(
         .map_err(|e| internal_error("delete cdn zone", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "cdn.delete",
-        Some("cdn"), Some(&zone.domain), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "cdn.delete", Some(&claims.email), ip.as_deref(),
-        Some("cdn"), Some(&zone.domain), None, None, "warning", claims.key_id,
+        Some("cdn"), Some(&zone.domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))

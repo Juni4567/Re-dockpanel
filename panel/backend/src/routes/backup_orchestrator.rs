@@ -1180,22 +1180,9 @@ pub async fn restore_db_backup(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "db_backup.restore",
-        Some("database"), Some(&backup.db_name), Some(&backup.filename), ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "db_backup.restore",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("database"),
-        Some(&backup.db_name),
-        Some(&backup.filename),
-        None,
-        "info",
-        claims.key_id,
+        Some("database"), Some(&backup.db_name), Some(&backup.filename), ip.as_deref(), "info", claims.key_id,
     ).await;
 
     fire_event(&state.db, "db_backup.restored", serde_json::json!({
@@ -1385,22 +1372,9 @@ pub async fn restore_volume_backup(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "volume_backup.restore",
-        Some("volume"), Some(&backup.container_name), Some(&backup.filename), ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "volume_backup.restore",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("volume"),
-        Some(&backup.container_name),
-        Some(&backup.filename),
-        None,
-        "info",
-        claims.key_id,
+        Some("volume"), Some(&backup.container_name), Some(&backup.filename), ip.as_deref(), "info", claims.key_id,
     ).await;
 
     fire_event(&state.db, "volume_backup.restored", serde_json::json!({
@@ -1593,21 +1567,37 @@ pub async fn storage_history(
     State(state): State<AppState>,
     AdminUser(_claims): AdminUser,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    // Query system_logs for 'backup_storage' entries, aggregate daily totals over last 30 days
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT DATE(created_at)::TEXT as day, message \
-         FROM system_logs \
-         WHERE source = 'backup_storage' AND created_at > NOW() - INTERVAL '30 days' \
-         ORDER BY created_at ASC"
+    // Primary source: dedicated daily backup_storage_metrics table (one row per day).
+    let metric_rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT recorded_date::TEXT AS day, total_bytes \
+         FROM backup_storage_metrics \
+         WHERE recorded_date >= CURRENT_DATE - INTERVAL '30 days' \
+         ORDER BY recorded_date ASC"
     )
-    .fetch_all(&state.db).await
+    .fetch_all(&state.db)
+    .await
     .map_err(|e| internal_error("storage history", e))?;
 
-    // Group by day, keep the last reading per day
     let mut daily: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
-    for (day, message) in &rows {
-        if let Ok(bytes) = message.parse::<i64>() {
-            daily.insert(day.clone(), bytes);
+    for (day, bytes) in metric_rows {
+        daily.insert(day, bytes);
+    }
+
+    // Legacy fallback: fill any missing historical days from pre-migration system_logs rows.
+    if daily.is_empty() {
+        let legacy_rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT DATE(created_at)::TEXT as day, message \
+             FROM system_logs \
+             WHERE source = 'backup_storage' AND created_at > NOW() - INTERVAL '30 days' \
+             ORDER BY created_at ASC"
+        )
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        for (day, message) in &legacy_rows {
+            if let Ok(bytes) = message.parse::<i64>() {
+                daily.insert(day.clone(), bytes);
+            }
         }
     }
 

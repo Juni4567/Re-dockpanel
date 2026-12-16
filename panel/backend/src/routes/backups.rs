@@ -441,13 +441,9 @@ pub async fn restore(
                         "Restore incomplete for {domain_clone}: files_restored={files_restored}, database failures: {}",
                         failed.join("; ")
                     );
-                    activity::log_activity(
+                    crate::services::audit::record_user(
                         &db, user_id, &email, "backup.restore_partial",
-                        Some("backup"), Some(&domain_clone), Some(&filename), ip.as_deref(), key_id,
-                    ).await;
-                    crate::services::security_hardening::audit_log(
-                        &db, "backup.restore_partial", Some(&email), ip.as_deref(),
-                        Some("backup"), Some(&domain_clone), Some(&filename), None, "warning", key_id,
+                        Some("backup"), Some(&domain_clone), Some(&filename), ip.as_deref(), "warning", key_id,
                     ).await;
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     logs.lock().unwrap_or_else(|e| e.into_inner()).remove(&restore_id);
@@ -501,13 +497,9 @@ pub async fn restore(
 
                 emit("complete", "Backup restored", "done", None);
                 tracing::info!("Backup restored: {filename} for {domain_clone}");
-                activity::log_activity(
+                crate::services::audit::record_user(
                     &db, user_id, &email, "backup.restore",
-                    Some("backup"), Some(&domain_clone), Some(&filename), ip.as_deref(), key_id,
-                ).await;
-                crate::services::security_hardening::audit_log(
-                    &db, "backup.restore", Some(&email), ip.as_deref(),
-                    Some("backup"), Some(&domain_clone), Some(&filename), None, "info", key_id,
+                    Some("backup"), Some(&domain_clone), Some(&filename), ip.as_deref(), "info", key_id,
                 ).await;
             }
             Err(e) => {

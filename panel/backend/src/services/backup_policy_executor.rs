@@ -261,19 +261,29 @@ async fn tick(db: &PgPool, agents: &AgentRegistry, jwt_secret: &str) -> Result<(
         execute_policy(db, agents, policy, jwt_secret).await;
     }
 
-    // Record backup storage metric for growth tracking. SUM(BIGINT) returns
-    // NUMERIC in postgres — cast to bigint so sqlx can decode into i64.
-    let total_storage: Option<(i64,)> = sqlx::query_as(
-        "SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM ( \
-            SELECT size_bytes FROM backups UNION ALL \
-            SELECT size_bytes FROM database_backups UNION ALL \
-            SELECT size_bytes FROM volume_backups \
-        ) t"
-    ).fetch_one(db).await.ok();
-    if let Some((bytes,)) = total_storage {
-        let _ = sqlx::query(
-            "INSERT INTO system_logs (level, source, message) VALUES ('info', 'backup_storage', $1)"
-        ).bind(format!("{}", bytes)).execute(db).await;
+    // Record daily backup storage metric into dedicated backup_storage_metrics table
+    // (throttled to once per hour; upserts one row per day instead of spamming system_logs
+    // with 1,440 rows/day). SUM(BIGINT) returns NUMERIC in postgres — cast to bigint.
+    static LAST_STORAGE_SAMPLE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let sample_now = now.timestamp();
+    let prev_sample = LAST_STORAGE_SAMPLE.load(std::sync::atomic::Ordering::Relaxed);
+    if sample_now - prev_sample >= 3600 {
+        LAST_STORAGE_SAMPLE.store(sample_now, std::sync::atomic::Ordering::Relaxed);
+        let total_storage: Option<(i64,)> = sqlx::query_as(
+            "SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM ( \
+                SELECT size_bytes FROM backups UNION ALL \
+                SELECT size_bytes FROM database_backups UNION ALL \
+                SELECT size_bytes FROM volume_backups \
+            ) t"
+        ).fetch_one(db).await.ok();
+        if let Some((bytes,)) = total_storage {
+            let _ = sqlx::query(
+                "INSERT INTO backup_storage_metrics (recorded_date, total_bytes, recorded_at) \
+                 VALUES (CURRENT_DATE, $1, NOW()) \
+                 ON CONFLICT (recorded_date) DO UPDATE \
+                 SET total_bytes = EXCLUDED.total_bytes, recorded_at = NOW()"
+            ).bind(bytes).execute(db).await;
+        }
     }
 
     // Proactive backup freshness alerting — once per hour

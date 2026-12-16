@@ -162,14 +162,9 @@ pub async fn update_config(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "whmcs.configured",
-        Some("settings"), None, None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "whmcs.configured", Some(&claims.email), ip.as_deref(),
-        Some("settings"), None, None, None, "warning", claims.key_id,
+        Some("settings"), None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "webhook_secret": webhook_secret })))
@@ -187,14 +182,9 @@ pub async fn delete_config(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "whmcs.removed",
-        Some("settings"), None, None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "whmcs.removed", Some(&claims.email), ip.as_deref(),
-        Some("settings"), None, None, None, "warning", claims.key_id,
+        Some("settings"), None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))

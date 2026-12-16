@@ -963,14 +963,9 @@ pub async fn delete_record(
                 return Err(err(StatusCode::UNPROCESSABLE_ENTITY, &format!("Cloudflare error: {errors}")));
             }
 
-            activity::log_activity(
+            crate::services::audit::record_user(
                 &state.db, claims.sub, &claims.email, "dns.record.delete",
-                Some("dns"), Some(&zone.domain), None, ip.as_deref(), claims.key_id,
-            ).await;
-
-            crate::services::security_hardening::audit_log(
-                &state.db, "dns.record.delete", Some(&claims.email), ip.as_deref(),
-                Some("dns"), Some(&zone.domain), None, None, "warning", claims.key_id,
+                Some("dns"), Some(&zone.domain), None, ip.as_deref(), "warning", claims.key_id,
             ).await;
 
             Ok(Json(serde_json::json!({ "ok": true })))
@@ -1037,14 +1032,9 @@ pub async fn delete_record(
                 return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "PowerDNS rejected the record"));
             }
 
-            activity::log_activity(
+            crate::services::audit::record_user(
                 &state.db, claims.sub, &claims.email, "dns.record.delete",
-                Some("dns"), Some(&zone.domain), None, ip.as_deref(), claims.key_id,
-            ).await;
-
-            crate::services::security_hardening::audit_log(
-                &state.db, "dns.record.delete", Some(&claims.email), ip.as_deref(),
-                Some("dns"), Some(&zone.domain), None, None, "warning", claims.key_id,
+                Some("dns"), Some(&zone.domain), None, ip.as_deref(), "warning", claims.key_id,
             ).await;
 
             Ok(Json(serde_json::json!({ "ok": true })))
@@ -1562,15 +1552,9 @@ pub async fn cf_update_setting(
     }
 
     tracing::info!("CF setting updated: {setting}={value} for zone {}", zone.domain);
-    activity::log_activity(
-        &state.db, claims.sub, &claims.email,
-        &format!("dns.cf.setting.{setting}"),
-        Some("dns_zone"), Some(&zone.domain), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, &format!("dns.cf.setting.{setting}"), Some(&claims.email), ip.as_deref(),
-        Some("dns_zone"), Some(&zone.domain), None, None, "warning", claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, &format!("dns.cf.setting.{setting}"),
+        Some("dns_zone"), Some(&zone.domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({

@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
 use crate::error::{internal_error, err, ApiError};
-use crate::services::activity;
 use crate::AppState;
 
 #[derive(serde::Deserialize)]
@@ -185,32 +184,10 @@ pub async fn create(
 
     let caller_ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "server.create",
-        Some("server"),
-        Some(name),
-        None,
-        caller_ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "server.create",
-        Some(&claims.email),
-        caller_ip.as_deref(),
-        Some("server"),
-        Some(name),
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "server.create",
+        Some("server"), Some(name), None, caller_ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok((
         StatusCode::CREATED,
@@ -274,32 +251,10 @@ pub async fn remove(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "server.delete",
-        Some("server"),
-        Some(&server.name),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "server.delete",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("server"),
-        Some(&server.name),
-        None,
-        None,
-        "critical",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "server.delete",
+        Some("server"), Some(&server.name), None, ip.as_deref(), "critical", claims.key_id,
+    ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "name": server.name })))
 }
@@ -335,32 +290,10 @@ pub async fn rotate_cert_pin(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "server.rotate_cert_pin",
-        Some("server"),
-        Some(&server.name),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "server.rotate_cert_pin",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("server"),
-        Some(&server.name),
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "server.rotate_cert_pin",
+        Some("server"), Some(&server.name), None, ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -472,32 +405,10 @@ pub async fn update(
 
     let caller_ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "server.update",
-        Some("server"),
-        Some(name),
-        None,
-        caller_ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "server.update",
-        Some(&claims.email),
-        caller_ip.as_deref(),
-        Some("server"),
-        Some(name),
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "server.update",
+        Some("server"), Some(name), None, caller_ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok(Json(updated))
 }
@@ -589,32 +500,10 @@ pub async fn rotate_token(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "server.rotate_token",
-        Some("server"),
-        None,
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "server.rotate_token",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("server"),
-        None,
-        None,
-        None,
-        "critical",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "server.rotate_token",
+        Some("server"), None, None, ip.as_deref(), "critical", claims.key_id,
+    ).await;
 
     Ok(Json(serde_json::json!({
         "success": true,

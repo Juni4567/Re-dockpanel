@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::auth::{AdminUser, ServerScope};
 use crate::error::{internal_error, err, agent_error, ApiError};
-use crate::services::{activity, security_hardening};
+use crate::services::security_hardening;
 use crate::AppState;
 
 /// Escape a value for interpolation into `compliance_report`'s HTML. Findings
@@ -97,15 +97,9 @@ pub async fn add_firewall_rule(
 
     let rule_name = format!("{port}/{proto}");
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "firewall.add",
-        Some("firewall"), Some(&rule_name), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "firewall.add", Some(&claims.email), ip.as_deref(),
-        Some("firewall"), Some(&rule_name), None, None, "warning",
-        claims.key_id,
+        Some("firewall"), Some(&rule_name), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(result))
@@ -126,15 +120,9 @@ pub async fn delete_firewall_rule(
         .map_err(|e| agent_error("Delete firewall rule", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "firewall.delete",
-        Some("firewall"), Some(&format!("rule #{number}")), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "firewall.delete", Some(&claims.email), ip.as_deref(),
-        Some("firewall"), Some(&format!("rule #{number}")), None, None, "warning",
-        claims.key_id,
+        Some("firewall"), Some(&format!("rule #{number}")), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -164,15 +152,9 @@ pub async fn ssh_disable_password(
     agent.post("/security/ssh/disable-password", None).await
         .map_err(|e| agent_error("SSH config", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "security.ssh_disable_password",
-        None, None, None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "security.ssh_disable_password", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "warning",
-        claims.key_id,
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -187,15 +169,9 @@ pub async fn ssh_enable_password(
     agent.post("/security/ssh/enable-password", None).await
         .map_err(|e| agent_error("SSH config", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "security.ssh_enable_password",
-        None, None, None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "security.ssh_enable_password", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "warning",
-        claims.key_id,
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -210,15 +186,9 @@ pub async fn ssh_disable_root(
     agent.post("/security/ssh/disable-root", None).await
         .map_err(|e| agent_error("SSH config", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "security.ssh_disable_root",
-        None, None, None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "security.ssh_disable_root", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "warning",
-        claims.key_id,
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -234,15 +204,9 @@ pub async fn ssh_change_port(
     agent.post("/security/ssh/change-port", Some(body)).await
         .map_err(|e| agent_error("SSH config", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "security.ssh_change_port",
-        None, None, None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "security.ssh_change_port", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "warning",
-        claims.key_id,
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -542,15 +506,9 @@ pub async fn setup_panel_jail(
     agent.post("/security/panel-jail/setup", None).await
         .map_err(|e| agent_error("Panel jail", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "security.panel_jail_setup",
-        None, None, None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "security.panel_jail_setup", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "info",
-        claims.key_id,
+        None, None, None, ip.as_deref(), "info", claims.key_id,
     ).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -665,31 +623,10 @@ pub async fn canary_arm(
     }
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "security.canary_armed",
-        Some("canary"),
-        None,
-        Some(&format!("Armed {armed} of {total} canary files")),
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "security.canary_armed",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("canary"),
-        None,
-        Some(&format!("Armed {armed} of {total} canary files")),
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "security.canary_armed",
+        Some("canary"), None, Some(&format!("Armed {armed} of {total} canary files")), ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok(Json(result))
 }
@@ -718,15 +655,9 @@ pub async fn apply_security_fix(
     let fix_type = body.get("fix_type").and_then(|v| v.as_str()).unwrap_or("unknown");
     let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("unknown");
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, &format!("security.fix.{fix_type}"),
-        Some("security"), Some(target), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, &format!("security.fix.{fix_type}"), Some(&claims.email), ip.as_deref(),
-        Some("security"), Some(target), None, None, "warning",
-        claims.key_id,
+        Some("security"), Some(target), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
     Ok(Json(result))
 }

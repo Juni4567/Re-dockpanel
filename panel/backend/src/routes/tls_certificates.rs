@@ -22,7 +22,6 @@ use uuid::Uuid;
 
 use crate::auth::{AuthUser, ServerScope};
 use crate::error::{agent_error, err, internal_error, require_admin, ApiError};
-use crate::services::activity;
 use crate::services::agent::{AgentError, AgentHandle};
 use crate::AppState;
 
@@ -408,32 +407,10 @@ pub async fn create(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "tls_certificate.create",
-        Some("tls_certificate"),
-        Some(&row.alias),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "tls_certificate.create",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("tls_certificate"),
-        Some(&row.alias),
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "tls_certificate.create",
+        Some("tls_certificate"), Some(&row.alias), None, ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok((StatusCode::CREATED, Json(cert_json(&row, &[]))))
 }
@@ -509,32 +486,10 @@ pub async fn replace(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "tls_certificate.replace",
-        Some("tls_certificate"),
-        Some(&updated.alias),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "tls_certificate.replace",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("tls_certificate"),
-        Some(&updated.alias),
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "tls_certificate.replace",
+        Some("tls_certificate"), Some(&updated.alias), None, ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok(Json(cert_json(&updated, &in_use_by)))
 }
@@ -593,32 +548,10 @@ pub async fn remove(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "tls_certificate.delete",
-        Some("tls_certificate"),
-        Some(&row.alias),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "tls_certificate.delete",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("tls_certificate"),
-        Some(&row.alias),
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "tls_certificate.delete",
+        Some("tls_certificate"), Some(&row.alias), None, ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "alias": row.alias })))
 }

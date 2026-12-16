@@ -194,32 +194,10 @@ pub async fn create(
     .map_err(|e| internal_error("create extensions", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "extension.created",
-        Some("extension"),
-        Some(name),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "extension.created",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("extension"),
-        Some(name),
-        None,
-        None,
-        "info",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "extension.created",
+        Some("extension"), Some(name), None, ip.as_deref(), "info", claims.key_id,
+    ).await;
 
     Ok((
         StatusCode::CREATED,
@@ -392,32 +370,10 @@ pub async fn remove(
     }
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "extension.deleted",
-        Some("extension"),
-        Some(&ext_name),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "extension.deleted",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("extension"),
-        Some(&ext_name),
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "extension.deleted",
+        Some("extension"), Some(&ext_name), None, ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -593,32 +549,10 @@ pub async fn rotate_secret(
         .map_err(|e| internal_error("rotate secret", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "extension.rotate_secret",
-        Some("extension"),
-        Some(&ext_name),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "extension.rotate_secret",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("extension"),
-        Some(&ext_name),
-        None,
-        None,
-        "info",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "extension.rotate_secret",
+        Some("extension"), Some(&ext_name), None, ip.as_deref(), "info", claims.key_id,
+    ).await;
 
     Ok(Json(serde_json::json!({ "webhook_secret": new_secret })))
 }

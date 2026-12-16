@@ -328,32 +328,10 @@ pub async fn update_user(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "reseller.user.update",
-        Some("user"),
-        Some(&user.1),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "reseller.user.update",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("user"),
-        Some(&user.1),
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "reseller.user.update",
+        Some("user"), Some(&user.1), None, ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -426,32 +404,10 @@ pub async fn delete_user(
     );
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "reseller.user.delete",
-        Some("user"),
-        Some(&user.1),
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "reseller.user.delete",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("user"),
-        Some(&user.1),
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "reseller.user.delete",
+        Some("user"), Some(&user.1), None, ip.as_deref(), "warning", claims.key_id,
+    ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "email": user.1 })))
 }

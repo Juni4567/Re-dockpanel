@@ -376,32 +376,10 @@ pub async fn register_begin(
     if let Err(e) = require_enrolment_proof(&state, &claims, &user, &proof).await {
         // A rejected proof is worth a trail; a bare challenge is not an event.
         if proof.code.is_some() || proof.current_password.is_some() {
-            crate::services::activity::log_activity(
-                &state.db,
-                claims.sub,
-                &claims.email,
-                "passkey.reauth_failed",
-                Some("passkey"),
-                None,
-                None,
-                None,
-                claims.key_id,
-            )
-            .await;
-
-            crate::services::security_hardening::audit_log(
-                &state.db,
-                "passkey.reauth_failed",
-                Some(&claims.email),
-                None,
-                Some("passkey"),
-                None,
-                None,
-                None,
-                "warning",
-                claims.key_id,
-            )
-            .await;
+            crate::services::audit::record_user(
+                &state.db, claims.sub, &claims.email, "passkey.reauth_failed",
+                Some("passkey"), None, None, None, "warning", claims.key_id,
+            ).await;
         }
         return Err(e);
     }
@@ -613,13 +591,8 @@ pub async fn register_complete(
     .map_err(|e| internal_error("store passkey", e))?;
 
     // Audit log
-    crate::services::activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "passkey.registered",
-        Some("passkey"), Some(name), None, None, claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "passkey.registered", Some(&claims.email), None,
         Some("passkey"), Some(name), None, None, "warning", claims.key_id,
     ).await;
 
@@ -1052,14 +1025,9 @@ pub async fn delete_passkey(
     }
 
     let ip = crate::routes::client_ip(&headers);
-    crate::services::activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "passkey.deleted",
-        Some("passkey"), None, None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "passkey.deleted", Some(&claims.email), ip.as_deref(),
-        Some("passkey"), None, None, None, "warning", claims.key_id,
+        Some("passkey"), None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))

@@ -391,13 +391,9 @@ pub async fn login(
             if !verified {
                 record_login_attempt(&state.login_attempts, &ip);
                 // Log failed login attempt (never log password)
-                activity::log_activity(
+                crate::services::audit::record_user(
                     &state.db, u.id, &u.email, "auth.login_failed",
-                    None, None, None, Some(&ip), None,
-                ).await;
-                crate::services::security_hardening::audit_log(
-                    &state.db, "auth.login_failed", Some(&u.email), Some(&ip),
-                    None, None, None, None, "warning", None,
+                    None, None, None, Some(&ip), "warning", None,
                 ).await;
                 return Err(err(StatusCode::UNAUTHORIZED, "Invalid credentials"));
             }
@@ -1219,12 +1215,8 @@ pub async fn reset_password(
         }
     }
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, user.id, &user.email, "auth.password_reset",
-        None, None, None, None, None,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "auth.password_reset", Some(&user.email), None,
         None, None, None, None, "warning", None,
     ).await;
 
@@ -1624,13 +1616,9 @@ pub async fn twofa_enable(
     .map_err(|e| internal_error("2FA enable", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "auth.2fa_enabled",
-        None, None, None, ip.as_deref(), claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "auth.2fa_enabled", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "warning", claims.key_id,
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({
@@ -1881,13 +1869,9 @@ pub async fn twofa_disable(
     .map_err(|e| internal_error("2FA disable", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "auth.2fa_disabled",
-        None, None, None, ip.as_deref(), claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "auth.2fa_disabled", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "warning", claims.key_id,
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "message": "2FA has been disabled" })))
@@ -1975,13 +1959,9 @@ pub async fn twofa_regenerate_recovery_codes(
         .map_err(|e| internal_error("2FA recovery codes", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "auth.2fa_recovery_codes_regenerated",
-        None, None, None, ip.as_deref(), claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "auth.2fa_recovery_codes_regenerated", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "warning", claims.key_id,
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({
@@ -2119,13 +2099,9 @@ pub async fn change_password(
     }
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "auth.password_change",
-        None, None, None, ip.as_deref(), claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "auth.password_change", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "warning", claims.key_id,
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "message": "Password changed successfully" })))
@@ -2156,13 +2132,9 @@ pub async fn revoke_all_sessions(
     }
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "auth.revoke_all",
-        None, None, None, ip.as_deref(), claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "auth.revoke_all", Some(&claims.email), ip.as_deref(),
-        None, None, None, None, "warning", claims.key_id,
+        None, None, None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "message": "All sessions revoked. Users will need to re-login." })))

@@ -8,7 +8,6 @@ use uuid::Uuid;
 
 use crate::auth::AdminUser;
 use crate::error::{internal_error, err, upstream_error, ApiError};
-use crate::services::activity;
 use crate::AppState;
 
 #[derive(serde::Deserialize)]
@@ -387,13 +386,9 @@ pub async fn callback(
                     .await
                     .ok();
                 let ip = crate::routes::client_ip(&headers);
-                activity::log_activity(
+                crate::services::audit::record_user(
                     &state.db, u.id, &u.email, "auth.oauth_link",
-                    Some("user"), Some(&provider_name), None, ip.as_deref(), None,
-                ).await;
-                crate::services::security_hardening::audit_log(
-                    &state.db, "auth.oauth_link", Some(&u.email), ip.as_deref(),
-                    Some("user"), Some(&provider_name), None, None, "info", None,
+                    Some("user"), Some(&provider_name), None, ip.as_deref(), "info", None,
                 ).await;
                 u.oauth_provider = Some(provider_name.clone());
             } else if u.oauth_provider.as_deref() != Some(provider_name.as_str()) {
@@ -495,13 +490,9 @@ pub async fn callback(
 
             tracing::info!("OAuth user created: {} via {}", email, provider_name);
             let ip = crate::routes::client_ip(&headers);
-            activity::log_activity(
+            crate::services::audit::record_user(
                 &state.db, new_user.id, &new_user.email, "auth.oauth_register",
-                Some("user"), Some(&provider_name), None, ip.as_deref(), None,
-            ).await;
-            crate::services::security_hardening::audit_log(
-                &state.db, "auth.oauth_register", Some(&new_user.email), ip.as_deref(),
-                Some("user"), Some(&provider_name), None, None, "info", None,
+                Some("user"), Some(&provider_name), None, ip.as_deref(), "info", None,
             ).await;
             new_user
         }
@@ -608,13 +599,9 @@ pub async fn callback(
     .execute(&state.db)
     .await;
 
-    crate::services::activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, user.id, &user.email, "auth.oauth_login",
-        Some("user"), Some(&provider_name), None, ip.as_deref(), None,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "auth.oauth_login", Some(&user.email), ip.as_deref(),
-        Some("user"), Some(&provider_name), None, None, "info", None,
+        Some("user"), Some(&provider_name), None, ip.as_deref(), "info", None,
     ).await;
 
     // Set cookie and redirect to dashboard.

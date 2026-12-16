@@ -596,22 +596,9 @@ pub async fn inject_to_site(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "secrets.inject",
-        Some("site"), Some(&domain), Some(&format!("{} secrets", rows.len())), ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "secrets.inject",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("site"),
-        Some(&domain),
-        Some(&format!("{} secrets", rows.len())),
-        None,
-        "warning",
-        claims.key_id,
+        Some("site"), Some(&domain), Some(&format!("{} secrets", rows.len())), ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     fire_event(&state.db, "secrets.injected", serde_json::json!({

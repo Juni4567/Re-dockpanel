@@ -2370,15 +2370,9 @@ pub async fn remove(
 
     tracing::info!("Site deleted: {}", site.domain);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "site.delete",
-        Some("site"), Some(&site.domain), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "site.delete", Some(&claims.email), ip.as_deref(),
-        Some("site"), Some(&site.domain), None, None, "critical",
-        claims.key_id,
+        Some("site"), Some(&site.domain), None, ip.as_deref(), "critical", claims.key_id,
     ).await;
 
     // Panel notification
@@ -3366,12 +3360,9 @@ pub async fn upload_ssl(
     crate::routes::ssl::rebuild_vhost_after_ssl(&state, &agent, id).await;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(&state.db, claims.sub, &claims.email, "ssl.upload",
-        Some("site"), Some(&domain), None, ip.as_deref(), claims.key_id).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "ssl.upload", Some(&claims.email), ip.as_deref(),
-        Some("site"), Some(&domain), None, None, "warning",
-        claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "ssl.upload",
+        Some("site"), Some(&domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -4231,15 +4222,9 @@ pub async fn enable_sftp(
 
     let ip = crate::routes::client_ip(&headers);
     tracing::info!("SFTP enabled for {} (uid={uid})", site.domain);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "site.sftp.enabled",
-        Some("site"), Some(&site.domain), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "site.sftp.enabled", Some(&claims.email), ip.as_deref(),
-        Some("site"), Some(&site.domain), None, None, "warning",
-        claims.key_id,
+        Some("site"), Some(&site.domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "sftp_enabled": true })))
@@ -4315,15 +4300,9 @@ pub async fn disable_sftp(
 
     let ip = crate::routes::client_ip(&headers);
     tracing::info!("SFTP disabled for {}", site.domain);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "site.sftp.disabled",
-        Some("site"), Some(&site.domain), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "site.sftp.disabled", Some(&claims.email), ip.as_deref(),
-        Some("site"), Some(&site.domain), None, None, "warning",
-        claims.key_id,
+        Some("site"), Some(&site.domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "sftp_enabled": false })))
@@ -4365,15 +4344,9 @@ pub async fn reset_sftp_password(
 
     let ip = crate::routes::client_ip(&headers);
     tracing::info!("SFTP password reset for {}", site.domain);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "site.sftp.password_reset",
-        Some("site"), Some(&site.domain), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "site.sftp.password_reset", Some(&claims.email), ip.as_deref(),
-        Some("site"), Some(&site.domain), None, None, "warning",
-        claims.key_id,
+        Some("site"), Some(&site.domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "password": password })))
@@ -4436,18 +4409,9 @@ pub async fn toggle_waf(
     let action = if enabled { format!("enabled ({mode})") } else { "disabled".to_string() };
     tracing::info!("WAF {action} for {}", site.domain);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
-        &state.db, claims.sub, &claims.email,
-        &format!("site.waf.{}", if enabled { "enabled" } else { "disabled" }),
-        Some("site"), Some(&site.domain), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        &format!("site.waf.{}", if enabled { "enabled" } else { "disabled" }),
-        Some(&claims.email), ip.as_deref(),
-        Some("site"), Some(&site.domain), None, None, "warning",
-        claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, &format!("site.waf.{}", if enabled { "enabled" } else { "disabled" }),
+        Some("site"), Some(&site.domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     notifications::notify_panel(&state.db, Some(claims.sub),
@@ -4749,18 +4713,9 @@ pub async fn toggle_bot_protection(
     ).await.map_err(|e| agent_error("Bot protection nginx config", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
-        &state.db, claims.sub, &claims.email,
-        &format!("site.bot_protection.{mode}"),
-        Some("site"), Some(&site.domain), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        &format!("site.bot_protection.{mode}"),
-        Some(&claims.email), ip.as_deref(),
-        Some("site"), Some(&site.domain), None, None, "warning",
-        claims.key_id,
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, &format!("site.bot_protection.{mode}"),
+        Some("site"), Some(&site.domain), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({
@@ -4917,31 +4872,10 @@ pub async fn transfer(
         .await
         .map_err(|e| internal_error("commit transfer", e))?;
 
-    crate::services::activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "site.transfer",
-        Some("site"),
-        Some(&domain),
-        Some(&format!("{previous_owner} -> {new_owner} ({email})")),
-        crate::routes::client_ip(&headers).as_deref(),
-        claims.key_id,
-    )
-    .await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "site.transfer",
-        Some(&claims.email),
-        crate::routes::client_ip(&headers).as_deref(),
-        Some("site"),
-        Some(&domain),
-        Some(&format!("{previous_owner} -> {new_owner} ({email})")),
-        None,
-        "critical",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "site.transfer",
+        Some("site"), Some(&domain), Some(&format!("{previous_owner} -> {new_owner} ({email})")), crate::routes::client_ip(&headers).as_deref(), "critical", claims.key_id,
+    ).await;
 
     Ok(Json(serde_json::json!({
         "ok": true,

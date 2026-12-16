@@ -950,17 +950,159 @@ function SiteLogsContent() {
   );
 }
 
-type LogTab = "site" | "system" | "audit";
+type LogTab = "site" | "system" | "audit" | "security-audit";
+
+interface SecurityAuditEntry {
+  id: string;
+  event_type: string;
+  actor_email: string | null;
+  actor_ip: string | null;
+  target_type: string | null;
+  target_name: string | null;
+  details: string | null;
+  geo_country: string | null;
+  geo_city: string | null;
+  severity: string;
+  created_at: string;
+}
+
+function SecurityAuditContent() {
+  const [entries, setEntries] = useState<SecurityAuditEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [severity, setSeverity] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const ac = new AbortController();
+    setLoading(true);
+    const params = new URLSearchParams({ limit: "100" });
+    if (severity) params.set("severity", severity);
+    api
+      .get<SecurityAuditEntry[]>(`/security/audit-log?${params}`, { signal: ac.signal })
+      .then((rows) => {
+        setEntries(rows);
+        setError("");
+      })
+      .catch((e) => {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setError(e instanceof Error ? e.message : "Failed to load security audit log");
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setLoading(false);
+      });
+    return () => ac.abort();
+  }, [severity]);
+
+  return (
+    <div className="p-6 lg:p-8">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+        <div>
+          <h2 className="text-sm font-medium text-dark-200 uppercase font-mono tracking-widest">
+            Immutable Security Audit Log
+          </h2>
+          <p className="text-xs text-dark-300 mt-1">
+            Append-only security record protected by database immutability triggers and daily rotated audit files.
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {[
+            { label: "All", value: "" },
+            { label: "Critical", value: "critical" },
+            { label: "Warning", value: "warning" },
+            { label: "Info", value: "info" },
+          ].map((f) => (
+            <button
+              key={f.value || "all"}
+              type="button"
+              onClick={() => setSeverity(f.value)}
+              className={`px-3 py-1.5 rounded text-xs font-mono transition-colors ${
+                severity === f.value
+                  ? "bg-rust-500 text-white"
+                  : "bg-dark-800 text-dark-300 hover:bg-dark-700"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {error && (
+        <div className="mb-4 px-4 py-3 rounded-lg bg-danger-500/10 border border-danger-500/30 text-danger-400 text-sm">
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="bg-dark-800 rounded-lg border border-dark-600 p-8 text-center text-sm text-dark-300 font-mono">
+          Loading security audit log...
+        </div>
+      ) : entries.length === 0 ? (
+        <div className="bg-dark-800 rounded-lg border border-dark-600 p-8 text-center text-sm text-dark-300">
+          No security audit records found{severity ? ` for severity "${severity}"` : ""}.
+        </div>
+      ) : (
+        <div className="bg-dark-800 rounded-lg border border-dark-600 overflow-x-auto">
+          <table className="w-full text-left text-xs font-mono">
+            <thead className="bg-dark-900 border-b border-dark-600 text-dark-300">
+              <tr>
+                <th className="px-4 py-3 uppercase tracking-wider">Severity</th>
+                <th className="px-4 py-3 uppercase tracking-wider">Event</th>
+                <th className="px-4 py-3 uppercase tracking-wider">Actor</th>
+                <th className="px-4 py-3 uppercase tracking-wider">Target</th>
+                <th className="px-4 py-3 uppercase tracking-wider">IP / Geo</th>
+                <th className="px-4 py-3 uppercase tracking-wider text-right">Time</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-dark-700/60 font-sans">
+              {entries.map((row) => {
+                const sevClass =
+                  row.severity === "critical"
+                    ? "bg-danger-500/15 text-danger-400"
+                    : row.severity === "warning"
+                    ? "bg-warn-500/15 text-warn-400"
+                    : "bg-dark-700 text-dark-200";
+                const geo = [row.geo_city, row.geo_country].filter(Boolean).join(", ");
+                return (
+                  <tr key={row.id} className="hover:bg-dark-700/30">
+                    <td className="px-4 py-2.5">
+                      <span className={`inline-flex px-2 py-0.5 rounded text-[10px] font-mono uppercase ${sevClass}`}>
+                        {row.severity}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-dark-100">
+                      <div>{row.event_type}</div>
+                      {row.details && <div className="text-[11px] font-sans text-dark-400 mt-0.5">{row.details}</div>}
+                    </td>
+                    <td className="px-4 py-2.5 text-dark-200">{row.actor_email || "system"}</td>
+                    <td className="px-4 py-2.5 text-dark-300 font-mono">
+                      {[row.target_type, row.target_name].filter(Boolean).join(": ") || "—"}
+                    </td>
+                    <td className="px-4 py-2.5 text-dark-300 font-mono">
+                      <div>{row.actor_ip || "—"}</div>
+                      {geo && <div className="text-[11px] font-sans text-dark-400">{geo}</div>}
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-dark-400 whitespace-nowrap">
+                      {new Date(row.created_at).toLocaleString()}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function Logs() {
   const { user } = useAuth();
-  // Deep-linkable tab (see Monitoring.tsx). Two legacy URLs redirect here —
-  // `/activity` and `/system-logs` — and both landed on Site Logs, which is a
-  // file tailer, not the audit trail or the system events they are named for.
-  // The Dashboard's "Recent Activity → View all" had the same problem: it lists
-  // `activity_logs` rows and sent you to a tab that reads nginx files.
-  const LOG_TABS: readonly string[] = ["site", "system", "audit"];
-  const [searchParams] = useSearchParams();
+  const desktop = isDesktopApp();
+  const LOG_TABS: readonly string[] = desktop
+    ? ["site", "system", "audit"]
+    : ["site", "system", "audit", "security-audit"];
+  const [searchParams, setSearchParams] = useSearchParams();
   const resolveLogTab = (raw: string | null): LogTab =>
     raw && LOG_TABS.includes(raw) ? (raw as LogTab) : "site";
   const [tab, setTab] = useState<LogTab>(() => resolveLogTab(searchParams.get("tab")));
@@ -969,8 +1111,22 @@ export default function Logs() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
+  const selectTab = (next: LogTab) => {
+    setTab(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("tab", next);
+    setSearchParams(nextParams, { replace: true });
+  };
+
   if (!user) return <Navigate to="/login" replace />;
   if (user.role !== "admin") return <Navigate to="/" replace />;
+
+  const tabSubtitle: Record<LogTab, string> = {
+    site: "Live site access, PHP, worker, and service file logs",
+    system: "Operational panel and background scheduler events",
+    audit: "User and panel operational activity feed (who did what and where)",
+    "security-audit": "Immutable tamper-evident security audit trail with geo-IP attribution",
+  };
 
   return (
     <div className="flex flex-col h-full">
@@ -979,14 +1135,17 @@ export default function Logs() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-4 border-b border-dark-600">
           <div>
             <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Logs</h1>
-            <p className="text-sm text-dark-200 font-mono mt-1">Site logs, system events, and audit trail</p>
+            <p className="text-sm text-dark-200 font-mono mt-1">{tabSubtitle[tab]}</p>
           </div>
         </div>
         {/* Tabs */}
-        <div className="flex gap-6 mb-6 text-sm font-mono overflow-x-auto">
-          <button onClick={() => setTab("site")} className={`whitespace-nowrap ${tab === "site" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Site Logs</button>
-          <button onClick={() => setTab("system")} className={`whitespace-nowrap ${tab === "system" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>System Logs</button>
-          <button onClick={() => setTab("audit")} className={`whitespace-nowrap ${tab === "audit" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Audit Log</button>
+        <div className="flex gap-6 mb-6 text-sm font-mono overflow-x-auto" role="tablist" aria-label="Log categories">
+          <button type="button" role="tab" aria-selected={tab === "site"} onClick={() => selectTab("site")} className={`whitespace-nowrap ${tab === "site" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Site Logs</button>
+          <button type="button" role="tab" aria-selected={tab === "system"} onClick={() => selectTab("system")} className={`whitespace-nowrap ${tab === "system" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>System Logs</button>
+          <button type="button" role="tab" aria-selected={tab === "audit"} onClick={() => selectTab("audit")} className={`whitespace-nowrap ${tab === "audit" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Activity</button>
+          {!desktop && (
+            <button type="button" role="tab" aria-selected={tab === "security-audit"} onClick={() => selectTab("security-audit")} className={`whitespace-nowrap ${tab === "security-audit" ? "border-b-2 border-rust-500 text-dark-50 pb-2" : "text-dark-300 hover:text-dark-100 pb-2"}`}>Security Audit</button>
+          )}
         </div>
       </div>
       {/* Content */}
@@ -994,6 +1153,7 @@ export default function Logs() {
         {tab === "site" && <SiteLogsContent />}
         {tab === "system" && <SystemLogsContent />}
         {tab === "audit" && <AuditLogContent />}
+        {tab === "security-audit" && !desktop && <SecurityAuditContent />}
       </div>
     </div>
   );

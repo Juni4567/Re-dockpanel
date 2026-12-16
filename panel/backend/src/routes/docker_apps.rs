@@ -1934,31 +1934,10 @@ pub async fn registry_login(
         .await
         .map_err(|e| agent_error("Registry login", e))?;
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
-        &state.db,
-        claims.sub,
-        &claims.email,
-        "app.registry_login",
-        Some("registry"),
-        None,
-        None,
-        ip.as_deref(),
-        claims.key_id,
-    )
-    .await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "app.registry_login",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("registry"),
-        None,
-        None,
-        None,
-        "warning",
-        claims.key_id,
-    )
-    .await;
+    crate::services::audit::record_user(
+        &state.db, claims.sub, &claims.email, "app.registry_login",
+        Some("registry"), None, None, ip.as_deref(), "warning", claims.key_id,
+    ).await;
     Ok(Json(result))
 }
 
@@ -2288,13 +2267,9 @@ pub async fn remove_app(
 
     tracing::info!("App removed: {}", container_id);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "app.remove",
-        Some("app"), Some(&container_id), None, ip.as_deref(), claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "app.remove", Some(&claims.email), ip.as_deref(),
-        Some("app"), Some(&container_id), None, None, "warning", claims.key_id,
+        Some("app"), Some(&container_id), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     fire_event(&state.db, "app.removed", serde_json::json!({
@@ -2500,13 +2475,9 @@ pub async fn create_policy(
     .map_err(|e| internal_error("create container policy", e))?;
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "container_policy.created",
-        Some("container_policy"), Some(&user_id.to_string()), None, ip.as_deref(), claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "container_policy.created", Some(&claims.email), ip.as_deref(),
-        Some("container_policy"), Some(&user_id.to_string()), None, None, "warning", claims.key_id,
+        Some("container_policy"), Some(&user_id.to_string()), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "ok": true, "id": id.0 }))))
@@ -2582,13 +2553,9 @@ pub async fn update_policy(
     }
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "container_policy.updated",
-        Some("container_policy"), Some(&user_id.to_string()), None, ip.as_deref(), claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "container_policy.updated", Some(&claims.email), ip.as_deref(),
-        Some("container_policy"), Some(&user_id.to_string()), None, None, "warning", claims.key_id,
+        Some("container_policy"), Some(&user_id.to_string()), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))

@@ -13,7 +13,6 @@ use argon2::{
 use crate::auth::AdminUser;
 use crate::error::{internal_error, err, ApiError};
 use crate::models::User;
-use crate::services::activity;
 use crate::AppState;
 
 #[derive(serde::Deserialize)]
@@ -167,15 +166,9 @@ pub async fn create(
 
     tracing::info!("User created by {}: {} ({})", claims.email, user.email, role);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "user.create",
-        Some("user"), Some(&user.email), Some(role), ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "user.create", Some(&claims.email), ip.as_deref(),
-        Some("user"), Some(&user.email), Some(role), None, "warning",
-        claims.key_id,
+        Some("user"), Some(&user.email), Some(role), ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     // GAP 42: Send welcome email (best-effort, skip silently if SMTP not configured)
@@ -303,15 +296,9 @@ pub async fn update(
     }
 
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "user.update",
-        Some("user"), Some(&_user.email), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "user.update", Some(&claims.email), ip.as_deref(),
-        Some("user"), Some(&_user.email), None, None, "warning",
-        claims.key_id,
+        Some("user"), Some(&_user.email), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -387,15 +374,9 @@ pub async fn toggle_suspend(
 
     tracing::info!("{action} by {}: {} -> role={new_role}", claims.email, user.email);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, action,
-        Some("user"), Some(&user.email), Some(&new_role), ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, action, Some(&claims.email), ip.as_deref(),
-        Some("user"), Some(&user.email), Some(&new_role), None, "warning",
-        claims.key_id,
+        Some("user"), Some(&user.email), Some(&new_role), ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({
@@ -469,15 +450,9 @@ pub async fn reset_password(
 
     tracing::info!("Password reset by admin {} for user {}", claims.email, user.email);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "user.reset_password",
-        Some("user"), Some(&user.email), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "user.reset_password", Some(&claims.email), ip.as_deref(),
-        Some("user"), Some(&user.email), None, None, "warning",
-        claims.key_id,
+        Some("user"), Some(&user.email), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "email": user.email })))
@@ -553,15 +528,9 @@ pub async fn reset_2fa(
 
     tracing::info!("2FA reset by admin {} for user {}", claims.email, user.email);
     let ip = crate::routes::client_ip(&headers);
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "user.reset_2fa",
-        Some("user"), Some(&user.email), None, ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "user.reset_2fa", Some(&claims.email), ip.as_deref(),
-        Some("user"), Some(&user.email), None, None, "warning",
-        claims.key_id,
+        Some("user"), Some(&user.email), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true, "email": user.email })))
@@ -692,15 +661,9 @@ pub async fn remove(
     } else {
         Some(format!("reassigned servers: {}", reassigned.join(", ")))
     };
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "user.delete",
-        Some("user"), Some(&user.email), details.as_deref(), ip.as_deref(),
-        claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db, "user.delete", Some(&claims.email), ip.as_deref(),
-        Some("user"), Some(&user.email), details.as_deref(), None, "warning",
-        claims.key_id,
+        Some("user"), Some(&user.email), details.as_deref(), ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({

@@ -1413,21 +1413,9 @@ pub async fn reset_password(
 
     // Log activity
     let ip = crate::routes::client_ip(&headers);
-    crate::services::activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "database.password_reset",
-        Some("database"), Some(&name), None, ip.as_deref(), claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "database.password_reset",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("database"),
-        Some(&name),
-        None,
-        None,
-        "warning",
-        claims.key_id,
+        Some("database"), Some(&name), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     tracing::info!("Database password reset: {name}");
@@ -1649,21 +1637,22 @@ pub async fn import(
     };
 
     let ip = crate::routes::client_ip(&headers);
-    crate::services::activity::log_activity_on_server(
-        &state.db, claims.sub, &claims.email, "database.import",
-        Some("database"), Some(&name), Some(filename), ip.as_deref(), site_server_id, claims.key_id,
-    ).await;
-    crate::services::security_hardening::audit_log(
+    crate::services::audit::record(
         &state.db,
-        "database.import",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("database"),
-        Some(&name),
-        Some(filename),
-        None,
-        "info",
-        claims.key_id,
+        crate::services::audit::AuditRecord {
+            user_id: Some(claims.sub),
+            actor_email: &claims.email,
+            action: "database.import",
+            audit_event_type: None,
+            target_type: Some("database"),
+            target_name: Some(&name),
+            details: Some(filename),
+            ip_address: ip.as_deref(),
+            server_id: site_server_id,
+            geo: None,
+            severity: "info",
+            api_key_id: claims.key_id,
+        },
     ).await;
 
     crate::services::extensions::fire_event(&state.db, "database.imported", serde_json::json!({

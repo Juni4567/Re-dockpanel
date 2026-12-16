@@ -66,14 +66,9 @@ pub async fn create_token(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "iac.token_created",
-        Some("iac_token"), Some(name), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db, "iac.token_created", Some(&claims.email), ip.as_deref(),
-        Some("iac_token"), Some(name), None, None, "warning", claims.key_id,
+        Some("iac_token"), Some(name), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     // Return the raw token ONCE — it cannot be retrieved after this

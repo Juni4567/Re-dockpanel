@@ -1381,22 +1381,9 @@ pub async fn remove(
 
     let ip = crate::routes::client_ip(&headers);
 
-    activity::log_activity(
+    crate::services::audit::record_user(
         &state.db, claims.sub, &claims.email, "git_deploy.remove",
-        Some("git_deploy"), Some(&name), None, ip.as_deref(), claims.key_id,
-    ).await;
-
-    crate::services::security_hardening::audit_log(
-        &state.db,
-        "git_deploy.remove",
-        Some(&claims.email),
-        ip.as_deref(),
-        Some("git_deploy"),
-        Some(&name),
-        None,
-        None,
-        "warning",
-        claims.key_id,
+        Some("git_deploy"), Some(&name), None, ip.as_deref(), "warning", claims.key_id,
     ).await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
