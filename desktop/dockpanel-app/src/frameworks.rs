@@ -54,6 +54,7 @@ where
     let base_dir = state::dockpanel_php_dir()
         .ok_or_else(|| "Could not determine USERPROFILE directory for PHP runtime".to_string())?;
     let target_dir = base_dir.join(format!("php{}", clean_ver));
+    crate::cleanup::preflight_disk_space(&base_dir, 200 * 1024 * 1024, &format!("PHP {} installation", clean_ver))?;
 
     on_progress(
         "php",
@@ -95,10 +96,13 @@ if (-not $downloadUrl) {
     throw "Could not find an official Windows x64 release package for PHP $ver on windows.php.net."
 }
 
-Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -TimeoutSec 180 -UseBasicParsing
-New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Expand-Archive -LiteralPath $zipPath -DestinationPath $dest -Force
-Remove-Item -Force -LiteralPath $zipPath -ErrorAction SilentlyContinue
+try {
+    Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -TimeoutSec 180 -UseBasicParsing
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $dest -Force
+} finally {
+    Remove-Item -Force -LiteralPath $zipPath -ErrorAction SilentlyContinue
+}
 
 $devIni = Join-Path $dest 'php.ini-development'
 $targetIni = Join-Path $dest 'php.ini'
@@ -143,6 +147,7 @@ Write-Output $phpExe
     if !exe_path.is_file() {
         return Err(format!("Installed PHP binary not found at {}", exe_path.display()));
     }
+    let _ = slim_php_installation(&target_dir);
     state::invalidate_php_binary_cache();
     on_progress(
         "php",
@@ -151,6 +156,113 @@ Write-Output $phpExe
         Some(100),
     );
     Ok(exe_path)
+}
+
+/// Removes developer-only static libraries, headers, and debug symbols from an extracted PHP
+/// runtime directory (keeps `php.exe`, `php-cgi.exe`, `ext/`, `php.ini`, DLLs, and `license.txt`).
+pub fn slim_php_installation(php_dir: &Path) -> u64 {
+    if !php_dir.is_dir() {
+        return 0;
+    }
+    let mut freed = 0u64;
+    for dir_name in ["dev", "lib", "extras"] {
+        let p = php_dir.join(dir_name);
+        if p.is_dir() {
+            freed = freed.saturating_add(crate::mariadb::dir_size_bytes(&p));
+            let _ = fs::remove_dir_all(&p);
+        }
+    }
+    if let Ok(rd) = fs::read_dir(php_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let remove = lower.ends_with(".pdb")
+                || (lower.starts_with("php") && lower.ends_with("embed.lib"))
+                || lower == "snapshot.txt"
+                || lower == "news.txt";
+            if remove {
+                let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                if fs::remove_file(&p).is_ok() {
+                    freed = freed.saturating_add(len);
+                }
+            }
+        }
+    }
+    freed
+}
+
+/// Safely uninstalls an unused DockPanel-managed PHP runtime version from `php_base_dir`.
+/// Refuses deletion (HTTP 409) if the version is set as default or assigned to any site.
+pub fn uninstall_php_version_in_dir(
+    state: &state::AppState,
+    php_base_dir: &Path,
+    version: &str,
+) -> Result<u64, (u16, String)> {
+    let clean_ver = validate_php_version(version).map_err(|e| (400, e))?;
+    let settings = state.get_settings();
+    if settings
+        .get("default_php_version")
+        .map(|v| v.trim() == clean_ver)
+        .unwrap_or(false)
+    {
+        return Err((
+            409,
+            format!(
+                "Cannot uninstall PHP {}: it is currently selected as your Default PHP Version. Change Default PHP Version first.",
+                clean_ver
+            ),
+        ));
+    }
+    let in_use: Vec<String> = state
+        .list_sites()
+        .into_iter()
+        .filter(|s| s.runtime == "php" && s.php_version.trim() == clean_ver)
+        .map(|s| s.domain)
+        .collect();
+    if !in_use.is_empty() {
+        return Err((
+            409,
+            format!(
+                "Cannot uninstall PHP {}: still used by {} ({}). Switch those sites to another PHP version first.",
+                clean_ver,
+                if in_use.len() == 1 { "site" } else { "sites" },
+                in_use.join(", ")
+            ),
+        ));
+    }
+
+    let target_dir = php_base_dir.join(format!("php{}", clean_ver));
+    if !target_dir.is_dir() {
+        return Err((
+            404,
+            format!("PHP {} is not installed in DockPanel's managed runtimes folder", clean_ver),
+        ));
+    }
+    let freed = crate::mariadb::dir_size_bytes(&target_dir);
+    fs::remove_dir_all(&target_dir).map_err(|e| {
+        (
+            500,
+            format!(
+                "Failed removing PHP {} folder ({}): {}. Stop any running PHP processes and retry.",
+                clean_ver,
+                target_dir.display(),
+                e
+            ),
+        )
+    })?;
+    state::invalidate_php_binary_cache();
+    let _ = state.sync_agent_exposure();
+    Ok(freed)
+}
+
+/// Uninstalls an unused PHP runtime from `~/DockPanel/bin/php/php<version>`.
+pub fn uninstall_php_version(state: &state::AppState, version: &str) -> Result<u64, (u16, String)> {
+    let base_dir = state::dockpanel_php_dir()
+        .ok_or_else(|| (500, "Could not locate DockPanel PHP runtimes directory".to_string()))?;
+    uninstall_php_version_in_dir(state, &base_dir, version)
 }
 
 /// Ensures `composer.phar` is available locally with SHA-256 verification.
@@ -533,4 +645,78 @@ where
         Some(100),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_slim_php_installation_removes_dev_bloat_and_keeps_runtime() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_php_slim_{}", uuid::Uuid::new_v4()));
+        let _g = Guard(tmp.clone());
+        fs::create_dir_all(tmp.join("dev")).unwrap();
+        fs::create_dir_all(tmp.join("lib")).unwrap();
+        fs::create_dir_all(tmp.join("extras")).unwrap();
+        fs::create_dir_all(tmp.join("ext")).unwrap();
+        fs::write(tmp.join("dev").join("php8ts.lib"), vec![0u8; 4096]).unwrap();
+        fs::write(tmp.join("lib").join("foo.lib"), vec![0u8; 2048]).unwrap();
+        fs::write(tmp.join("extras").join("ssl.cnf"), b"cfg").unwrap();
+        fs::write(tmp.join("php8embed.lib"), vec![0u8; 8192]).unwrap();
+        fs::write(tmp.join("php.pdb"), vec![0u8; 4096]).unwrap();
+        fs::write(tmp.join("php.exe"), b"exe").unwrap();
+        fs::write(tmp.join("php-cgi.exe"), b"cgi").unwrap();
+        fs::write(tmp.join("ext").join("php_curl.dll"), b"dll").unwrap();
+        fs::write(tmp.join("license.txt"), b"PHP License").unwrap();
+
+        let freed = slim_php_installation(&tmp);
+        assert!(freed >= 18_432);
+        assert!(!tmp.join("dev").exists());
+        assert!(!tmp.join("lib").exists());
+        assert!(!tmp.join("extras").exists());
+        assert!(!tmp.join("php8embed.lib").exists());
+        assert!(!tmp.join("php.pdb").exists());
+        assert!(tmp.join("php.exe").is_file());
+        assert!(tmp.join("php-cgi.exe").is_file());
+        assert!(tmp.join("ext").join("php_curl.dll").is_file());
+        assert!(tmp.join("license.txt").is_file());
+    }
+
+    #[test]
+    fn test_uninstall_php_version_blocks_in_use_and_default_allows_unused() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_php_rm_{}", uuid::Uuid::new_v4()));
+        let _g = Guard(tmp.clone());
+        let php_base = tmp.join("php");
+        for v in ["8.2", "8.3", "8.4"] {
+            let d = php_base.join(format!("php{}", v));
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("php.exe"), vec![0u8; 1024]).unwrap();
+        }
+        let st = state::AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites"));
+        let mut settings = HashMap::new();
+        settings.insert("default_php_version".to_string(), "8.3".to_string());
+        st.update_settings(settings);
+        let site = st.create_site("php82-site.local", Some("8.2")).unwrap();
+
+        // Default version blocked with 409
+        assert_eq!(uninstall_php_version_in_dir(&st, &php_base, "8.3").unwrap_err().0, 409);
+        // Site-used version blocked with 409
+        assert_eq!(uninstall_php_version_in_dir(&st, &php_base, "8.2").unwrap_err().0, 409);
+        // Unused version removed cleanly
+        let freed = uninstall_php_version_in_dir(&st, &php_base, "8.4").unwrap();
+        assert_eq!(freed, 1024);
+        assert!(!php_base.join("php8.4").exists());
+        // Second call returns 404
+        assert_eq!(uninstall_php_version_in_dir(&st, &php_base, "8.4").unwrap_err().0, 404);
+
+        let _ = st.stop_site(&site.id);
+    }
 }

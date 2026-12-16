@@ -494,18 +494,17 @@ where
     );
     let (version, url) = resolve_mariadb_download_url().await?;
 
-    let app_data = std::env::var("APPDATA")
-        .unwrap_or_else(|_| std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()));
-    let zip_path = PathBuf::from(app_data)
-        .join("DockPanel")
-        .join("cache")
+    let dest = mariadb_base_dir();
+    crate::cleanup::preflight_disk_space(&dest, 600 * 1024 * 1024, "Portable MariaDB installation")?;
+
+    let zip_path = crate::cleanup::canonical_download_cache_dir()
         .join(format!("mariadb-{}-winx64.zip", version));
 
     let label_prefix = format!("Downloading MariaDB {} (open-source)", version);
     if !zip_path.is_file()
         || fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0) < 20_000_000
     {
-        crate::downloads::download_with_progress(&url, &zip_path, 300, |p| {
+        if let Err(e) = crate::downloads::download_with_progress(&url, &zip_path, 300, |p| {
             let pct = p.percent.unwrap_or(0);
             let txt = match p.total_bytes {
                 Some(tot) => format!(
@@ -523,7 +522,11 @@ where
             };
             progress("mariadb_download", &txt, p.percent, None);
         })
-        .await?;
+        .await
+        {
+            let _ = fs::remove_file(&zip_path);
+            return Err(e);
+        }
     } else {
         progress(
             "mariadb_download",
@@ -535,12 +538,11 @@ where
 
     progress(
         "mariadb_extract",
-        "Extracting MariaDB binaries & initializing database engine...",
+        "Extracting & slimming MariaDB runtime binaries...",
         Some(80),
         None,
     );
 
-    let dest = mariadb_base_dir();
     fs::create_dir_all(&dest).map_err(|e| format!("Failed creating MariaDB dir: {}", e))?;
     let zip_clone = zip_path.clone();
     let dest_clone = dest.clone();
@@ -549,7 +551,14 @@ where
     })
     .await
     .map_err(|e| e.to_string())?;
-    extract_res?;
+    if let Err(e) = extract_res {
+        let _ = fs::remove_file(&zip_path);
+        return Err(e);
+    }
+
+    // Delete the ~90 MB ZIP archive immediately after successful extraction and strip test/dev bloat
+    let _ = fs::remove_file(&zip_path);
+    let _ = slim_mariadb_installation(&dest);
 
     progress(
         "mariadb_extract",
@@ -558,6 +567,84 @@ where
         None,
     );
     Ok(version)
+}
+
+/// Strips non-runtime test suites, C headers, static `.lib` archives, debug `.pdb` files, and
+/// unused test binaries from an extracted portable MariaDB tree (reclaiming ~120–180 MB while
+/// keeping `mariadbd.exe`, `mariadb.exe`, `mariadb-dump.exe`, `mariadb-install-db.exe`, DLLs,
+/// plugins, and `share/` charsets/errmsgs intact).
+pub fn slim_mariadb_installation(mariadb_dir: &Path) -> u64 {
+    if !mariadb_dir.is_dir() {
+        return 0;
+    }
+    let mut roots = vec![mariadb_dir.to_path_buf()];
+    if let Ok(rd) = fs::read_dir(mariadb_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                roots.push(p);
+            }
+        }
+    }
+
+    const STRIP_DIRS: &[&str] = &[
+        "mariadb-test",
+        "mysql-test",
+        "sql-bench",
+        "include",
+        "lib",
+        "docs",
+    ];
+    const STRIP_BIN_PREFIXES: &[&str] = &[
+        "mariadb-test",
+        "mysqltest",
+        "mariadb-slap",
+        "mysqlslap",
+        "mariadb-client-test",
+        "mysql_client_test",
+        "mariadbd-debug",
+        "mysqld-debug",
+        "aria_chk",
+        "aria_dump_log",
+        "aria_ftdump",
+        "aria_pack",
+        "aria_read_log",
+        "myisam_ftdump",
+        "myisamchk",
+        "myisamlog",
+        "myisampack",
+    ];
+
+    let mut freed = 0u64;
+    for root in roots {
+        for d in STRIP_DIRS {
+            let p = root.join(d);
+            if p.is_dir() {
+                freed = freed.saturating_add(dir_size_bytes(&p));
+                let _ = fs::remove_dir_all(&p);
+            }
+        }
+        let bin_dir = root.join("bin");
+        if let Ok(rd) = fs::read_dir(&bin_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let is_bloat = lower.ends_with(".pdb")
+                    || lower.ends_with(".lib")
+                    || STRIP_BIN_PREFIXES.iter().any(|pref| lower.starts_with(pref));
+                if is_bloat {
+                    let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    if fs::remove_file(&p).is_ok() {
+                        freed = freed.saturating_add(len);
+                    }
+                }
+            }
+        }
+    }
+    freed
 }
 
 pub fn sanitize_mysql_ident(name: &str) -> Result<String, String> {
@@ -2632,5 +2719,40 @@ echo json_encode(['count' => count($stmts), 'stmts' => $stmts]);
         assert!(!out.contains("STATS_PERSISTENT=0"));
         // INSERT row data must remain untouched
         assert!(out.contains("INSERT INTO `wp_posts` VALUES (1, '2026-01-01', 'utf8mb4_unicode_520_ci', 'datetime(6)');"));
+    }
+
+    #[test]
+    fn test_slim_mariadb_installation_strips_tests_and_keeps_core_binaries() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_mdb_slim_{}", uuid::Uuid::new_v4()));
+        let pkg = tmp.join("mariadb-11.4.5-winx64");
+        fs::create_dir_all(pkg.join("bin")).unwrap();
+        fs::create_dir_all(pkg.join("mariadb-test")).unwrap();
+        fs::create_dir_all(pkg.join("include")).unwrap();
+        fs::create_dir_all(pkg.join("lib")).unwrap();
+        fs::create_dir_all(pkg.join("share")).unwrap();
+
+        fs::write(pkg.join("mariadb-test").join("suite.test"), vec![0u8; 8192]).unwrap();
+        fs::write(pkg.join("include").join("mysql.h"), vec![0u8; 2048]).unwrap();
+        fs::write(pkg.join("lib").join("libmariadb.lib"), vec![0u8; 4096]).unwrap();
+        fs::write(pkg.join("bin").join("mariadbd.pdb"), vec![0u8; 4096]).unwrap();
+        fs::write(pkg.join("bin").join("mariadb-test.exe"), vec![0u8; 2048]).unwrap();
+        fs::write(pkg.join("bin").join("mariadbd.exe"), b"daemon").unwrap();
+        fs::write(pkg.join("bin").join("mariadb.exe"), b"client").unwrap();
+        fs::write(pkg.join("bin").join("mariadb-dump.exe"), b"dump").unwrap();
+        fs::write(pkg.join("share").join("errmsg.sys"), b"msg").unwrap();
+
+        let freed = slim_mariadb_installation(&tmp);
+        assert!(freed >= 20_480);
+        assert!(!pkg.join("mariadb-test").exists());
+        assert!(!pkg.join("include").exists());
+        assert!(!pkg.join("lib").exists());
+        assert!(!pkg.join("bin").join("mariadbd.pdb").exists());
+        assert!(!pkg.join("bin").join("mariadb-test.exe").exists());
+        assert!(pkg.join("bin").join("mariadbd.exe").is_file());
+        assert!(pkg.join("bin").join("mariadb.exe").is_file());
+        assert!(pkg.join("bin").join("mariadb-dump.exe").is_file());
+        assert!(pkg.join("share").join("errmsg.sys").is_file());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

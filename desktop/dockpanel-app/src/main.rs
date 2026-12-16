@@ -3994,6 +3994,43 @@ async fn desktop_storage_summary_handler(State(state): State<Arc<AppState>>) -> 
     Json(summary)
 }
 
+async fn desktop_uninstall_php_handler(
+    State(state): State<Arc<AppState>>,
+    Path(version): Path<String>,
+) -> Response {
+    let st_clone = state.clone();
+    let ver_clone = version.clone();
+    let res = tokio::task::spawn_blocking(move || frameworks::uninstall_php_version(&st_clone, &ver_clone))
+        .await;
+    match res {
+        Ok(Ok(freed_bytes)) => {
+            state.record_event(
+                "uninstall_php",
+                "runtime",
+                &version,
+                "Unused PHP Runtime Removed",
+                &format!(
+                    "Removed unused PHP {} runtime and reclaimed {} MB",
+                    version,
+                    freed_bytes / (1024 * 1024)
+                ),
+                "success",
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "version": version,
+                "freed_bytes": freed_bytes,
+            }))
+            .into_response()
+        }
+        Ok(Err((code, msg))) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+            json_err(status, msg)
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn desktop_migrate_db_storage_handler(State(state): State<Arc<AppState>>) -> Response {
     let st_clone = state.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -10513,6 +10550,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/desktop/discover-folders", get(desktop_discover_folders_handler))
         .route("/desktop/scan-db-files", post(desktop_scan_db_files_handler))
         .route("/desktop/storage-summary", get(desktop_storage_summary_handler))
+        .route("/desktop/php-versions/{version}", delete(desktop_uninstall_php_handler))
         .route("/desktop/migrate-db-storage", post(desktop_migrate_db_storage_handler))
         .route("/desktop/sleep-workers", post(desktop_sleep_workers_handler))
         .route("/desktop/clear-cache", post(desktop_clear_cache_handler))

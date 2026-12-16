@@ -541,7 +541,10 @@ pub fn compute_storage_summary(state: &AppState) -> serde_json::Value {
     let (mariadb_runtime_bytes, shims_bytes) = {
         let mdb_bin = mariadb::mariadb_base_dir();
         let shims = dockpanel_runtime::shims_dir_path(&state.agent_runtime_root());
-        (mariadb::dir_size_bytes(&mdb_bin), mariadb::dir_size_bytes(&shims))
+        (
+            mariadb::dir_size_bytes(&mdb_bin),
+            dockpanel_runtime::shims_actual_disk_bytes(&shims),
+        )
     };
     #[cfg(test)]
     let (mariadb_runtime_bytes, shims_bytes) = (0u64, 0u64);

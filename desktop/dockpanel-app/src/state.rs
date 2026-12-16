@@ -4300,16 +4300,27 @@ return false;
     }
 
     pub fn find_dockpanel_cli_exe(&self) -> Option<PathBuf> {
-        let mut candidates = Vec::new();
-        if let Ok(cur) = std::env::current_exe() {
-            if let Some(dir) = cur.parent() {
-                candidates.push(dir.join("dockpanel-cli.exe"));
-            }
+        #[cfg(test)]
+        {
+            // Never copy the installed multi-MB dockpanel-cli.exe from Program Files into
+            // temporary unit-test directories; tests use lightweight .cmd shims by default.
+            let root = self.agent_runtime_root();
+            let local_shim = dockpanel_runtime::shims_dir_path(&root).join("dockpanel.exe");
+            return if local_shim.is_file() { Some(local_shim) } else { None };
         }
-        candidates.push(PathBuf::from(r"C:\Program Files\DockPanel Desktop\dockpanel-cli.exe"));
-        let root = self.agent_runtime_root();
-        candidates.push(dockpanel_runtime::shims_dir_path(&root).join("dockpanel.exe"));
-        candidates.into_iter().find(|p| p.is_file())
+        #[cfg(not(test))]
+        {
+            let mut candidates = Vec::new();
+            if let Ok(cur) = std::env::current_exe() {
+                if let Some(dir) = cur.parent() {
+                    candidates.push(dir.join("dockpanel-cli.exe"));
+                }
+            }
+            candidates.push(PathBuf::from(r"C:\Program Files\DockPanel Desktop\dockpanel-cli.exe"));
+            let root = self.agent_runtime_root();
+            candidates.push(dockpanel_runtime::shims_dir_path(&root).join("dockpanel.exe"));
+            candidates.into_iter().find(|p| p.is_file())
+        }
     }
 
     pub fn build_runtime_manifest(&self) -> dockpanel_runtime::RuntimeManifest {

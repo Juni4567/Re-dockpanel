@@ -367,7 +367,98 @@ pub fn build_mariadb_client_args(
     out
 }
 
+/// Returns `true` if `a` and `b` refer to the exact same underlying file (same NTFS hardlink
+/// / inode) so alias shims consume zero extra bytes on disk.
+pub fn are_same_file_hardlink(a: &Path, b: &Path) -> bool {
+    file_identity_key(a)
+        .zip(file_identity_key(b))
+        .map(|(ka, kb)| ka == kb)
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn file_identity_key(path: &Path) -> Option<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    extern "system" {
+        fn GetFileInformationByHandle(
+            h_file: *mut std::ffi::c_void,
+            lp_file_information: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+
+    let file = fs::File::open(path).ok()?;
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
+    if ok == 0 {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    let index = ((info.file_index_high as u64) << 32) | (info.file_index_low as u64);
+    Some((info.volume_serial_number, index))
+}
+
+#[cfg(not(windows))]
+fn file_identity_key(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::metadata(path).ok()?;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Computes actual physical disk bytes used in `shims_dir`, counting NTFS-hardlinked alias shims
+/// only once instead of N times.
+pub fn shims_actual_disk_bytes(shims_dir: &Path) -> u64 {
+    let Ok(rd) = fs::read_dir(shims_dir) else {
+        return 0;
+    };
+    let mut seen = BTreeSet::new();
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if let Some(key) = file_identity_key(&p) {
+            if !seen.insert(key) {
+                continue;
+            }
+        }
+        total = total.saturating_add(len);
+    }
+    total
+}
+
 fn install_exe_shim(cli_exe: &Path, dst_exe: &Path) -> Result<(), String> {
+    if are_same_file_hardlink(cli_exe, dst_exe) {
+        return Ok(());
+    }
     if let (Ok(src_meta), Ok(dst_meta)) = (fs::metadata(cli_exe), fs::metadata(dst_exe)) {
         if src_meta.len() == dst_meta.len()
             && src_meta.modified().ok() == dst_meta.modified().ok()
@@ -387,6 +478,50 @@ fn install_exe_shim(cli_exe: &Path, dst_exe: &Path) -> Result<(), String> {
                 e
             )
         })?;
+    }
+    Ok(())
+}
+
+fn write_cmd_shim(
+    shims_dir: &Path,
+    name: &str,
+    target_exe: &str,
+    manifest: &RuntimeManifest,
+) -> Result<(), String> {
+    if !is_safe_cmd_value(target_exe) {
+        return Err(format!(
+            "Refusing to write .cmd shim '{}': unsafe characters in executable path",
+            name
+        ));
+    }
+    let cmd_path = shims_dir.join(format!("{}.cmd", name));
+    let body = if matches!(name, "mariadb" | "mysql" | "mariadb-dump" | "mysqldump") {
+        let host = if manifest.mariadb.host.is_empty() {
+            "127.0.0.1"
+        } else {
+            manifest.mariadb.host.as_str()
+        };
+        let port = if manifest.mariadb.port == 0 { 3306 } else { manifest.mariadb.port };
+        let user = if manifest.mariadb.user.is_empty() { "root" } else { manifest.mariadb.user.as_str() };
+        if !is_safe_cmd_value(host) || !is_safe_cmd_value(user) {
+            return Err(format!(
+                "Refusing to write .cmd shim '{}': unsafe characters in MariaDB host or user",
+                name
+            ));
+        }
+        format!(
+            "@echo off\r\n\"{}\" --host={} --port={} --user={} %*\r\n",
+            target_exe, host, port, user
+        )
+    } else {
+        format!("@echo off\r\n\"{}\" %*\r\n", target_exe)
+    };
+    let unchanged = fs::read_to_string(&cmd_path)
+        .map(|existing| existing == body)
+        .unwrap_or(false);
+    if !unchanged {
+        fs::write(&cmd_path, body)
+            .map_err(|e| format!("Failed writing shim '{}': {}", cmd_path.display(), e))?;
     }
     Ok(())
 }
@@ -447,47 +582,41 @@ pub fn sync_agent_shims(
     let mut desired_files = BTreeSet::new();
     let mut created_names = Vec::new();
 
+    // Install ONE canonical copy of dockpanel.exe inside `shims_dir` first, then NTFS-hardlink
+    // all alias shims (`php.exe`, `php83.exe`, `mysql.exe`, etc.) to that same-directory file
+    // so all aliases consume ZERO extra bytes on disk (falling back to ~90-byte .cmd shims on
+    // non-NTFS volumes instead of copying a multi-MB .exe N times).
+    let canonical_shim_exe = if let Some(cli) = cli_available {
+        let p = shims_dir.join("dockpanel.exe");
+        install_exe_shim(cli, &p)?;
+        Some(p)
+    } else {
+        None
+    };
+
     for (name, target_exe) in &desired {
-        if let Some(cli) = cli_available {
-            let exe_path = shims_dir.join(format!("{}.exe", name));
-            install_exe_shim(cli, &exe_path)?;
-            desired_files.insert(format!("{}.exe", name).to_ascii_lowercase());
-        } else {
-            if !is_safe_cmd_value(target_exe) {
-                return Err(format!(
-                    "Refusing to write .cmd shim '{}': unsafe characters in executable path",
-                    name
-                ));
-            }
-            let cmd_path = shims_dir.join(format!("{}.cmd", name));
-            let body = if matches!(name.as_str(), "mariadb" | "mysql" | "mariadb-dump" | "mysqldump") {
-                let host = if manifest.mariadb.host.is_empty() {
-                    "127.0.0.1"
-                } else {
-                    manifest.mariadb.host.as_str()
-                };
-                let port = if manifest.mariadb.port == 0 { 3306 } else { manifest.mariadb.port };
-                let user = if manifest.mariadb.user.is_empty() { "root" } else { manifest.mariadb.user.as_str() };
-                if !is_safe_cmd_value(host) || !is_safe_cmd_value(user) {
-                    return Err(format!(
-                        "Refusing to write .cmd shim '{}': unsafe characters in MariaDB host or user",
-                        name
-                    ));
-                }
-                format!(
-                    "@echo off\r\n\"{}\" --host={} --port={} --user={} %*\r\n",
-                    target_exe, host, port, user
-                )
+        if let Some(ref canonical_exe) = canonical_shim_exe {
+            if name == "dockpanel" {
+                desired_files.insert("dockpanel.exe".to_string());
             } else {
-                format!("@echo off\r\n\"{}\" %*\r\n", target_exe)
-            };
-            let unchanged = fs::read_to_string(&cmd_path)
-                .map(|existing| existing == body)
-                .unwrap_or(false);
-            if !unchanged {
-                fs::write(&cmd_path, body)
-                    .map_err(|e| format!("Failed writing shim '{}': {}", cmd_path.display(), e))?;
+                let alias_exe = shims_dir.join(format!("{}.exe", name));
+                let linked = if are_same_file_hardlink(canonical_exe, &alias_exe) {
+                    true
+                } else {
+                    if alias_exe.exists() {
+                        let _ = fs::remove_file(&alias_exe);
+                    }
+                    fs::hard_link(canonical_exe, &alias_exe).is_ok()
+                };
+                if linked {
+                    desired_files.insert(format!("{}.exe", name).to_ascii_lowercase());
+                } else {
+                    write_cmd_shim(shims_dir, name, target_exe, manifest)?;
+                    desired_files.insert(format!("{}.cmd", name).to_ascii_lowercase());
+                }
             }
+        } else {
+            write_cmd_shim(shims_dir, name, target_exe, manifest)?;
             desired_files.insert(format!("{}.cmd", name).to_ascii_lowercase());
         }
         created_names.push(name.clone());
@@ -888,6 +1017,12 @@ mod tests {
         assert!(!shims.join("php74.exe").exists());
         assert!(!shims.join("php74.cmd").exists());
         assert!(created.iter().any(|c| c == "php83"));
+
+        // Verify zero-byte hardlink deduplication across all alias shims
+        assert!(are_same_file_hardlink(&shims.join("dockpanel.exe"), &shims.join("php.exe")));
+        assert!(are_same_file_hardlink(&shims.join("dockpanel.exe"), &shims.join("php83.exe")));
+        assert!(are_same_file_hardlink(&shims.join("dockpanel.exe"), &shims.join("mysql.exe")));
+        assert_eq!(shims_actual_disk_bytes(&shims), b"MZfakecli".len() as u64);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
