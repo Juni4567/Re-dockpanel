@@ -1,5 +1,5 @@
 use axum::{
-    extract::Path,
+    extract::{Path, Query},
     http::StatusCode,
     routing::{get, post},
     Json, Router,
@@ -35,6 +35,26 @@ fn default_db_host() -> String {
 #[derive(serde::Deserialize)]
 pub struct NameRequest {
     name: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct ChangeDbPasswordRequest {
+    new_password: String,
+    #[serde(default)]
+    db_user: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct SsoLoginRequest {
+    #[serde(default)]
+    ssl_enabled: bool,
+}
+
+#[derive(serde::Deserialize)]
+pub struct DebugLogQuery {
+    lines: Option<usize>,
 }
 
 #[derive(serde::Deserialize)]
@@ -133,6 +153,12 @@ pub fn router() -> Router<AppState> {
         .route("/wordpress/{domain}/copy-data", post(copy_data_route))
         .route("/wordpress/{domain}/mitigate-vulns", post(mitigate_vulns_route))
         .route("/wordpress/{domain}/reinstall-core", post(reinstall_core_route))
+        .route("/wordpress/{domain}/change-db-password", post(change_db_password_route))
+        .route("/wordpress/{domain}/sso-login", post(sso_login_route))
+        .route(
+            "/wordpress/{domain}/debug-log",
+            get(debug_log_route).delete(clear_debug_log_route),
+        )
 }
 
 async fn db_info_route(
@@ -262,14 +288,41 @@ async fn update(
     Path((domain, target)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     validate_domain(&domain)?;
+    if target == "all" {
+        let mut parts = Vec::new();
+        let mut updated = 0u64;
+        if let Ok(m) = wordpress::update_core(&domain).await {
+            updated += 1;
+            parts.push(format!("Core: {}", m.trim()));
+        }
+        if let Ok(m) = wordpress::update_all_plugins(&domain).await {
+            updated += 1;
+            parts.push(format!("Plugins: {}", m.trim()));
+        }
+        if let Ok(m) = wordpress::update_all_themes(&domain).await {
+            updated += 1;
+            parts.push(format!("Themes: {}", m.trim()));
+        }
+        if updated == 0 {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({"error": "Failed to update WordPress core, plugins, and themes"})),
+            ));
+        }
+        return Ok(Json(serde_json::json!({
+            "ok": true,
+            "updated": updated,
+            "message": parts.join("; "),
+        })));
+    }
     let result = match target.as_str() {
         "core" => wordpress::update_core(&domain).await,
         "plugins" => wordpress::update_all_plugins(&domain).await,
         "themes" => wordpress::update_all_themes(&domain).await,
-        _ => Err("Invalid target. Use: core, plugins, themes".into()),
+        _ => Err("Invalid target. Use: core, plugins, themes, all".into()),
     };
     result
-        .map(|msg| Json(serde_json::json!({ "ok": true, "message": msg })))
+        .map(|msg| Json(serde_json::json!({ "ok": true, "updated": 1, "message": msg })))
         .map_err(|e| {
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -283,7 +336,7 @@ async fn plugin_action(
     Json(body): Json<NameRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     validate_domain(&domain)?;
-    wordpress::plugin_action(&domain, &body.name, &action)
+    wordpress::plugin_action(&domain, &body.name, &action, body.version.as_deref())
         .await
         .map(|msg| Json(serde_json::json!({ "ok": true, "message": msg })))
         .map_err(|e| {
@@ -299,7 +352,7 @@ async fn theme_action(
     Json(body): Json<NameRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     validate_domain(&domain)?;
-    wordpress::theme_action(&domain, &body.name, &action)
+    wordpress::theme_action(&domain, &body.name, &action, body.version.as_deref())
         .await
         .map(|msg| Json(serde_json::json!({ "ok": true, "message": msg })))
         .map_err(|e| {
@@ -769,6 +822,47 @@ async fn reinstall_core_route(
     validate_domain(&domain)?;
     wordpress::reinstall_core(&domain)
         .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))))
+}
+
+async fn change_db_password_route(
+    Path(domain): Path<String>,
+    Json(body): Json<ChangeDbPasswordRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    validate_domain(&domain)?;
+    wordpress::change_db_password(&domain, &body.new_password, body.db_user.as_deref())
+        .await
+        .map(|()| Json(serde_json::json!({ "ok": true, "message": "wp-config.php DB_PASSWORD updated" })))
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "error": e }))))
+}
+
+async fn sso_login_route(
+    Path(domain): Path<String>,
+    Json(body): Json<SsoLoginRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    validate_domain(&domain)?;
+    wordpress::create_sso_login(&domain, body.ssl_enabled)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "error": e }))))
+}
+
+async fn debug_log_route(
+    Path(domain): Path<String>,
+    Query(q): Query<DebugLogQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    validate_domain(&domain)?;
+    wordpress::read_debug_log(&domain, q.lines.unwrap_or(200))
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))))
+}
+
+async fn clear_debug_log_route(
+    Path(domain): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    validate_domain(&domain)?;
+    wordpress::clear_debug_log(&domain)
         .map(Json)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))))
 }

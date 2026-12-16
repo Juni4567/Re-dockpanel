@@ -1217,6 +1217,7 @@ pub fn apply_vhost_overlays(domain: &str, rendered: &str, existing_conf: Option<
     //    their backing config files exist and are non-empty.
     let redirects_file = format!("/etc/nginx/redirects/{domain}.conf");
     let auth_file = format!("/etc/nginx/auth/{domain}.conf");
+    let wp_harden_file = format!("/etc/nginx/wp-hardening/{domain}.conf");
     let mut extra_includes = String::new();
 
     if let Ok(c) = std::fs::read_to_string(&redirects_file) {
@@ -1227,6 +1228,11 @@ pub fn apply_vhost_overlays(domain: &str, rendered: &str, existing_conf: Option<
     if let Ok(c) = std::fs::read_to_string(&auth_file) {
         if !c.trim().is_empty() && !result.contains(&format!("include {auth_file};")) {
             extra_includes.push_str(&format!("    include {auth_file};\n"));
+        }
+    }
+    if let Ok(c) = std::fs::read_to_string(&wp_harden_file) {
+        if !c.trim().is_empty() && !result.contains(&format!("include {wp_harden_file};")) {
+            extra_includes.push_str(&format!("    include {wp_harden_file};\n"));
         }
     }
 

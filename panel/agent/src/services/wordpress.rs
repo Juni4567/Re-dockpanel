@@ -724,8 +724,23 @@ fn is_valid_wp_slug(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Plugin action: activate, deactivate, enable, disable, update, delete, install.
-pub async fn plugin_action(domain: &str, name: &str, action: &str) -> Result<String, String> {
+/// Validate an optional WordPress plugin/theme version string (e.g. "6.2.1", "5.8.4").
+fn is_valid_wp_version(ver: &str) -> bool {
+    !ver.is_empty()
+        && ver.len() <= 32
+        && !ver.starts_with('-')
+        && ver
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// Plugin action: activate, deactivate, enable, disable, update, delete, install, rollback.
+pub async fn plugin_action(
+    domain: &str,
+    name: &str,
+    action: &str,
+    version: Option<&str>,
+) -> Result<String, String> {
     if action == "enable-all-autoupdate" {
         return match wp(domain, &["plugin", "auto-updates", "enable", "--all"]).await {
             Ok(s) => Ok(s),
@@ -741,6 +756,12 @@ pub async fn plugin_action(domain: &str, name: &str, action: &str) -> Result<Str
     if !is_valid_wp_slug(name) {
         return Err("Invalid plugin name. Only alphanumeric, hyphens, and underscores allowed.".into());
     }
+    let clean_ver = version.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(v) = clean_ver {
+        if !is_valid_wp_version(v) {
+            return Err("Invalid plugin version string.".into());
+        }
+    }
     let normalized = match action {
         "enable" => "activate",
         "disable" => "deactivate",
@@ -752,7 +773,19 @@ pub async fn plugin_action(domain: &str, name: &str, action: &str) -> Result<Str
             Err(_) => wp_direct_db_fallback(domain, "plugin_action", serde_json::json!({ "action": normalized, "name": name })).await?["output"].as_str().unwrap_or("OK").to_string(),
         },
         "update" | "delete" => wp(domain, &["plugin", normalized, name]).await?,
-        "install" => wp(domain, &["plugin", "install", name]).await?,
+        "install" => {
+            if let Some(v) = clean_ver {
+                let ver_arg = format!("--version={v}");
+                wp(domain, &["plugin", "install", name, &ver_arg, "--force", "--activate"]).await?
+            } else {
+                wp(domain, &["plugin", "install", name, "--activate"]).await?
+            }
+        }
+        "rollback" => {
+            let v = clean_ver.ok_or_else(|| "Target version is required for rollback".to_string())?;
+            let ver_arg = format!("--version={v}");
+            wp(domain, &["plugin", "install", name, &ver_arg, "--force"]).await?
+        }
         "enable-autoupdate" => match wp(domain, &["plugin", "auto-updates", "enable", name]).await {
             Ok(s) => s,
             Err(_) => wp_direct_db_fallback(domain, "plugin_action", serde_json::json!({ "action": normalized, "name": name })).await?["output"].as_str().unwrap_or("OK").to_string(),
@@ -763,7 +796,7 @@ pub async fn plugin_action(domain: &str, name: &str, action: &str) -> Result<Str
         },
         _ => return Err(format!("Unknown action: {action}")),
     };
-    if matches!(normalized, "install" | "update") {
+    if matches!(normalized, "install" | "update" | "rollback") {
         safe_command("chown")
             .args(["-R", "www-data:www-data", &site_path(domain)?])
             .output()
@@ -773,8 +806,13 @@ pub async fn plugin_action(domain: &str, name: &str, action: &str) -> Result<Str
     Ok(result)
 }
 
-/// Theme action: activate, deactivate, enable, disable, update, delete, install, autoupdates.
-pub async fn theme_action(domain: &str, name: &str, action: &str) -> Result<String, String> {
+/// Theme action: activate, deactivate, enable, disable, update, delete, install, rollback, autoupdates.
+pub async fn theme_action(
+    domain: &str,
+    name: &str,
+    action: &str,
+    version: Option<&str>,
+) -> Result<String, String> {
     if action == "enable-all-autoupdate" {
         return match wp(domain, &["theme", "auto-updates", "enable", "--all"]).await {
             Ok(s) => Ok(s),
@@ -789,6 +827,12 @@ pub async fn theme_action(domain: &str, name: &str, action: &str) -> Result<Stri
     }
     if !is_valid_wp_slug(name) {
         return Err("Invalid theme name. Only alphanumeric, hyphens, and underscores allowed.".into());
+    }
+    let clean_ver = version.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(v) = clean_ver {
+        if !is_valid_wp_version(v) {
+            return Err("Invalid theme version string.".into());
+        }
     }
     let normalized = match action {
         "enable" => "activate",
@@ -807,7 +851,19 @@ pub async fn theme_action(domain: &str, name: &str, action: &str) -> Result<Stri
                 .to_string()
         }
         "update" | "delete" => wp(domain, &["theme", normalized, name]).await?,
-        "install" => wp(domain, &["theme", "install", name]).await?,
+        "install" => {
+            if let Some(v) = clean_ver {
+                let ver_arg = format!("--version={v}");
+                wp(domain, &["theme", "install", name, &ver_arg, "--force"]).await?
+            } else {
+                wp(domain, &["theme", "install", name]).await?
+            }
+        }
+        "rollback" => {
+            let v = clean_ver.ok_or_else(|| "Target version is required for rollback".to_string())?;
+            let ver_arg = format!("--version={v}");
+            wp(domain, &["theme", "install", name, &ver_arg, "--force"]).await?
+        }
         "enable-autoupdate" => match wp(domain, &["theme", "auto-updates", "enable", name]).await {
             Ok(s) => s,
             Err(_) => wp_direct_db_fallback(domain, "theme_action", serde_json::json!({ "action": normalized, "name": name })).await?["output"].as_str().unwrap_or("OK").to_string(),
@@ -818,7 +874,7 @@ pub async fn theme_action(domain: &str, name: &str, action: &str) -> Result<Stri
         },
         _ => return Err(format!("Unknown action: {action}")),
     };
-    if matches!(normalized, "install" | "update") {
+    if matches!(normalized, "install" | "update" | "rollback") {
         safe_command("chown")
             .args(["-R", "www-data:www-data", &site_path(domain)?])
             .output()
@@ -1170,12 +1226,15 @@ pub async fn create_update_snapshot(domain: &str) -> Result<String, String> {
         return Err(format!("Snapshot failed: {}", stderr.chars().take(200).collect::<String>()));
     }
 
-    // DB dump if WordPress has a database
+    // DB dump if WordPress has a database — fail closed so rollback never restores stale files over a mutated DB.
     let db_name_output = wp(domain, &["config", "get", "DB_NAME"]).await.unwrap_or_default();
     let db_name = db_name_output.trim();
     if !db_name.is_empty() {
         let db_path = format!("{snapshot_dir}/pre-update-{timestamp}.sql");
-        let _ = wp(domain, &["db", "export", &db_path, "--quiet"]).await;
+        if let Err(e) = wp(domain, &["db", "export", &db_path, "--quiet"]).await {
+            std::fs::remove_file(&snapshot_path).ok();
+            return Err(format!("Pre-update database snapshot failed: {e}"));
+        }
     }
 
     // Cleanup old snapshots (keep last 5)
@@ -1221,7 +1280,9 @@ pub async fn rollback_from_snapshot(domain: &str, snapshot_path: &str) -> Result
     // Restore DB if SQL dump exists
     let sql_path = snapshot_path.replace(".tar.gz", ".sql");
     if std::path::Path::new(&sql_path).exists() {
-        let _ = wp(domain, &["db", "import", &sql_path, "--quiet"]).await;
+        wp(domain, &["db", "import", &sql_path, "--quiet"])
+            .await
+            .map_err(|e| format!("Rollback DB import failed: {e}"))?;
     }
 
     // Fix ownership
@@ -1261,10 +1322,61 @@ pub async fn health_check(domain: &str) -> bool {
     )
     .await;
 
-    match result {
+    let wp_ok = match result {
         Ok(Ok(out)) => out.status.success(),
         _ => false,
+    };
+    if !wp_ok {
+        return false;
     }
+
+    // Also verify the live site renders without HTTP 5xx or a WordPress fatal error.
+    let resolve_http = format!("{domain}:80:127.0.0.1");
+    let resolve_https = format!("{domain}:443:127.0.0.1");
+    let http_probe = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        safe_command("curl")
+            .args([
+                "-sS",
+                "-m",
+                "10",
+                "--max-redirs",
+                "5",
+                "-L",
+                "--resolve",
+                &resolve_http,
+                "--resolve",
+                &resolve_https,
+                "-w",
+                "\n__DP_HTTP_STATUS__%{http_code}",
+                &format!("http://{domain}/"),
+            ])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+
+    if let Ok(Ok(out)) = http_probe {
+        let raw = String::from_utf8_lossy(&out.stdout);
+        if let Some((body, code_str)) = raw.rsplit_once("\n__DP_HTTP_STATUS__") {
+            if let Ok(status) = code_str.trim().parse::<u16>() {
+                if status >= 500 || status == 0 {
+                    tracing::warn!("WP health_check HTTP probe failed for {domain}: status={status}");
+                    return false;
+                }
+                if body.contains("There has been a critical error on this website")
+                    || body.contains("Fatal error:")
+                    || body.contains("Parse error:")
+                {
+                    tracing::warn!("WP health_check detected PHP fatal error in response for {domain}");
+                    return false;
+                }
+                return status == 200 || (300..400).contains(&status);
+            }
+        }
+    }
+
+    true
 }
 
 /// Update WordPress with snapshot + rollback on failure.
@@ -1902,7 +2014,7 @@ pub async fn mitigate_vulns(domain: &str) -> Result<serde_json::Value, String> {
         Err(e) => actions.push(format!("Plugin updates: {e}")),
     }
     let fixes = vec![
-        "disallow-file-edit".to_string(),
+        "disable-file-editing".to_string(),
         "wp-config-perms".to_string(),
         "block-php-uploads".to_string(),
     ];
@@ -1915,6 +2027,179 @@ pub async fn mitigate_vulns(domain: &str) -> Result<serde_json::Value, String> {
         "actions": actions,
         "message": "Vulnerability mitigation completed"
     }))
+}
+
+/// Update `DB_PASSWORD` (and optionally `DB_USER`) inside `wp-config.php`.
+pub async fn change_db_password(
+    domain: &str,
+    new_password: &str,
+    db_user: Option<&str>,
+) -> Result<(), String> {
+    if new_password.is_empty() || new_password.contains('\0') || new_password.contains('\n') || new_password.contains('\r') {
+        return Err("Invalid database password".into());
+    }
+    let path = site_path(domain)?;
+    wp_at_root(&path, &["config", "set", "DB_PASSWORD", new_password], true).await?;
+    if let Some(u) = db_user.map(str::trim).filter(|s| !s.is_empty()) {
+        wp_at_root(&path, &["config", "set", "DB_USER", u], true).await?;
+    }
+    Ok(())
+}
+
+/// Mint a single-use, 60-second signed-token WP-Admin SSO login link.
+/// Only the SHA-256 hash of the token is written to disk; the mu-plugin deletes
+/// both the token state file and itself immediately upon redemption or expiry.
+pub async fn create_sso_login(domain: &str, ssl_enabled: bool) -> Result<serde_json::Value, String> {
+    let path = site_path(domain)?;
+    let mu_dir = format!("{path}/wp-content/mu-plugins");
+    std::fs::create_dir_all(&mu_dir).map_err(|e| format!("Failed creating mu-plugins dir: {e}"))?;
+
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+    let expires_at = chrono::Utc::now().timestamp() + 60;
+
+    // Resolve first administrator login if available (fallback to first admin user at runtime).
+    let admin_login = wp_at_root(
+        &path,
+        &["user", "list", "--role=administrator", "--field=user_login"],
+        true,
+    )
+    .await
+    .ok()
+    .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
+    .unwrap_or_default();
+
+    let state_path = format!("{path}/wp-content/.dp-sso-state.json");
+    let state_json = serde_json::json!({
+        "token_hash": token_hash,
+        "user_login": admin_login,
+        "expires_at": expires_at,
+    });
+    std::fs::write(&state_path, state_json.to_string())
+        .map_err(|e| format!("Failed writing SSO state: {e}"))?;
+
+    let mu_plugin_path = format!("{mu_dir}/dockpanel-sso-login.php");
+    let mu_plugin_php = r#"<?php
+/**
+ * DockPanel Single-Use WP-Admin SSO Loader (auto-deletes on use or expiry).
+ */
+if (!defined('ABSPATH')) { exit; }
+
+add_action('init', function () {
+    $stateFile = WP_CONTENT_DIR . '/.dp-sso-state.json';
+    if (!is_file($stateFile)) {
+        @unlink(__FILE__);
+        return;
+    }
+    $raw = @file_get_contents($stateFile);
+    $state = is_string($raw) ? json_decode($raw, true) : null;
+    if (!is_array($state) || time() > (int)($state['expires_at'] ?? 0)) {
+        @unlink($stateFile);
+        @unlink(__FILE__);
+        return;
+    }
+    if (empty($_GET['dp_sso']) || !is_string($_GET['dp_sso'])) {
+        return;
+    }
+    $provided = hash('sha256', $_GET['dp_sso']);
+    $expected = (string)($state['token_hash'] ?? '');
+    if ($expected === '' || !hash_equals($expected, $provided)) {
+        return;
+    }
+    // Single-use: remove state and loader immediately before logging in.
+    @unlink($stateFile);
+    @unlink(__FILE__);
+
+    $login = trim((string)($state['user_login'] ?? ''));
+    $user = $login !== '' ? get_user_by('login', $login) : false;
+    if (!$user) {
+        $admins = get_users(['role' => 'administrator', 'number' => 1, 'orderby' => 'ID', 'order' => 'ASC']);
+        $user = !empty($admins) ? $admins[0] : false;
+    }
+    if (!$user) {
+        return;
+    }
+    wp_set_current_user($user->ID, $user->user_login);
+    wp_set_auth_cookie($user->ID, false, is_ssl());
+    do_action('wp_login', $user->user_login, $user);
+    wp_safe_redirect(admin_url());
+    exit;
+}, 1);
+"#;
+    std::fs::write(&mu_plugin_path, mu_plugin_php)
+        .map_err(|e| format!("Failed writing SSO mu-plugin: {e}"))?;
+
+    // Ensure PHP-FPM tenant user can read & unlink both files.
+    let _ = safe_command("chown")
+        .args(["www-data:www-data", &mu_dir, &mu_plugin_path, &state_path])
+        .output()
+        .await;
+    let _ = safe_command("chmod")
+        .args(["600", &state_path])
+        .output()
+        .await;
+
+    let scheme = if ssl_enabled { "https" } else { "http" };
+    let login_url = format!("{scheme}://{domain}/?dp_sso={token}");
+    Ok(serde_json::json!({
+        "ok": true,
+        "login_url": login_url,
+        "expires_in": 60,
+    }))
+}
+
+/// Read the tail of `wp-content/debug.log` (up to `max_lines`, capped at 128 KB).
+pub fn read_debug_log(domain: &str, max_lines: usize) -> Result<serde_json::Value, String> {
+    let path = site_path(domain)?;
+    let log_path = format!("{path}/wp-content/debug.log");
+    let p = std::path::Path::new(&log_path);
+    if !p.is_file() {
+        return Ok(serde_json::json!({
+            "exists": false,
+            "size_bytes": 0,
+            "content": "",
+            "path": log_path,
+        }));
+    }
+    let meta = std::fs::metadata(p).map_err(|e| format!("Failed reading debug.log metadata: {e}"))?;
+    let size_bytes = meta.len();
+    let max_bytes: u64 = 128 * 1024;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(p).map_err(|e| format!("Failed opening debug.log: {e}"))?;
+    if size_bytes > max_bytes {
+        let _ = file.seek(SeekFrom::Start(size_bytes - max_bytes));
+    }
+    let mut buf = Vec::new();
+    let _ = file.read_to_end(&mut buf);
+    let raw = String::from_utf8_lossy(&buf);
+    let limit = max_lines.clamp(20, 500);
+    let lines: Vec<&str> = raw.lines().collect();
+    let tail = if lines.len() > limit {
+        lines[lines.len() - limit..].join("\n")
+    } else {
+        lines.join("\n")
+    };
+    Ok(serde_json::json!({
+        "exists": true,
+        "size_bytes": size_bytes,
+        "content": tail,
+        "path": log_path,
+    }))
+}
+
+/// Truncate/clear `wp-content/debug.log`.
+pub fn clear_debug_log(domain: &str) -> Result<serde_json::Value, String> {
+    let path = site_path(domain)?;
+    let log_path = format!("{path}/wp-content/debug.log");
+    if std::path::Path::new(&log_path).is_file() {
+        std::fs::write(&log_path, "")
+            .map_err(|e| format!("Failed clearing debug.log: {e}"))?;
+    }
+    Ok(serde_json::json!({ "ok": true, "message": "debug.log cleared" }))
 }
 
 #[cfg(test)]

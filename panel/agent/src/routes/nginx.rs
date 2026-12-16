@@ -548,11 +548,12 @@ async fn delete_site(
         let _ = services::nginx::reload_php_fpm(&version).await;
     }
 
-    // Redirects, password-protection & htpasswd files
+    // Redirects, password-protection, htpasswd & WP hardening overlay files
     for overlay_file in &[
         format!("/etc/nginx/redirects/{domain}.conf"),
         format!("/etc/nginx/auth/{domain}.conf"),
         format!("/etc/nginx/htpasswd/{domain}"),
+        format!("/etc/nginx/wp-hardening/{domain}.conf"),
     ] {
         if std::path::Path::new(overlay_file).exists() {
             std::fs::remove_file(overlay_file).ok();
