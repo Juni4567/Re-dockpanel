@@ -124,7 +124,12 @@ pub async fn run(config: PhoneHomeConfig, cpu: CpuSampler) {
         auto_update_loop(update_config).await;
     });
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(2)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
     let checkin_url = format!("{}/api/agent/checkin", config.central_url);
 
     loop {
@@ -174,7 +179,12 @@ pub async fn run(config: PhoneHomeConfig, cpu: CpuSampler) {
 /// does not come up, and is pinned by tests. So the timer goes through it, and
 /// nothing in this file touches a binary any more (s233).
 async fn auto_update_loop(config: PhoneHomeConfig) {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(2)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
     let version_url = format!("{}/api/agent/version", config.central_url);
     let current_version = env!("CARGO_PKG_VERSION");
 

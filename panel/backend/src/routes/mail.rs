@@ -1484,7 +1484,7 @@ async fn auto_create_mail_dns(
             _ => return Err("Cloudflare zone missing zone_id or token".into()),
         };
 
-        let client = reqwest::Client::new();
+        let client = crate::helpers::http_client();
         let headers = cf_headers(&token, cf_api_email.as_deref());
         let cf_url = format!("https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records");
 
@@ -1535,7 +1535,7 @@ async fn auto_create_mail_dns(
             _ => return Err("PowerDNS not configured".into()),
         };
 
-        let client = reqwest::Client::new();
+        let client = crate::helpers::http_client();
         let zone_fqdn = if parent.ends_with('.') { parent.clone() } else { format!("{parent}.") };
 
         // Same record set as the Cloudflare branch above, in PowerDNS's rrset
@@ -1621,7 +1621,7 @@ async fn auto_delete_mail_dns(
             _ => return Err("Cloudflare zone missing zone_id or token".into()),
         };
 
-        let client = reqwest::Client::new();
+        let client = crate::helpers::http_client();
         let headers = cf_headers(&token, cf_api_email.as_deref());
 
         // Collect all record names we need to clean up. These mirror exactly what
@@ -1679,7 +1679,7 @@ async fn auto_delete_mail_dns(
                 ]
             });
 
-            let _ = reqwest::Client::new()
+            let _ = crate::helpers::http_client()
                 .patch(&format!("{url}/api/v1/servers/localhost/zones/{zone_fqdn}"))
                 .header("X-API-Key", &key)
                 .json(&rrsets)

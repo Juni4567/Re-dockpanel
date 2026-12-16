@@ -64,7 +64,7 @@ pub async fn run(
 async fn tick(pool: &PgPool, agents: &AgentRegistry) {
     let sites: Vec<TrafficSite> = match sqlx::query_as(
         "SELECT id, domain, server_id, user_id, enabled, bandwidth_quota_mb, bandwidth_suspended_at \
-         FROM sites",
+         FROM sites LIMIT 5000",
     )
     .fetch_all(pool)
     .await
@@ -76,25 +76,47 @@ async fn tick(pool: &PgPool, agents: &AgentRegistry) {
         }
     };
 
-    let year_month = month_key(chrono::Utc::now());
-    for site in &sites {
-        collect_one(pool, agents, site, &year_month).await;
+    if sites.is_empty() {
+        return;
     }
+
+    // Batch-load all site traffic offsets in 1 SQL query instead of N queries
+    let offsets: std::collections::HashMap<Uuid, (i64, i64)> = sqlx::query_as::<_, (Uuid, i64, i64)>(
+        "SELECT site_id, log_inode, log_size FROM site_traffic_offsets",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(sid, inode, size)| (sid, (inode, size)))
+    .collect();
+
+    let year_month = month_key(chrono::Utc::now());
+    use futures::stream::{self, StreamExt};
+    stream::iter(sites.iter())
+        .map(|site| {
+            let checkpoint = offsets.get(&site.id).copied();
+            let ym = &year_month;
+            async move {
+                collect_one(pool, agents, site, ym, checkpoint).await;
+            }
+        })
+        .buffer_unordered(8)
+        .collect::<Vec<()>>()
+        .await;
 }
 
-async fn collect_one(pool: &PgPool, agents: &AgentRegistry, site: &TrafficSite, year_month: &str) {
+async fn collect_one(
+    pool: &PgPool,
+    agents: &AgentRegistry,
+    site: &TrafficSite,
+    year_month: &str,
+    checkpoint: Option<(i64, i64)>,
+) {
     let agent = match agents.for_server(site.server_id).await {
         Ok(a) => a,
         Err(_) => return, // unreachable this tick; try again next tick
     };
-
-    let checkpoint: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT log_inode, log_size FROM site_traffic_offsets WHERE site_id = $1",
-    )
-    .bind(site.id)
-    .fetch_optional(pool)
-    .await
-    .unwrap_or(None);
 
     let path = match checkpoint {
         Some((inode, size)) => format!(

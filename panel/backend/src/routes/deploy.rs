@@ -658,12 +658,9 @@ async fn execute_deploy(
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         let check_url = if use_ssl { format!("https://{}", domain) } else { format!("http://{}", domain) };
         if crate::helpers::validate_url_not_internal(&check_url).await.is_ok() {
-        if let Ok(client) = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
         {
-            match client.get(&check_url).send().await {
+            let client = crate::helpers::http_client_no_redirect();
+            match client.get(&check_url).timeout(std::time::Duration::from_secs(10)).send().await {
                 Ok(resp) => {
                     let status_code = resp.status().as_u16();
                     if status_code >= 500 {

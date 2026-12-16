@@ -49,6 +49,7 @@ pub async fn run(pool: PgPool, agents: AgentRegistry, mut shutdown_rx: tokio::sy
 
     let mut interval = tokio::time::interval(Duration::from_secs(30));
     let mut local_failures: u32 = 0;
+    let mut tick_count: u64 = 0;
 
     loop {
         tokio::select! {
@@ -58,23 +59,22 @@ pub async fn run(pool: PgPool, agents: AgentRegistry, mut shutdown_rx: tokio::sy
                 break;
             }
         }
+        tick_count = tick_count.wrapping_add(1);
 
-        // Concurrently, not serially: a fleet of N hosts must not take N round
-        // trips inside a 30-second tick, or the interval falls behind and the
-        // default `Burst` behaviour then fires the backlog back to back.
+        // Concurrently with bounded fan-out (max 16 simultaneous host scrapes) so
+        // large fleets neither serialize nor exhaust DB/socket pools.
         let fleet = agents.online_fleet().await;
-        let results = futures::future::join_all(
-            fleet.iter().map(|member| collect_one(&pool, member)),
-        )
-        .await;
+        let pool_ref = &pool;
+        use futures::stream::{self, StreamExt};
+        let results: Vec<(bool, bool)> = stream::iter(fleet.iter())
+            .map(|member| async move { (member.is_local, collect_one(pool_ref, member).await) })
+            .buffer_unordered(16)
+            .collect()
+            .await;
 
-        // Preserve the pre-existing "agent unreachable" signal, which was about
-        // the LOCAL agent. A member being unreachable is `online_fleet`'s
-        // business (it skips it) and is not this task's alarm to raise.
-        let local_ok = fleet
+        let local_ok = results
             .iter()
-            .zip(results.iter())
-            .find(|(m, _)| m.is_local)
+            .find(|(is_local, _)| *is_local)
             .map(|(_, ok)| *ok);
         match local_ok {
             Some(true) => local_failures = 0,
@@ -93,14 +93,15 @@ pub async fn run(pool: PgPool, agents: AgentRegistry, mut shutdown_rx: tokio::sy
             None => {}
         }
 
-        // Cleanup: delete records older than 7 days. Unscoped by server on
-        // purpose — retention is a property of the table, not of a host.
-        let _ = sqlx::query("DELETE FROM metrics_history WHERE created_at < NOW() - INTERVAL '7 days'")
-            .execute(&pool)
-            .await;
-        let _ = sqlx::query("DELETE FROM gpu_metrics_history WHERE created_at < NOW() - INTERVAL '7 days'")
-            .execute(&pool)
-            .await;
+        // Cleanup records older than 7 days once per hour (every 120 ticks) instead of every 30s.
+        if tick_count == 1 || tick_count % 120 == 0 {
+            let _ = sqlx::query("DELETE FROM metrics_history WHERE created_at < NOW() - INTERVAL '7 days'")
+                .execute(&pool)
+                .await;
+            let _ = sqlx::query("DELETE FROM gpu_metrics_history WHERE created_at < NOW() - INTERVAL '7 days'")
+                .execute(&pool)
+                .await;
+        }
     }
 }
 

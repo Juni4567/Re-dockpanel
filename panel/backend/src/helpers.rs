@@ -1,5 +1,39 @@
 /// Shared helper functions used across multiple route modules.
 use sha2::{Sha256, Digest};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+static SHARED_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(10)
+        .user_agent("DockPanel/2.260")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
+static SHARED_HTTP_CLIENT_NO_REDIRECT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .pool_max_idle_per_host(10)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("DockPanel/2.260")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
+/// Shared pooled outbound HTTP client with explicit connect (10s) and request (30s) timeouts.
+/// Callers needing a tighter or longer deadline can override per request via `.timeout(...)`.
+pub fn http_client() -> &'static reqwest::Client {
+    &SHARED_HTTP_CLIENT
+}
+
+/// Shared pooled outbound HTTP client that refuses HTTP 3xx redirects (SSRF-safe).
+pub fn http_client_no_redirect() -> &'static reqwest::Client {
+    &SHARED_HTTP_CLIENT_NO_REDIRECT
+}
 
 /// Resolve a site the caller is allowed to act on, and return its domain.
 ///

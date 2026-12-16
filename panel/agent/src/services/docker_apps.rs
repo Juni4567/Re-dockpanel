@@ -118,10 +118,15 @@ pub(crate) fn registry_credentials_for(image: &str) -> Option<bollard::auth::Doc
 
 /// Fetch the manifest digest from a Docker registry (Docker Hub, GHCR, or generic OCI).
 async fn get_registry_digest(image_ref: &ImageRef) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("HTTP client: {e}"))?;
+    static REGISTRY_HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(15))
+            .pool_max_idle_per_host(5)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+    let client = &*REGISTRY_HTTP;
 
     let accept = "application/vnd.docker.distribution.manifest.list.v2+json, \
                   application/vnd.oci.image.index.v1+json, \

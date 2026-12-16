@@ -882,35 +882,45 @@ pub async fn public_status_page(
         return Err(err(StatusCode::NOT_FOUND, "Status page is disabled"));
     }
 
-    // Get components with their monitor statuses — scoped to the config's owner.
+    // Get components with their monitor statuses — scoped to the config's owner (batched, zero N+1).
     let mut component_list = Vec::new();
     if let Some(uid) = owner_id {
         let components: Vec<(Uuid, String, Option<String>, i32, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT id, name, description, sort_order, status_override, group_name \
-             FROM status_page_components WHERE user_id = $1 ORDER BY sort_order ASC, created_at ASC"
+             FROM status_page_components WHERE user_id = $1 ORDER BY sort_order ASC, created_at ASC LIMIT 500"
         )
         .bind(uid)
         .fetch_all(&state.db).await
         .unwrap_or_default();
 
-        for (comp_id, name, desc, _sort, status_override, group) in &components {
-            let monitor_statuses: Vec<(String,)> = sqlx::query_as(
-                "SELECT m.status FROM monitors m \
+        let comp_ids: Vec<Uuid> = components.iter().map(|c| c.0).collect();
+        let all_mon_rows: Vec<(Uuid, String)> = if comp_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT cm.component_id, m.status FROM monitors m \
                  JOIN status_page_component_monitors cm ON cm.monitor_id = m.id \
-                 WHERE cm.component_id = $1 AND m.user_id = $2 AND m.enabled = TRUE"
+                 WHERE cm.component_id = ANY($1) AND m.user_id = $2 AND m.enabled = TRUE"
             )
-            .bind(comp_id)
+            .bind(&comp_ids)
             .bind(uid)
             .fetch_all(&state.db).await
-            .unwrap_or_default();
+            .unwrap_or_default()
+        };
+        let mut comp_monitors: std::collections::HashMap<Uuid, Vec<String>> = std::collections::HashMap::new();
+        for (cid, st) in all_mon_rows {
+            comp_monitors.entry(cid).or_default().push(st);
+        }
 
+        for (comp_id, name, desc, _sort, status_override, group) in &components {
+            let monitor_statuses = comp_monitors.get(comp_id);
             let status = if let Some(override_status) = status_override {
                 override_status.clone()
-            } else if monitor_statuses.is_empty() {
+            } else if monitor_statuses.map(|v| v.is_empty()).unwrap_or(true) {
                 "operational".to_string()
-            } else if monitor_statuses.iter().all(|(s,)| s == "up") {
+            } else if monitor_statuses.unwrap().iter().all(|s| s == "up") {
                 "operational".to_string()
-            } else if monitor_statuses.iter().any(|(s,)| s == "down") {
+            } else if monitor_statuses.unwrap().iter().any(|s| s == "down") {
                 "major_outage".to_string()
             } else {
                 "degraded".to_string()
@@ -948,13 +958,25 @@ pub async fn public_status_page(
         .fetch_all(&state.db).await
         .unwrap_or_default();
 
-        for inc in &incidents {
-            let updates: Vec<IncidentUpdate> = sqlx::query_as(
-                "SELECT * FROM incident_updates WHERE incident_id = $1 ORDER BY created_at ASC LIMIT 500"
+        // Batch-load all updates for all displayed incidents in 1 SQL query (zero N+1)
+        let inc_ids: Vec<Uuid> = incidents.iter().map(|i| i.id).collect();
+        let all_updates: Vec<IncidentUpdate> = if inc_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT * FROM incident_updates WHERE incident_id = ANY($1) ORDER BY incident_id, created_at ASC LIMIT 5000"
             )
-            .bind(inc.id)
+            .bind(&inc_ids)
             .fetch_all(&state.db).await
-            .unwrap_or_default();
+            .unwrap_or_default()
+        };
+        let mut updates_map: std::collections::HashMap<Uuid, Vec<IncidentUpdate>> = std::collections::HashMap::new();
+        for u in all_updates {
+            updates_map.entry(u.incident_id).or_default().push(u);
+        }
+
+        for inc in &incidents {
+            let updates = updates_map.get(&inc.id).map(|v| v.as_slice()).unwrap_or(&[]);
 
             // Projected field by field, not serialized whole: `IncidentUpdate`
             // carries `author_email`, and this endpoint answers with no login. The

@@ -99,7 +99,7 @@ async fn get_zone(state: &AppState, zone_id: Uuid) -> Result<CdnZone, ApiError> 
 }
 
 fn bunny_client(_api_key: &str) -> reqwest::Client {
-    reqwest::Client::new()
+    crate::helpers::http_client().clone()
 }
 
 fn bunny_headers(api_key: &str) -> reqwest::header::HeaderMap {
@@ -342,7 +342,7 @@ pub async fn purge_cache(
             };
 
             let headers = crate::helpers::cf_headers(&zone.api_key, None);
-            let client = reqwest::Client::new();
+            let client = crate::helpers::http_client();
             let resp = client
                 .post(format!("https://api.cloudflare.com/client/v4/zones/{pull_zone_id}/purge_cache"))
                 .headers(headers)
@@ -433,7 +433,7 @@ pub async fn zone_stats(
                 .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Cloudflare zone ID not configured"))?;
 
             let headers = crate::helpers::cf_headers(&zone.api_key, None);
-            let client = reqwest::Client::new();
+            let client = crate::helpers::http_client();
 
             // Get analytics for the last 30 days
             let resp = client
@@ -501,7 +501,7 @@ pub async fn test_credentials(
         }
         "cloudflare" => {
             let headers = crate::helpers::cf_headers(&zone.api_key, None);
-            let client = reqwest::Client::new();
+            let client = crate::helpers::http_client();
             let resp = client
                 .get("https://api.cloudflare.com/client/v4/user/tokens/verify")
                 .headers(headers)
@@ -569,7 +569,7 @@ pub async fn list_pull_zones(
         "cloudflare" => {
             // For Cloudflare, list zones
             let headers = crate::helpers::cf_headers(&zone.api_key, None);
-            let client = reqwest::Client::new();
+            let client = crate::helpers::http_client();
             let resp = client
                 .get("https://api.cloudflare.com/client/v4/zones?per_page=50")
                 .headers(headers)

@@ -98,6 +98,9 @@ async fn main() {
             .max_connections(config.db_max_connections)
             .min_connections(2)
             .acquire_timeout(Duration::from_secs(5))
+            .idle_timeout(Duration::from_secs(300))
+            .max_lifetime(Duration::from_secs(1800))
+            .test_before_acquire(true)
             // Note: slow query logging (log_min_duration_statement) should be configured
             // in postgresql.conf, not per-connection. Set to 1000ms for production.
             .after_connect(|conn, _meta| {

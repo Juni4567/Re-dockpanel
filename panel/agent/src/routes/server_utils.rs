@@ -1,5 +1,6 @@
 use axum::{
-    extract::{rejection::JsonRejection, Path},
+    body::Body,
+    extract::{rejection::JsonRejection, Path, Query},
     http::StatusCode,
     routing::{get, post, delete},
     Json, Router,
@@ -50,10 +51,14 @@ fn upload_too_large() -> ApiErr {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        // File upload (binary)
+        // File upload (legacy JSON/base64 + zero-copy binary stream)
         .route(
             "/files/{domain}/upload",
             post(file_upload).layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024 * 1024)),
+        )
+        .route(
+            "/files/{domain}/upload-stream",
+            post(file_upload_stream).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_MAX_FILE_BYTES + 1024)),
         )
         // SSH keys
         .route("/ssh-keys", get(list_ssh_keys).post(add_ssh_key))
@@ -151,6 +156,94 @@ async fn file_upload(
     let path_str = full_path.to_string_lossy().to_string();
     tracing::info!("File uploaded: {} ({} bytes)", path_str, bytes.len());
     Ok(Json(serde_json::json!({ "ok": true, "path": path_str, "size": bytes.len() })))
+}
+
+#[derive(Deserialize)]
+pub struct StreamUploadQuery {
+    #[serde(default)]
+    pub path: String,
+    pub filename: String,
+}
+
+/// POST /files/{domain}/upload-stream?path=&filename= — Stream raw binary body directly to disk
+/// without base64 expansion or buffering the entire file in RAM.
+async fn file_upload_stream(
+    Path(domain): Path<String>,
+    Query(q): Query<StreamUploadQuery>,
+    body: Body,
+) -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::files as file_svc;
+    use tokio::io::AsyncWriteExt;
+    use tokio_stream::StreamExt;
+
+    if !super::is_valid_domain(&domain) {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid domain format"));
+    }
+    if q.filename.is_empty()
+        || q.filename.contains('/')
+        || q.filename.contains('\\')
+        || q.filename.contains("..")
+        || q.filename.contains('\0')
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid filename"));
+    }
+    let dir = q.path.trim_matches('/');
+    let target_rel = if dir.is_empty() || dir == "." {
+        q.filename.clone()
+    } else {
+        format!("{dir}/{}", q.filename)
+    };
+    let full_path = file_svc::resolve_safe_path(&domain, &target_rel)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, &e))?;
+
+    if let Some(parent) = full_path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to create directory: {e}")))?;
+    }
+
+    let mut file = tokio::fs::File::create(&full_path)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to create file: {e}")))?;
+
+    let mut stream = body.into_data_stream();
+    let mut total: usize = 0;
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&full_path).await;
+                return Err(err(StatusCode::BAD_REQUEST, &format!("Upload stream error: {e}")));
+            }
+        };
+        total = total.saturating_add(chunk.len());
+        if total > UPLOAD_MAX_FILE_BYTES {
+            drop(file);
+            let _ = tokio::fs::remove_file(&full_path).await;
+            return Err(upload_too_large());
+        }
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&full_path).await;
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to write file: {e}")));
+        }
+    }
+    if let Err(e) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&full_path).await;
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to flush file: {e}")));
+    }
+    drop(file);
+
+    let _ = crate::safe_cmd::safe_command("chown")
+        .args(["www-data:www-data", &full_path.to_string_lossy()])
+        .output()
+        .await;
+
+    let path_str = full_path.to_string_lossy().to_string();
+    tracing::info!("File uploaded (streamed): {} ({} bytes)", path_str, total);
+    Ok(Json(serde_json::json!({ "ok": true, "path": path_str, "size": total })))
 }
 
 // ── SSH Key Management ──────────────────────────────────────────────────

@@ -270,7 +270,7 @@ pub async fn callback(
     let redirect_uri = redirect_uri(&state.config.base_url, &provider_name);
 
     // Exchange code for token
-    let http = reqwest::Client::new();
+    let http = crate::helpers::http_client();
     let token_resp = http.post(provider.token_url)
         .header("Accept", "application/json")
         .form(&[

@@ -38,7 +38,14 @@ pub async fn fetch_archive(url: &str, dest: &str) -> Result<u64, String> {
             .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
     }
 
-    let resp = reqwest::Client::new()
+    static FETCH_HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .pool_max_idle_per_host(4)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+    let resp = FETCH_HTTP
         .get(url)
         .timeout(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS))
         .send()

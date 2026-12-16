@@ -325,13 +325,13 @@ pub async fn metrics_overview(
     ServerScope(server_id, agent): ServerScope,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let sites: Vec<(Uuid, String, Option<String>)> = if claims.role == "admin" {
-        sqlx::query_as("SELECT id, domain, root_path FROM sites WHERE server_id = $1")
+        sqlx::query_as("SELECT id, domain, root_path FROM sites WHERE server_id = $1 LIMIT 1000")
             .bind(server_id)
             .fetch_all(&state.db)
             .await
             .map_err(|e| internal_error("metrics_overview", e))?
     } else {
-        sqlx::query_as("SELECT id, domain, root_path FROM sites WHERE user_id = $1 AND server_id = $2")
+        sqlx::query_as("SELECT id, domain, root_path FROM sites WHERE user_id = $1 AND server_id = $2 LIMIT 1000")
             .bind(claims.sub)
             .bind(server_id)
             .fetch_all(&state.db)
@@ -339,38 +339,40 @@ pub async fn metrics_overview(
             .map_err(|e| internal_error("metrics_overview", e))?
     };
 
+    if sites.is_empty() {
+        return Ok(Json(serde_json::json!({})));
+    }
+
+    let site_ids: Vec<Uuid> = sites.iter().map(|(id, _, _)| *id).collect();
+    let lower_domains: Vec<String> = sites.iter().map(|(_, d, _)| d.trim().to_lowercase()).collect();
     let year_month = chrono::Utc::now().format("%Y-%m").to_string();
-    let traffic_rows: Vec<(Uuid, i64)> = sqlx::query_as(
-        "SELECT site_id, bytes_used FROM site_traffic_usage WHERE year_month = $1",
-    )
-    .bind(&year_month)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
 
-    let traffic_map: HashMap<Uuid, i64> = traffic_rows.into_iter().collect();
+    // Execute all 3 scoped DB reads and the agent disk-usage call concurrently
+    let (traffic_rows, db_sites, mail_domains, disk_usages) = tokio::join!(
+        sqlx::query_as::<_, (Uuid, i64)>(
+            "SELECT site_id, bytes_used FROM site_traffic_usage WHERE year_month = $1 AND site_id = ANY($2)",
+        )
+        .bind(&year_month)
+        .bind(&site_ids)
+        .fetch_all(&state.db),
+        sqlx::query_as::<_, (Option<Uuid>,)>(
+            "SELECT site_id FROM databases WHERE site_id = ANY($1)",
+        )
+        .bind(&site_ids)
+        .fetch_all(&state.db),
+        sqlx::query_as::<_, (String,)>(
+            "SELECT LOWER(domain) FROM mail_domains WHERE LOWER(domain) = ANY($1)",
+        )
+        .bind(&lower_domains)
+        .fetch_all(&state.db),
+        agent.get("/sites/disk-usages"),
+    );
 
-    // Query databases on this server to see which sites have databases
-    let db_sites: Vec<(Option<Uuid>,)> = sqlx::query_as(
-        "SELECT site_id FROM databases WHERE site_id IS NOT NULL",
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-    let db_site_set: HashSet<Uuid> = db_sites.into_iter().filter_map(|(s,)| s).collect();
-
-    // Query mail domains
-    let mail_domains: Vec<(String,)> = sqlx::query_as(
-        "SELECT domain FROM mail_domains",
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-    let mail_domain_set: HashSet<String> = mail_domains.into_iter().map(|(d,)| d.to_lowercase()).collect();
-
-    // Query disk usages from agent for all sites
-    let disk_usages = agent.get("/sites/disk-usages").await.ok();
+    let traffic_map: HashMap<Uuid, i64> = traffic_rows.unwrap_or_default().into_iter().collect();
+    let db_site_set: HashSet<Uuid> = db_sites.unwrap_or_default().into_iter().filter_map(|(s,)| s).collect();
+    let mail_domain_set: HashSet<String> = mail_domains.unwrap_or_default().into_iter().map(|(d,)| d).collect();
     let disk_map: HashMap<String, u64> = disk_usages
+        .ok()
         .and_then(|v| serde_json::from_value::<HashMap<String, u64>>(v).ok())
         .unwrap_or_default();
 
@@ -905,7 +907,7 @@ pub async fn create(
 
                         if provider == "cloudflare" {
                             if let (Some(zid), Some(tok)) = (cf_zone_id, cf_api_token) {
-                                let client = reqwest::Client::new();
+                                let client = crate::helpers::http_client();
                                 let headers = crate::helpers::cf_headers(&tok, cf_api_email.as_deref());
                                 let _ = client.post(&format!("https://api.cloudflare.com/client/v4/zones/{zid}/dns_records"))
                                     .headers(headers)
@@ -923,7 +925,7 @@ pub async fn create(
                             if let (Some(url), Some(key_enc)) = (purl, pkey_enc) {
                                 let key = crate::services::secrets_crypto::decrypt_credential_from_env(&key_enc);
                                 let zfqdn = if parent.ends_with('.') { parent.clone() } else { format!("{parent}.") };
-                                let _ = reqwest::Client::new()
+                                let _ = crate::helpers::http_client()
                                     .patch(&format!("{url}/api/v1/servers/localhost/zones/{zfqdn}"))
                                     .header("X-API-Key", &key)
                                     .json(&serde_json::json!({"rrsets":[{"name":format!("{dns_domain}."),"type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":server_ip,"disabled":false}]}]}))
@@ -2446,7 +2448,7 @@ pub async fn remove(
 
                 if provider == "cloudflare" {
                     if let (Some(zid), Some(tok)) = (cf_zone_id, cf_api_token) {
-                        let client = reqwest::Client::new();
+                        let client = crate::helpers::http_client();
                         let headers = crate::helpers::cf_headers(&tok, cf_api_email.as_deref());
                         // Find the A record for this domain
                         if let Ok(resp) = client.get(&format!("https://api.cloudflare.com/client/v4/zones/{zid}/dns_records?type=A&name={dns_domain}"))
@@ -2475,7 +2477,7 @@ pub async fn remove(
                     if let (Some(url), Some(key_enc)) = (purl, pkey_enc) {
                         let key = crate::services::secrets_crypto::decrypt_credential_from_env(&key_enc);
                         let zfqdn = if parent.ends_with('.') { parent } else { format!("{parent}.") };
-                        let _ = reqwest::Client::new()
+                        let _ = crate::helpers::http_client()
                             .patch(&format!("{url}/api/v1/servers/localhost/zones/{zfqdn}"))
                             .header("X-API-Key", &key)
                             .json(&serde_json::json!({"rrsets":[{"name":format!("{dns_domain}."),"type":"A","ttl":300,"changetype":"DELETE","records":[]}]}))
@@ -2833,13 +2835,9 @@ pub async fn health_check(
     }
 
     let start = std::time::Instant::now();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_default();
+    let client = crate::helpers::http_client_no_redirect();
 
-    match client.get(&url).send().await {
+    match client.get(&url).timeout(std::time::Duration::from_secs(10)).send().await {
         Ok(resp) => {
             let elapsed = start.elapsed().as_millis() as u32;
             let status = resp.status().as_u16();
@@ -3512,10 +3510,11 @@ pub async fn thumbnail(
     let bin_path = thumb_dir.join(format!("{clean_key}.bin"));
     let ct_path = thumb_dir.join(format!("{clean_key}.ct"));
 
-    if !force_refresh && bin_path.is_file() {
-        if let Ok(bytes) = std::fs::read(&bin_path) {
+    if !force_refresh {
+        if let Ok(bytes) = tokio::fs::read(&bin_path).await {
             if !bytes.is_empty() && bytes.len() <= MAX_THUMBNAIL_BYTES {
-                if let Some(ct) = std::fs::read_to_string(&ct_path)
+                if let Some(ct) = tokio::fs::read_to_string(&ct_path)
+                    .await
                     .ok()
                     .and_then(|s| allowed_thumbnail_raster_ct(&s))
                 {
@@ -3534,14 +3533,9 @@ pub async fn thumbnail(
         }
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .user_agent("DockPanel-ThumbnailFetcher/1.0")
-        .build()
-        .ok();
-
+    let c = crate::helpers::http_client();
     let mut fetched: Option<(Vec<u8>, &'static str)> = None;
-    if let Some(ref c) = client {
+    {
         let candidates = [
             format!("https://api.microlink.io?url=https%3A%2F%2F{clean_key}&screenshot=true&meta=false&embed=screenshot.url"),
             format!("https://image.thum.io/get/width/600/crop/400/noanimate/https://{clean_key}"),
@@ -3549,7 +3543,13 @@ pub async fn thumbnail(
             format!("https://www.google.com/s2/favicons?domain={clean_key}&sz=128"),
         ];
         for url in candidates {
-            if let Ok(resp) = c.get(&url).send().await {
+            if let Ok(resp) = c
+                .get(&url)
+                .header(reqwest::header::USER_AGENT, "DockPanel-ThumbnailFetcher/1.0")
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+            {
                 if resp.status().is_success() {
                     if resp
                         .content_length()
@@ -3576,8 +3576,8 @@ pub async fn thumbnail(
     }
 
     let (bytes, ct) = if let Some((b, ct)) = fetched {
-        let _ = std::fs::write(&bin_path, &b);
-        let _ = std::fs::write(&ct_path, ct);
+        let _ = tokio::fs::write(&bin_path, &b).await;
+        let _ = tokio::fs::write(&ct_path, ct).await;
         (b, ct)
     } else {
         let esc = |s: &str| {

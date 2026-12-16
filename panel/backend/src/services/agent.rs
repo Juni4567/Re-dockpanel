@@ -91,6 +91,84 @@ async fn permit_within<'a>(
 /// Maximum response size from agent (50MB).
 const MAX_RESPONSE_SIZE: usize = 50 * 1024 * 1024;
 
+/// Maximum buffered byte download size when calling `get_bytes` (256MB).
+/// Prefer `get_stream` for unbounded zero-copy downloads.
+const MAX_DOWNLOAD_SIZE: usize = 256 * 1024 * 1024;
+
+/// Reads a `reqwest::Response` body incrementally while aborting BEFORE RAM usage
+/// exceeds `max_bytes`.
+async fn read_reqwest_capped(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AgentError> {
+    if let Some(len) = resp.content_length() {
+        if len as usize > max_bytes {
+            return Err(AgentError::Response(format!(
+                "agent response too large: {} bytes (limit {} bytes)",
+                len, max_bytes
+            )));
+        }
+    }
+    let cap = resp
+        .content_length()
+        .map(|l| (l as usize).min(max_bytes).min(1024 * 1024))
+        .unwrap_or(0);
+    let mut out = Vec::with_capacity(cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| AgentError::Response(e.to_string()))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AgentError::Response(format!(
+                "agent response exceeded {} byte cap",
+                max_bytes
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// Reads a hyper `Incoming` body incrementally while enforcing `max_bytes`.
+async fn read_hyper_capped(
+    mut body: hyper::body::Incoming,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AgentError> {
+    let mut out = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|e| AgentError::Response(e.to_string()))?;
+        if let Some(data) = frame.data_ref() {
+            if out.len().saturating_add(data.len()) > max_bytes {
+                return Err(AgentError::Response(format!(
+                    "agent response exceeded {} byte cap",
+                    max_bytes
+                )));
+            }
+            out.extend_from_slice(data);
+        }
+    }
+    Ok(out)
+}
+
+async fn owned_permit_within(
+    sem: &Arc<tokio::sync::Semaphore>,
+    budget: Duration,
+    pool: &str,
+) -> Result<(tokio::sync::OwnedSemaphorePermit, Duration), AgentError> {
+    let start = std::time::Instant::now();
+    let permit = tokio::time::timeout(budget, Arc::clone(sem).acquire_owned())
+        .await
+        .map_err(|_| {
+            AgentError::Request(format!(
+                "timed out after {}s waiting for a free {pool} slot; the operation never started",
+                budget.as_secs()
+            ))
+        })?
+        .map_err(|e| AgentError::Connection(format!("{pool} semaphore closed: {e}")))?;
+    Ok((permit, budget.saturating_sub(start.elapsed())))
+}
+
 /// How long a database restore/import may occupy a request before the panel stops waiting.
 ///
 /// Deliberately BELOW the server's own ceiling rather than matched to the agent's work
@@ -500,20 +578,172 @@ impl AgentClient {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string());
 
-        let collected = resp
-            .into_body()
-            .collect()
-            .await
-            .map_err(|e| AgentError::Response(e.to_string()))?;
-
-        let bytes = collected.to_bytes();
+        let bytes = read_hyper_capped(resp.into_body(), MAX_DOWNLOAD_SIZE).await?;
 
         if !status.is_success() {
             let msg = String::from_utf8_lossy(&bytes).to_string();
             return Err(AgentError::Status(status.as_u16(), msg));
         }
 
-        Ok((bytes.to_vec(), content_disposition))
+        Ok((bytes, content_disposition))
+    }
+
+    /// Streams a raw byte response directly from the local Unix-socket agent without buffering in RAM.
+    pub async fn get_stream(
+        &self,
+        path: &str,
+    ) -> Result<(axum::body::Body, Option<String>, Option<u64>), AgentError> {
+        self.cb.check()?;
+        let (permit, remaining) =
+            owned_permit_within(&self.cb.semaphore, Duration::from_secs(120), "connection").await?;
+
+        let connect_and_headers = async {
+            let stream = UnixStream::connect(&self.socket_path)
+                .await
+                .map_err(|e| AgentError::Connection(e.to_string()))?;
+
+            let io = TokioIo::new(stream);
+            let (mut sender, conn) = http1::handshake(io)
+                .await
+                .map_err(|e| AgentError::Connection(e.to_string()))?;
+
+            tokio::spawn(async move {
+                if let Err(e) = conn.await {
+                    tracing::warn!("agent stream connection error: {e}");
+                }
+            });
+
+            let token = self.token.read().await;
+            let req = Request::builder()
+                .method("GET")
+                .uri(format!("http://localhost{path}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Full::new(Bytes::new()))
+                .map_err(|e| AgentError::Request(e.to_string()))?;
+
+            let resp = sender
+                .send_request(req)
+                .await
+                .map_err(|e| AgentError::Request(e.to_string()))?;
+
+            let status = resp.status();
+            let content_disposition = resp
+                .headers()
+                .get("content-disposition")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let content_length = resp
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+
+            if !status.is_success() {
+                let bytes = read_hyper_capped(resp.into_body(), MAX_RESPONSE_SIZE).await?;
+                let msg = String::from_utf8_lossy(&bytes).to_string();
+                return Err(AgentError::Status(status.as_u16(), msg));
+            }
+
+            let incoming = resp.into_body();
+            let data_stream = futures::stream::unfold(
+                (incoming, permit),
+                |(mut body, permit)| async move {
+                    loop {
+                        match body.frame().await {
+                            Some(Ok(frame)) => {
+                                if let Ok(data) = frame.into_data() {
+                                    if !data.is_empty() {
+                                        return Some((Ok::<Bytes, std::io::Error>(data), (body, permit)));
+                                    }
+                                }
+                            }
+                            Some(Err(e)) => {
+                                return Some((
+                                    Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+                                    (body, permit),
+                                ));
+                            }
+                            None => return None,
+                        }
+                    }
+                },
+            );
+            Ok((axum::body::Body::from_stream(data_stream), content_disposition, content_length))
+        };
+
+        let result = tokio::time::timeout(remaining, connect_and_headers)
+            .await
+            .map_err(|_| AgentError::Request("agent stream timed out".into()))?;
+
+        match &result {
+            Ok(_) => self.cb.record_success(),
+            Err(AgentError::Connection(_)) => self.cb.record_failure(),
+            _ => {}
+        }
+
+        result
+    }
+
+    /// Streams an arbitrary binary request body (e.g. file upload) to the local Unix-socket agent.
+    pub async fn post_stream(
+        &self,
+        path: &str,
+        body: axum::body::Body,
+        timeout_secs: u64,
+    ) -> Result<serde_json::Value, AgentError> {
+        self.cb.check()?;
+        let (_permit, remaining) = permit_within(
+            &self.cb.long_semaphore,
+            Duration::from_secs(timeout_secs),
+            "long operation",
+        )
+        .await?;
+
+        let fut = async {
+            let stream = UnixStream::connect(&self.socket_path)
+                .await
+                .map_err(|e| AgentError::Connection(e.to_string()))?;
+            let io = TokioIo::new(stream);
+            let (mut sender, conn) = http1::handshake(io)
+                .await
+                .map_err(|e| AgentError::Connection(e.to_string()))?;
+            tokio::spawn(async move {
+                if let Err(e) = conn.await {
+                    tracing::warn!("agent upload stream connection error: {e}");
+                }
+            });
+            let token = self.token.read().await;
+            let req = Request::builder()
+                .method("POST")
+                .uri(format!("http://localhost{path}"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/octet-stream")
+                .body(body)
+                .map_err(|e| AgentError::Request(e.to_string()))?;
+
+            let resp = sender
+                .send_request(req)
+                .await
+                .map_err(|e| AgentError::Request(e.to_string()))?;
+            let status = resp.status();
+            let bytes = read_hyper_capped(resp.into_body(), MAX_RESPONSE_SIZE).await?;
+            if !status.is_success() {
+                let msg = String::from_utf8_lossy(&bytes).to_string();
+                return Err(AgentError::Status(status.as_u16(), msg));
+            }
+            serde_json::from_slice(&bytes).map_err(|e| AgentError::Parse(e.to_string()))
+        };
+
+        let result = tokio::time::timeout(remaining, fut)
+            .await
+            .map_err(|_| AgentError::Request(format!("agent upload timed out after {timeout_secs}s")))?;
+
+        match &result {
+            Ok(_) => self.cb.record_success(),
+            Err(AgentError::Connection(_)) => self.cb.record_failure(),
+            _ => {}
+        }
+        result
     }
 
     /// POST with a custom timeout (seconds). Use for long-running operations like docker build.
@@ -677,15 +907,19 @@ impl AgentClient {
                 Ok(frame) => {
                     if let Some(data) = frame.data_ref() {
                         buf.push_str(&String::from_utf8_lossy(data));
-                        // Process all complete lines in the buffer
-                        while let Some(pos) = buf.find('\n') {
-                            let line = &buf[..pos];
+                        // Process all complete lines in O(N) without reallocating per line
+                        let mut start = 0usize;
+                        while let Some(rel) = buf[start..].find('\n') {
+                            let line = &buf[start..start + rel];
                             if !line.is_empty() {
                                 if let Ok(json) = serde_json::from_str::<serde_json::Value>(line) {
                                     on_line(json);
                                 }
                             }
-                            buf = buf[pos + 1..].to_string();
+                            start += rel + 1;
+                        }
+                        if start > 0 {
+                            buf.drain(..start);
                         }
                     }
                 }
@@ -872,15 +1106,7 @@ impl RemoteAgentClient {
             Ok(resp) => {
                 self.cb.record_success();
                 let status = resp.status();
-                let bytes = resp.bytes().await
-                    .map_err(|e| AgentError::Response(e.to_string()))?;
-
-                if bytes.len() > MAX_RESPONSE_SIZE {
-                    return Err(AgentError::Response(format!(
-                        "agent response too large: {} bytes",
-                        bytes.len()
-                    )));
-                }
+                let bytes = read_reqwest_capped(resp, MAX_RESPONSE_SIZE).await?;
 
                 if !status.is_success() {
                     let msg = String::from_utf8_lossy(&bytes).to_string();
@@ -944,10 +1170,7 @@ impl RemoteAgentClient {
             Ok(resp) => {
                 self.cb.record_success();
                 let status = resp.status();
-                let bytes = resp
-                    .bytes()
-                    .await
-                    .map_err(|e| AgentError::Response(e.to_string()))?;
+                let bytes = read_reqwest_capped(resp, MAX_RESPONSE_SIZE).await?;
 
                 if !status.is_success() {
                     let msg = String::from_utf8_lossy(&bytes).to_string();
@@ -986,15 +1209,110 @@ impl RemoteAgentClient {
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.to_string());
 
-                let bytes = resp.bytes().await
-                    .map_err(|e| AgentError::Response(e.to_string()))?;
+                let bytes = read_reqwest_capped(resp, MAX_DOWNLOAD_SIZE).await?;
 
                 if !status.is_success() {
                     let msg = String::from_utf8_lossy(&bytes).to_string();
                     return Err(AgentError::Status(status.as_u16(), msg));
                 }
 
-                Ok((bytes.to_vec(), content_disposition))
+                Ok((bytes, content_disposition))
+            }
+            Err(e) => Err(remote_send_error(&self.cb, e)),
+        }
+    }
+
+    pub async fn get_stream(
+        &self,
+        path: &str,
+    ) -> Result<(axum::body::Body, Option<String>, Option<u64>), AgentError> {
+        self.cb.check()?;
+        let (permit, remaining) =
+            owned_permit_within(&self.cb.semaphore, Duration::from_secs(120), "connection").await?;
+
+        let url = format!("{}{}", self.base_url, path);
+        let result = self
+            .http
+            .get(&url)
+            .header("authorization", format!("Bearer {}", self.token))
+            .timeout(remaining)
+            .send()
+            .await;
+
+        match result {
+            Ok(resp) => {
+                self.cb.record_success();
+                let status = resp.status();
+                let content_disposition = resp
+                    .headers()
+                    .get("content-disposition")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
+                let content_length = resp.content_length();
+
+                if !status.is_success() {
+                    let bytes = read_reqwest_capped(resp, MAX_RESPONSE_SIZE).await?;
+                    let msg = String::from_utf8_lossy(&bytes).to_string();
+                    return Err(AgentError::Status(status.as_u16(), msg));
+                }
+
+                use futures::StreamExt;
+                let stream = resp.bytes_stream();
+                let guarded = futures::stream::unfold(
+                    (stream, permit),
+                    |(mut stream, permit)| async move {
+                        match stream.next().await {
+                            Some(Ok(chunk)) => Some((Ok::<Bytes, std::io::Error>(chunk), (stream, permit))),
+                            Some(Err(e)) => Some((
+                                Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+                                (stream, permit),
+                            )),
+                            None => None,
+                        }
+                    },
+                );
+                Ok((axum::body::Body::from_stream(guarded), content_disposition, content_length))
+            }
+            Err(e) => Err(remote_send_error(&self.cb, e)),
+        }
+    }
+
+    pub async fn post_stream(
+        &self,
+        path: &str,
+        body: axum::body::Body,
+        timeout_secs: u64,
+    ) -> Result<serde_json::Value, AgentError> {
+        self.cb.check()?;
+        let (_permit, remaining) = permit_within(
+            &self.cb.long_semaphore,
+            Duration::from_secs(timeout_secs),
+            "long operation",
+        )
+        .await?;
+
+        let url = format!("{}{}", self.base_url, path);
+        let req_body = reqwest::Body::wrap_stream(body.into_data_stream());
+        let result = self
+            .http
+            .post(&url)
+            .header("authorization", format!("Bearer {}", self.token))
+            .header("content-type", "application/octet-stream")
+            .timeout(remaining)
+            .body(req_body)
+            .send()
+            .await;
+
+        match result {
+            Ok(resp) => {
+                self.cb.record_success();
+                let status = resp.status();
+                let bytes = read_reqwest_capped(resp, MAX_RESPONSE_SIZE).await?;
+                if !status.is_success() {
+                    let msg = String::from_utf8_lossy(&bytes).to_string();
+                    return Err(AgentError::Status(status.as_u16(), msg));
+                }
+                serde_json::from_slice(&bytes).map_err(|e| AgentError::Parse(e.to_string()))
             }
             Err(e) => Err(remote_send_error(&self.cb, e)),
         }
@@ -1034,8 +1352,7 @@ impl RemoteAgentClient {
             Ok(resp) => {
                 self.cb.record_success();
                 let status = resp.status();
-                let bytes = resp.bytes().await
-                    .map_err(|e| AgentError::Response(e.to_string()))?;
+                let bytes = read_reqwest_capped(resp, MAX_RESPONSE_SIZE).await?;
 
                 if !status.is_success() {
                     let msg = String::from_utf8_lossy(&bytes).to_string();
@@ -1110,14 +1427,18 @@ impl RemoteAgentClient {
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(|e| AgentError::Response(e.to_string()))?;
                 buf.push_str(&String::from_utf8_lossy(&chunk));
-                while let Some(pos) = buf.find('\n') {
-                    let line = &buf[..pos];
+                let mut start = 0usize;
+                while let Some(rel) = buf[start..].find('\n') {
+                    let line = &buf[start..start + rel];
                     if !line.is_empty() {
                         if let Ok(json) = serde_json::from_str::<serde_json::Value>(line) {
                             probe(json);
                         }
                     }
-                    buf = buf[pos + 1..].to_string();
+                    start += rel + 1;
+                }
+                if start > 0 {
+                    buf.drain(..start);
                 }
             }
             if !buf.trim().is_empty() {
@@ -1208,6 +1529,28 @@ impl AgentHandle {
         match self {
             Self::Local(c) => c.get_bytes(path).await,
             Self::Remote(c) => c.get_bytes(path).await,
+        }
+    }
+
+    pub async fn get_stream(
+        &self,
+        path: &str,
+    ) -> Result<(axum::body::Body, Option<String>, Option<u64>), AgentError> {
+        match self {
+            Self::Local(c) => c.get_stream(path).await,
+            Self::Remote(c) => c.get_stream(path).await,
+        }
+    }
+
+    pub async fn post_stream(
+        &self,
+        path: &str,
+        body: axum::body::Body,
+        timeout_secs: u64,
+    ) -> Result<serde_json::Value, AgentError> {
+        match self {
+            Self::Local(c) => c.post_stream(path, body, timeout_secs).await,
+            Self::Remote(c) => c.post_stream(path, body, timeout_secs).await,
         }
     }
 

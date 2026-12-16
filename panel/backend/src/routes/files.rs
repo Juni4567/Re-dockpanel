@@ -586,13 +586,15 @@ pub async fn delete_batch(
     Ok(Json(result))
 }
 
-/// GET /api/sites/{id}/files/download?path= — Download a file.
+/// GET /api/sites/{id}/files/download?path= — Stream a file download end-to-end without buffering in RAM.
 pub async fn download_file(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path(id): Path<Uuid>,
     Query(q): Query<PathQuery>,
-) -> Result<impl axum::response::IntoResponse, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+
     let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
     let rel_path = q.path.as_deref().unwrap_or("");
 
@@ -608,17 +610,12 @@ pub async fn download_file(
         domain,
         urlencoding::encode(rel_path)
     );
-    let (bytes, content_disposition) = agent
-        .get_bytes(&agent_path)
+    let (stream_body, content_disposition, content_length) = agent
+        .get_stream(&agent_path)
         .await
         .map_err(|e| agent_error("File download", e))?;
 
     let disposition = content_disposition.unwrap_or_else(|| {
-        // Sanitize exactly as the agent does before interpolating into the header
-        // (strip quote/backslash/CR/LF) so a filename can't break out of the
-        // quoted-string. This fallback fires whenever the agent's own header is
-        // undecodable (e.g. a non-ASCII filename), so the two paths must stay
-        // consistent.
         let filename: String = rel_path
             .split('/')
             .last()
@@ -627,19 +624,80 @@ pub async fn download_file(
         format!("attachment; filename=\"{filename}\"")
     });
 
-    Ok((
-        [
-            (
-                axum::http::header::CONTENT_DISPOSITION,
-                disposition,
-            ),
-            (
-                axum::http::header::CONTENT_TYPE,
-                "application/octet-stream".to_string(),
-            ),
-        ],
-        bytes,
-    ))
+    let mut resp = axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .header(axum::http::header::CONTENT_TYPE, "application/octet-stream")
+        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if let Some(len) = content_length {
+        resp = resp.header(axum::http::header::CONTENT_LENGTH, len.to_string());
+    }
+    Ok(resp
+        .body(stream_body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
+}
+
+#[derive(serde::Deserialize)]
+pub struct StreamUploadQuery {
+    pub path: Option<String>,
+    pub filename: String,
+}
+
+/// POST /api/sites/{id}/files/upload-stream?path=&filename= — Stream raw binary file upload end-to-end
+/// without base64 expansion or full-file RAM buffering.
+pub async fn upload_file_stream(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(q): Query<StreamUploadQuery>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let dir = q.path.as_deref().unwrap_or(".");
+    if dir.contains("..") || dir.starts_with('/') {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid path"));
+    }
+    if q.filename.is_empty()
+        || q.filename.contains("..")
+        || q.filename.contains('/')
+        || q.filename.contains('\\')
+        || q.filename.contains('\0')
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid filename"));
+    }
+
+    if let Some(len) = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        if len > UPLOAD_MAX_FILE_BYTES {
+            return Err(upload_too_large());
+        }
+    }
+
+    let lower_name = q.filename.to_lowercase();
+    let dangerous_exts = [".phar", ".pht", ".phtml", ".shtml", ".htaccess"];
+    if dangerous_exts.iter().any(|ext| lower_name.ends_with(ext)) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "File type not allowed (dangerous extension)",
+        ));
+    }
+
+    let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
+    let agent_path = format!(
+        "/files/{}/upload-stream?path={}&filename={}",
+        domain,
+        urlencoding::encode(dir),
+        urlencoding::encode(&q.filename)
+    );
+    let result = agent
+        .post_stream(&agent_path, body, 600)
+        .await
+        .map_err(|e| agent_error("File upload", e))?;
+
+    Ok(Json(result))
 }
 
 /// POST /api/sites/{id}/files/upload — Upload a file.

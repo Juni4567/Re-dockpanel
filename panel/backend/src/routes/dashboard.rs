@@ -11,62 +11,109 @@ pub async fn intelligence(
     ServerScope(server_id, agent): ServerScope,
 ) -> Result<Json<serde_json::Value>, ApiError> {
 
-    // 1. Get firing alerts count (scoped to user's sites)
-    let (firing_count,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM alerts WHERE status = 'firing' \
-         AND (server_id = $1 OR server_id IS NULL) AND user_id = $2",
-    )
-    .bind(server_id)
-    .bind(claims.sub)
-    .fetch_one(&state.db)
-    .await
-    .map_err(|e| internal_error("intelligence", e))?;
+    let host_scoped = claims.role == "admin";
+    let tenant: Option<uuid::Uuid> = if host_scoped { None } else { Some(claims.sub) };
 
-    // 2. Get acknowledged alerts count (scoped to user)
-    let (ack_count,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM alerts WHERE status = 'acknowledged' \
-         AND (server_id = $1 OR server_id IS NULL) AND user_id = $2",
-    )
-    .bind(server_id)
-    .bind(claims.sub)
-    .fetch_one(&state.db)
-    .await
-    .map_err(|e| internal_error("intelligence", e))?;
+    // Execute all independent DB queries and host diagnostics concurrently instead of serially.
+    let (
+        alert_counts_res,
+        ssl_sites_res,
+        ssl_stacks_res,
+        top_issues_res,
+        diag_res,
+        stale_backups_res,
+        scan_findings_res,
+        open_incidents_res,
+    ) = tokio::join!(
+        // 1 & 2 combined: firing + acknowledged alert counts in a single scan
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT \
+                COUNT(*) FILTER (WHERE status = 'firing'), \
+                COUNT(*) FILTER (WHERE status = 'acknowledged') \
+             FROM alerts \
+             WHERE status IN ('firing', 'acknowledged') \
+               AND (server_id = $1 OR server_id IS NULL) AND user_id = $2",
+        )
+        .bind(server_id)
+        .bind(claims.sub)
+        .fetch_one(&state.db),
+        // 3a. SSL expiry for sites
+        sqlx::query_as::<_, (String, Option<chrono::DateTime<chrono::Utc>>)>(
+            "SELECT domain, ssl_expiry FROM sites WHERE ssl_enabled = TRUE AND ssl_expiry IS NOT NULL AND server_id = $1 AND user_id = $2 ORDER BY ssl_expiry ASC LIMIT 5",
+        )
+        .bind(server_id)
+        .bind(claims.sub)
+        .fetch_all(&state.db),
+        // 3b. SSL expiry for stacks
+        sqlx::query_as::<_, (uuid::Uuid, String, Option<chrono::DateTime<chrono::Utc>>, Option<String>, Option<String>)>(
+            "SELECT id, domain, ssl_expiry, tls_mode, ssl_email FROM docker_stacks \
+             WHERE ssl_expiry IS NOT NULL AND domain IS NOT NULL AND server_id = $1 AND user_id = $2 \
+             ORDER BY ssl_expiry ASC LIMIT 5",
+        )
+        .bind(server_id)
+        .bind(claims.sub)
+        .fetch_all(&state.db),
+        // 4. Top issues
+        sqlx::query_as::<_, (String, String, String, chrono::DateTime<chrono::Utc>)>(
+            "SELECT title, severity, alert_type, created_at FROM alerts \
+             WHERE status IN ('firing', 'acknowledged') \
+             AND (server_id = $1 OR server_id IS NULL) AND user_id = $2 \
+             ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, created_at DESC LIMIT 5",
+        )
+        .bind(server_id)
+        .bind(claims.sub)
+        .fetch_all(&state.db),
+        // 5. Agent diagnostics (admin only)
+        async {
+            if host_scoped {
+                agent.get("/diagnostics").await.ok()
+            } else {
+                None
+            }
+        },
+        // 6. Backup freshness
+        sqlx::query_as::<_, (i64,)>(
+            "SELECT COUNT(*) FROM sites s WHERE s.status = 'active' AND s.server_id = $1 \
+             AND ($2::uuid IS NULL OR s.user_id = $2) \
+             AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.site_id = s.id AND b.created_at > NOW() - INTERVAL '7 days' \
+                             AND (b.destination_id IS NULL OR b.uploaded))",
+        )
+        .bind(server_id)
+        .bind(tenant)
+        .fetch_one(&state.db),
+        // 7. Latest security scan (admin only)
+        async {
+            if host_scoped {
+                sqlx::query_as::<_, (i32, i32)>(
+                    "SELECT critical_count, warning_count FROM security_scans \
+                     WHERE server_id = $1 AND status = 'completed' ORDER BY created_at DESC LIMIT 1",
+                )
+                .bind(server_id)
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            }
+        },
+        // 8. Open incidents
+        sqlx::query_as::<_, (i64,)>(
+            "SELECT COUNT(*) FROM managed_incidents \
+             WHERE user_id = $1 AND status NOT IN ('resolved', 'postmortem')",
+        )
+        .bind(claims.sub)
+        .fetch_one(&state.db),
+    );
 
-    // 3. Get SSL expiry data — scoped to user's sites AND their Docker Compose
-    //    stacks. Both feed the SAME `ssl_countdowns` list, so making stacks
-    //    visible here is enough to make them count in the health score
-    //    (section 9) and recommendations (section 10) below too, with no
-    //    further change to either loop.
-    let ssl_sites: Vec<(String, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
-        "SELECT domain, ssl_expiry FROM sites WHERE ssl_enabled = TRUE AND ssl_expiry IS NOT NULL AND server_id = $1 AND user_id = $2 ORDER BY ssl_expiry ASC LIMIT 5",
-    )
-    .bind(server_id)
-    .bind(claims.sub)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| internal_error("intelligence", e))?;
-
-    // `tls_mode`/`ssl_email` come along only to apply the SAME "an ACME stack
-    // is ours" rule `certificate_dashboard_for_admin` and `check_stack_ssl_expiry`
-    // already enforce — a `provided` stack's `ssl_expiry` isn't the panel's
-    // certificate to warn about.
-    let ssl_stacks: Vec<(
-        uuid::Uuid,
-        String,
-        Option<chrono::DateTime<chrono::Utc>>,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
-        "SELECT id, domain, ssl_expiry, tls_mode, ssl_email FROM docker_stacks \
-         WHERE ssl_expiry IS NOT NULL AND domain IS NOT NULL AND server_id = $1 AND user_id = $2 \
-         ORDER BY ssl_expiry ASC LIMIT 5",
-    )
-    .bind(server_id)
-    .bind(claims.sub)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| internal_error("intelligence", e))?;
+    let (firing_count, ack_count) = alert_counts_res.map_err(|e| internal_error("intelligence", e))?;
+    let ssl_sites = ssl_sites_res.map_err(|e| internal_error("intelligence", e))?;
+    let ssl_stacks = ssl_stacks_res.map_err(|e| internal_error("intelligence", e))?;
+    let top_issues = top_issues_res.map_err(|e| internal_error("intelligence", e))?;
+    let diagnostics_summary = diag_res.unwrap_or(serde_json::json!(null));
+    let (stale_backups,) = stale_backups_res.unwrap_or((0,));
+    let (scan_crits, scan_warns) = scan_findings_res.unwrap_or((0, 0));
+    let (open_incidents,) = open_incidents_res.unwrap_or((0,));
 
     let now = chrono::Utc::now();
     let ssl_severity = |days_left: i64| -> &'static str {
@@ -81,10 +128,6 @@ pub async fn intelligence(
         }
     };
 
-    // Sorted by (expiry, candidate) so the merged top-5 stays soonest-first
-    // regardless of which table a row came from, then trimmed to 5 — each
-    // source query is already capped at 5, so at most 10 candidates are ever
-    // built here.
     let mut countdowns: Vec<(chrono::DateTime<chrono::Utc>, serde_json::Value)> = ssl_sites
         .iter()
         .map(|(domain, expiry)| {
@@ -96,9 +139,6 @@ pub async fn intelligence(
                     "days_left": days_left,
                     "severity": ssl_severity(days_left),
                     "expiry": expiry,
-                    // Always on the wire, even as null — a field present on some
-                    // rows and absent on others reaches TypeScript as `undefined`,
-                    // and `undefined !== null` is true.
                     "stack_id": serde_json::Value::Null,
                 }),
             )
@@ -131,19 +171,6 @@ pub async fn intelligence(
     let ssl_countdowns: Vec<serde_json::Value> =
         countdowns.into_iter().take(5).map(|(_, v)| v).collect();
 
-    // 4. Get recent alert titles (top issues)
-    let top_issues: Vec<(String, String, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT title, severity, alert_type, created_at FROM alerts \
-         WHERE status IN ('firing', 'acknowledged') \
-         AND (server_id = $1 OR server_id IS NULL) AND user_id = $2 \
-         ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, created_at DESC LIMIT 5",
-    )
-    .bind(server_id)
-    .bind(claims.sub)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| internal_error("intelligence", e))?;
-
     let issues: Vec<serde_json::Value> = top_issues
         .iter()
         .map(|(title, severity, alert_type, created_at)| {
@@ -155,74 +182,6 @@ pub async fn intelligence(
             })
         })
         .collect();
-
-    // Every read below this line is HOST-level, not tenant-level: the agent's own
-    // diagnostics, the server's backup freshness, the server's last security scan.
-    // Sections 1-4 above are already `user_id = $2` for everyone, admin included —
-    // this handler has always been "your alerts, your certificates". These three were
-    // the exceptions, and each one reached a non-admin: `/diagnostics` is `AdminUser`
-    // on its own route and was being forwarded verbatim; `stale_backups` counted every
-    // tenant's sites on the box; `security_scans` has no user column to filter by at
-    // all. So the scope is decided ONCE here rather than per-query.
-    let host_scoped = claims.role == "admin";
-    // A non-admin's user_id, or NULL for an admin — the `$2 IS NULL OR` arm below is
-    // what keeps this ONE query instead of two divergent ones.
-    let tenant: Option<uuid::Uuid> = if host_scoped { None } else { Some(claims.sub) };
-
-    // 5. Get diagnostics from agent (admin only — `system::diagnostics` is AdminUser on
-    //    its own route, and this handler must not be the way around that.)
-    let mut diagnostics_summary = serde_json::json!(null);
-    if host_scoped {
-        if let Ok(diag) = agent.get("/diagnostics").await {
-            diagnostics_summary = diag;
-        }
-    }
-
-    // 6. Backup freshness — sites with no backup in the last 7 days.
-    //    Server-wide for an admin; only the caller's own sites for anyone else.
-    //
-    //    A row whose schedule had a destination and whose upload failed does NOT
-    //    count as a backup here. It is on local disk only, which is the one place
-    //    a disk failure takes with it — the case this tile exists to warn about.
-    let (stale_backups,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM sites s WHERE s.status = 'active' AND s.server_id = $1 \
-         AND ($2::uuid IS NULL OR s.user_id = $2) \
-         AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.site_id = s.id AND b.created_at > NOW() - INTERVAL '7 days' \
-                         AND (b.destination_id IS NULL OR b.uploaded))",
-    )
-    .bind(server_id)
-    .bind(tenant)
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or((0,));
-
-    // 7. Security scan — latest scan critical/warning counts. `security_scans` is keyed
-    //    by server and has NO user column (20260312991000_security_scans.sql), so there
-    //    is nothing to scope it by: a non-admin simply does not get a host scan result.
-    let scan_findings: Option<(i32, i32)> = if host_scoped {
-        sqlx::query_as(
-            "SELECT critical_count, warning_count FROM security_scans \
-             WHERE server_id = $1 AND status = 'completed' ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(server_id)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten()
-    } else {
-        None
-    };
-    let (scan_crits, scan_warns) = scan_findings.unwrap_or((0, 0));
-
-    // 8. Open incidents (scoped by user, not server — incidents are user-level)
-    let (open_incidents,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM managed_incidents \
-         WHERE user_id = $1 AND status NOT IN ('resolved', 'postmortem')",
-    )
-    .bind(claims.sub)
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or((0,));
 
     // 9. Compute health score (0-100)
     let diag_critical = diagnostics_summary
@@ -493,21 +452,50 @@ pub async fn timeline(
     let tenant: Option<uuid::Uuid> = if claims.role == "admin" { None } else { Some(claims.sub) };
     let mut events: Vec<serde_json::Value> = Vec::new();
 
-    // Recent deploys (join sites for domain; fleet-wide for an admin, else
-    // filtered by user ownership)
-    let deploys: Vec<(String, Option<String>, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT dl.status, s.domain, dl.created_at \
-         FROM deploy_logs dl \
-         JOIN sites s ON s.id = dl.site_id \
-         WHERE ($1::uuid IS NULL OR s.user_id = $1) \
-         ORDER BY dl.created_at DESC LIMIT 10",
-    )
-    .bind(tenant)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    // Execute all 5 independent timeline queries concurrently via tokio::join!
+    let (deploys_res, backups_res, incidents_res, alerts_res, scans_res) = tokio::join!(
+        sqlx::query_as::<_, (String, Option<String>, chrono::DateTime<chrono::Utc>)>(
+            "SELECT dl.status, s.domain, dl.created_at \
+             FROM deploy_logs dl \
+             JOIN sites s ON s.id = dl.site_id \
+             WHERE ($1::uuid IS NULL OR s.user_id = $1) \
+             ORDER BY dl.created_at DESC LIMIT 10",
+        )
+        .bind(tenant)
+        .fetch_all(&state.db),
+        sqlx::query_as::<_, (String, Option<String>, chrono::DateTime<chrono::Utc>)>(
+            "SELECT b.filename, s.domain, b.created_at \
+             FROM backups b \
+             JOIN sites s ON s.id = b.site_id \
+             WHERE ($1::uuid IS NULL OR s.user_id = $1) \
+             ORDER BY b.created_at DESC LIMIT 10",
+        )
+        .bind(tenant)
+        .fetch_all(&state.db),
+        sqlx::query_as::<_, (String, String, chrono::DateTime<chrono::Utc>)>(
+            "SELECT severity, title, created_at FROM managed_incidents \
+             WHERE ($1::uuid IS NULL OR user_id = $1) ORDER BY created_at DESC LIMIT 10",
+        )
+        .bind(tenant)
+        .fetch_all(&state.db),
+        sqlx::query_as::<_, (String, String, chrono::DateTime<chrono::Utc>)>(
+            "SELECT severity, title, created_at FROM alerts \
+             WHERE ($1::uuid IS NULL OR user_id = $1) \
+             AND (server_id IS NULL OR server_id IN (SELECT id FROM servers WHERE $1::uuid IS NULL OR user_id = $1)) \
+             ORDER BY created_at DESC LIMIT 10",
+        )
+        .bind(tenant)
+        .fetch_all(&state.db),
+        sqlx::query_as::<_, (i32, i32, chrono::DateTime<chrono::Utc>)>(
+            "SELECT critical_count, warning_count, created_at FROM security_scans \
+             WHERE server_id IN (SELECT id FROM servers WHERE $1::uuid IS NULL OR user_id = $1) \
+             ORDER BY created_at DESC LIMIT 5",
+        )
+        .bind(tenant)
+        .fetch_all(&state.db),
+    );
 
-    for (status, domain, created_at) in &deploys {
+    for (status, domain, created_at) in &deploys_res.unwrap_or_default() {
         events.push(serde_json::json!({
             "type": "deploy",
             "detail": status,
@@ -515,22 +503,7 @@ pub async fn timeline(
             "created_at": created_at.to_rfc3339(),
         }));
     }
-
-    // Recent backups (join sites for domain; fleet-wide for an admin, else
-    // filtered by user ownership)
-    let backups: Vec<(String, Option<String>, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT b.filename, s.domain, b.created_at \
-         FROM backups b \
-         JOIN sites s ON s.id = b.site_id \
-         WHERE ($1::uuid IS NULL OR s.user_id = $1) \
-         ORDER BY b.created_at DESC LIMIT 10",
-    )
-    .bind(tenant)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-
-    for (filename, domain, created_at) in &backups {
+    for (filename, domain, created_at) in &backups_res.unwrap_or_default() {
         events.push(serde_json::json!({
             "type": "backup",
             "detail": filename,
@@ -538,19 +511,7 @@ pub async fn timeline(
             "created_at": created_at.to_rfc3339(),
         }));
     }
-
-    // Recent incidents (fleet-wide for an admin, else filtered by user —
-    // matches fleet_overview's own active_incidents count)
-    let incidents: Vec<(String, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT severity, title, created_at FROM managed_incidents \
-         WHERE ($1::uuid IS NULL OR user_id = $1) ORDER BY created_at DESC LIMIT 10",
-    )
-    .bind(tenant)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-
-    for (severity, title, created_at) in &incidents {
+    for (severity, title, created_at) in &incidents_res.unwrap_or_default() {
         events.push(serde_json::json!({
             "type": "incident",
             "detail": severity,
@@ -558,20 +519,7 @@ pub async fn timeline(
             "created_at": created_at.to_rfc3339(),
         }));
     }
-
-    // Recent alerts (fleet-wide for an admin, else filtered by user's servers)
-    let alerts: Vec<(String, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT severity, title, created_at FROM alerts \
-         WHERE ($1::uuid IS NULL OR user_id = $1) \
-         AND (server_id IS NULL OR server_id IN (SELECT id FROM servers WHERE $1::uuid IS NULL OR user_id = $1)) \
-         ORDER BY created_at DESC LIMIT 10",
-    )
-    .bind(tenant)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-
-    for (severity, title, created_at) in &alerts {
+    for (severity, title, created_at) in &alerts_res.unwrap_or_default() {
         events.push(serde_json::json!({
             "type": "alert",
             "detail": severity,
@@ -579,19 +527,7 @@ pub async fn timeline(
             "created_at": created_at.to_rfc3339(),
         }));
     }
-
-    // Recent security scans (fleet-wide for an admin, else filtered by user's servers)
-    let scans: Vec<(i32, i32, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT critical_count, warning_count, created_at FROM security_scans \
-         WHERE server_id IN (SELECT id FROM servers WHERE $1::uuid IS NULL OR user_id = $1) \
-         ORDER BY created_at DESC LIMIT 5",
-    )
-    .bind(tenant)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-
-    for (critical, warning, created_at) in &scans {
+    for (critical, warning, created_at) in &scans_res.unwrap_or_default() {
         events.push(serde_json::json!({
             "type": "security",
             "detail": format!("{} critical, {} warnings", critical, warning),

@@ -147,10 +147,15 @@ pub async fn explain_failure(
 ) -> Result<String, ApiError> {
     let prompt = build_prompt(ctx);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
-        .build()
-        .map_err(|e| internal_error("ai diagnosis http client", e))?;
+    static AI_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(45))
+            .pool_max_idle_per_host(5)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+    let client = &*AI_HTTP_CLIENT;
 
     match config.provider.as_str() {
         "anthropic" => call_anthropic(&client, config, &prompt).await,

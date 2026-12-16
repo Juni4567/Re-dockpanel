@@ -518,8 +518,8 @@ async fn delete_site(
         "/var/cache/nginx/fastcgi/{}",
         domain.replace('.', "_")
     );
-    if std::path::Path::new(&cache_dir).exists() {
-        std::fs::remove_dir_all(&cache_dir).ok();
+    if tokio::fs::try_exists(&cache_dir).await.unwrap_or(false) {
+        let _ = tokio::fs::remove_dir_all(&cache_dir).await;
         tracing::info!("Removed FastCGI cache: {cache_dir}");
     }
 
@@ -536,7 +536,7 @@ async fn delete_site(
                 "Leaving {ssl_dir} in place: another vhost still points at it \
                  (a wildcard shared across the zone)."
             );
-        } else if let Err(e) = std::fs::remove_dir_all(&ssl_dir) {
+        } else if let Err(e) = tokio::fs::remove_dir_all(&ssl_dir).await {
             tracing::warn!("Failed to remove SSL certs for {domain}: {e}");
         } else {
             tracing::info!("Removed SSL certs: {ssl_dir}");
@@ -562,8 +562,8 @@ async fn delete_site(
 
     // Site files (unless keep_files=true)
     let site_dir = format!("/var/www/{domain}");
-    if !keep_files && std::path::Path::new(&site_dir).exists() {
-        if let Err(e) = std::fs::remove_dir_all(&site_dir) {
+    if !keep_files && tokio::fs::try_exists(&site_dir).await.unwrap_or(false) {
+        if let Err(e) = tokio::fs::remove_dir_all(&site_dir).await {
             tracing::warn!("Failed to remove site files for {domain}: {e}");
         } else {
             tracing::info!("Removed site files: {site_dir}");
@@ -2293,14 +2293,15 @@ async fn purge_cache(
         }));
     }
 
-    // Remove all files in the cache directory
-    match std::fs::remove_dir_all(&cache_dir) {
+    // Remove all files in the cache directory off the async worker
+    match tokio::fs::remove_dir_all(&cache_dir).await {
         Ok(_) => {
             // Recreate the empty directory
-            std::fs::create_dir_all(&cache_dir).ok();
-            let _ = safe_command_sync("chown")
+            let _ = tokio::fs::create_dir_all(&cache_dir).await;
+            let _ = safe_command("chown")
                 .args(["www-data:www-data", &cache_dir])
-                .output();
+                .output()
+                .await;
             tracing::info!("FastCGI cache purged for {domain}");
             Ok(Json(NginxResponse {
                 success: true,

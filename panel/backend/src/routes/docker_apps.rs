@@ -509,7 +509,7 @@ pub async fn deploy(
 
                 if provider == "cloudflare" {
                     if let (Some(zone_id), Some(token)) = (cf_zone_id, cf_api_token) {
-                        let client = reqwest::Client::new();
+                        let client = crate::helpers::http_client();
                         let headers = crate::helpers::cf_headers(&token, cf_api_email.as_deref());
 
                         let result = client
@@ -562,7 +562,7 @@ pub async fn deploy(
 
                     if let (Some(url), Some(key_enc)) = (pdns_url, pdns_key_enc) {
                         let key = crate::services::secrets_crypto::decrypt_credential_from_env(&key_enc);
-                        let client = reqwest::Client::new();
+                        let client = crate::helpers::http_client();
                         let zone_fqdn = if parent_domain.ends_with('.') { parent_domain.clone() } else { format!("{parent_domain}.") };
 
                         let result = client
@@ -2245,7 +2245,7 @@ pub async fn remove_app(
 
                 if provider == "cloudflare" {
                     if let (Some(zid), Some(tok)) = (cf_zone_id, cf_api_token) {
-                        let client = reqwest::Client::new();
+                        let client = crate::helpers::http_client();
                         let headers = crate::helpers::cf_headers(&tok, cf_api_email.as_deref());
                         // Find the A record for this domain
                         if let Ok(resp) = client.get(&format!("https://api.cloudflare.com/client/v4/zones/{zid}/dns_records?type=A&name={dns_domain}"))
@@ -2274,7 +2274,7 @@ pub async fn remove_app(
                     if let (Some(url), Some(key_enc)) = (purl, pkey_enc) {
                         let key = crate::services::secrets_crypto::decrypt_credential_from_env(&key_enc);
                         let zfqdn = if parent.ends_with('.') { parent } else { format!("{parent}.") };
-                        let _ = reqwest::Client::new()
+                        let _ = crate::helpers::http_client()
                             .patch(&format!("{url}/api/v1/servers/localhost/zones/{zfqdn}"))
                             .header("X-API-Key", &key)
                             .json(&serde_json::json!({"rrsets":[{"name":format!("{dns_domain}."),"type":"A","ttl":300,"changetype":"DELETE","records":[]}]}))

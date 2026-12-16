@@ -3060,12 +3060,9 @@ fn spawn_deploy_task(
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                     let check_url = deploy_url(domain, actual_mode);
                     if crate::helpers::validate_url_not_internal(&check_url).await.is_ok() {
-                        if let Ok(client) = reqwest::Client::builder()
-                            .redirect(reqwest::redirect::Policy::none())
-                            .timeout(std::time::Duration::from_secs(10))
-                            .build()
                         {
-                            match client.get(&check_url).send().await {
+                            let client = crate::helpers::http_client_no_redirect();
+                            match client.get(&check_url).timeout(std::time::Duration::from_secs(10)).send().await {
                                 Ok(resp) => {
                                     let status_code = resp.status().as_u16();
                                     if status_code >= 500 {
@@ -3553,7 +3550,7 @@ async fn set_github_status(token: &str, repo_url: &str, sha: &str, state: &str, 
         _ => "Deploy status update",
     };
 
-    let client = reqwest::Client::new();
+    let client = crate::helpers::http_client();
     let _ = client
         .post(&format!("https://api.github.com/repos/{owner}/{repo}/statuses/{sha}"))
         .header("Authorization", format!("Bearer {token}"))
@@ -4007,12 +4004,9 @@ pub async fn trigger_deploy_task(
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 let check_url = deploy_url(domain, actual_mode);
                 if crate::helpers::validate_url_not_internal(&check_url).await.is_ok() {
-                    if let Ok(client) = reqwest::Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .timeout(std::time::Duration::from_secs(10))
-                        .build()
                     {
-                        match client.get(&check_url).send().await {
+                        let client = crate::helpers::http_client_no_redirect();
+                        match client.get(&check_url).timeout(std::time::Duration::from_secs(10)).send().await {
                             Ok(resp) => {
                                 let status_code = resp.status().as_u16();
                                 if status_code >= 500 {

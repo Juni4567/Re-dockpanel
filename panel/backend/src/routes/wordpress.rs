@@ -554,7 +554,7 @@ pub async fn all_wp_sites(
     // Admin sees all sites on the server; regular users/resellers see their own sites
     let sites: Vec<(Uuid, String)> = if claims.role == "admin" {
         sqlx::query_as(
-            "SELECT id, domain FROM sites WHERE server_id = $1 ORDER BY domain",
+            "SELECT id, domain FROM sites WHERE server_id = $1 ORDER BY domain LIMIT 500",
         )
         .bind(server_id)
         .fetch_all(&state.db)
@@ -562,7 +562,7 @@ pub async fn all_wp_sites(
         .map_err(|e| internal_error("all wp sites (admin)", e))?
     } else {
         sqlx::query_as(
-            "SELECT id, domain FROM sites WHERE user_id = $1 AND server_id = $2 ORDER BY domain",
+            "SELECT id, domain FROM sites WHERE user_id = $1 AND server_id = $2 ORDER BY domain LIMIT 500",
         )
         .bind(claims.sub)
         .bind(server_id)
@@ -571,63 +571,80 @@ pub async fn all_wp_sites(
         .map_err(|e| internal_error("all wp sites", e))?
     };
 
-    let mut wp_sites = Vec::new();
-
-    for (site_id, domain) in &sites {
-        // Check if WordPress is installed (quick detect)
-        if let Ok(info) = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            agent.get(&format!("/wordpress/{domain}/info")),
-        )
-        .await
-        .unwrap_or(Err(crate::services::agent::AgentError::Request(
-            "timeout".into(),
-        ))) {
-            // Filter out non-WordPress sites: agent returns `{"installed": false}` for them
-            let installed = info.get("installed").and_then(|v| v.as_bool()).unwrap_or(false);
-            if !installed {
-                continue;
-            }
-
-            // It's a WP site — version must look like a real version string
-            let version = info
-                .get("version")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-
-            // Skip sites that returned a non-WP placeholder
-            if version.is_empty() || version == "unknown" {
-                continue;
-            }
-            let update_available = info
-                .get("update_available")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-
-            // Get last scan data if exists
-            let scan: Option<(i32, i32)> = sqlx::query_as(
-                "SELECT total_vulns, critical_count FROM wp_vuln_scans WHERE site_id = $1 ORDER BY scanned_at DESC LIMIT 1",
-            )
-            .bind(site_id)
-            .fetch_optional(&state.db)
-            .await
-            .ok()
-            .flatten();
-
-            wp_sites.push(serde_json::json!({
-                "site_id": site_id,
-                "domain": domain,
-                "wp_version": version,
-                "update_available": update_available,
-                "vulns": scan.as_ref().map(|s| s.0).unwrap_or(0),
-                "critical_vulns": scan.as_ref().map(|s| s.1).unwrap_or(0),
-            }));
-        }
+    if sites.is_empty() {
+        return Ok(Json(serde_json::json!([])));
     }
 
-    Ok(Json(serde_json::json!(wp_sites)))
+    // Batch-load latest vulnerability scan per site in a single SQL query (zero N+1)
+    let site_ids: Vec<Uuid> = sites.iter().map(|(id, _)| *id).collect();
+    let scan_rows: Vec<(Uuid, i32, i32)> = sqlx::query_as(
+        "SELECT DISTINCT ON (site_id) site_id, total_vulns, critical_count \
+         FROM wp_vuln_scans WHERE site_id = ANY($1) ORDER BY site_id, scanned_at DESC",
+    )
+    .bind(&site_ids)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    let scan_map: std::collections::HashMap<Uuid, (i32, i32)> = scan_rows
+        .into_iter()
+        .map(|(sid, total, crit)| (sid, (total, crit)))
+        .collect();
+
+    // Probe sites concurrently with bounded concurrency instead of serial round-trips
+    use futures::stream::{self, StreamExt};
+    let mut wp_sites: Vec<(String, serde_json::Value)> = stream::iter(sites)
+        .map(|(site_id, domain)| {
+            let agent = agent.clone();
+            let scan = scan_map.get(&site_id).copied();
+            async move {
+                let info = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    agent.get(&format!("/wordpress/{domain}/info")),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok())?;
+
+                let installed = info.get("installed").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !installed {
+                    return None;
+                }
+                let version = info
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if version.is_empty() || version == "unknown" {
+                    return None;
+                }
+                let update_available = info
+                    .get("update_available")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+
+                Some((
+                    domain.clone(),
+                    serde_json::json!({
+                        "site_id": site_id,
+                        "domain": domain,
+                        "wp_version": version,
+                        "update_available": update_available,
+                        "vulns": scan.map(|s| s.0).unwrap_or(0),
+                        "critical_vulns": scan.map(|s| s.1).unwrap_or(0),
+                    }),
+                ))
+            }
+        })
+        .buffer_unordered(8)
+        .filter_map(|opt| async move { opt })
+        .collect()
+        .await;
+
+    wp_sites.sort_by(|a, b| a.0.cmp(&b.0));
+    let sorted: Vec<serde_json::Value> = wp_sites.into_iter().map(|(_, v)| v).collect();
+
+    Ok(Json(serde_json::json!(sorted)))
 }
 
 #[derive(serde::Deserialize)]
@@ -656,44 +673,47 @@ pub async fn bulk_update(
         return Err(err(StatusCode::BAD_REQUEST, "Maximum 50 sites per bulk update"));
     }
 
-    let mut results = Vec::new();
+    // Batch-resolve all authorized sites on this server in a single SQL query (zero N+1)
+    let caller_pred = crate::helpers::SITE_CALLER_PREDICATE.replace("s.id = $1", "s.id = ANY($1)");
+    let authorized_rows: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+        "SELECT s.id, s.domain FROM sites s WHERE {caller_pred} AND s.server_id = $3"
+    ))
+    .bind(&body.site_ids)
+    .bind(claims.sub)
+    .bind(server_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| internal_error("bulk update resolve sites", e))?;
+    let domain_map: std::collections::HashMap<Uuid, String> = authorized_rows.into_iter().collect();
 
-    for site_id in &body.site_ids {
-        let domain: Option<(String,)> = sqlx::query_as(
-            &format!("SELECT s.domain FROM sites s WHERE {} AND s.server_id = $3", crate::helpers::SITE_CALLER_PREDICATE),
-        )
-        .bind(site_id)
-        .bind(claims.sub)
-        .bind(server_id)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten();
-
-        let domain = match domain {
-            Some((d,)) => d,
-            None => {
-                results.push(serde_json::json!({"site_id": site_id, "ok": false, "message": "Site not found"}));
-                continue;
+    use futures::stream::{self, StreamExt};
+    let target = body.target.clone();
+    let results: Vec<serde_json::Value> = stream::iter(body.site_ids)
+        .map(|site_id| {
+            let domain_opt = domain_map.get(&site_id).cloned();
+            let agent = agent.clone();
+            let target = target.clone();
+            async move {
+                let Some(domain) = domain_opt else {
+                    return serde_json::json!({"site_id": site_id, "ok": false, "message": "Site not found"});
+                };
+                match agent
+                    .post(&format!("/wordpress/{domain}/update/{target}"), None)
+                    .await
+                {
+                    Ok(r) => {
+                        let updated = r.get("updated").and_then(|v| v.as_i64()).unwrap_or(0);
+                        serde_json::json!({"site_id": site_id, "domain": domain, "ok": true, "updated": updated})
+                    }
+                    Err(e) => {
+                        serde_json::json!({"site_id": site_id, "domain": domain, "ok": false, "message": format!("{e}")})
+                    }
+                }
             }
-        };
-
-        match agent
-            .post(
-                &format!("/wordpress/{domain}/update/{}", body.target),
-                None,
-            )
-            .await
-        {
-            Ok(r) => {
-                let updated = r.get("updated").and_then(|v| v.as_i64()).unwrap_or(0);
-                results.push(serde_json::json!({"site_id": site_id, "domain": domain, "ok": true, "updated": updated}));
-            }
-            Err(e) => {
-                results.push(serde_json::json!({"site_id": site_id, "domain": domain, "ok": false, "message": format!("{e}")}));
-            }
-        }
-    }
+        })
+        .buffer_unordered(4)
+        .collect()
+        .await;
 
     Ok(Json(serde_json::json!({ "results": results })))
 }
@@ -1554,11 +1574,7 @@ pub async fn wporg_search(
     if q.len() > 100 {
         return Err(err(StatusCode::BAD_REQUEST, "Search query too long"));
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .user_agent("DockPanel/2.260")
-        .build()
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("HTTP client error: {e}")))?;
+    let client = crate::helpers::http_client();
 
     let mut url = if kind == "theme" {
         reqwest::Url::parse("https://api.wordpress.org/themes/info/1.2/")
@@ -1580,6 +1596,7 @@ pub async fn wporg_search(
 
     let resp = client
         .get(url)
+        .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
         .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("WordPress.org API unreachable: {e}")))?;
@@ -1650,11 +1667,7 @@ pub async fn wporg_versions(
     {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid plugin/theme slug"));
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .user_agent("DockPanel/2.260")
-        .build()
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("HTTP client error: {e}")))?;
+    let client = crate::helpers::http_client();
 
     let url = if kind == "theme" {
         format!(
@@ -1667,6 +1680,7 @@ pub async fn wporg_versions(
     };
     let resp = client
         .get(&url)
+        .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
         .map_err(|e| err(StatusCode::BAD_GATEWAY, &format!("WordPress.org API unreachable: {e}")))?;

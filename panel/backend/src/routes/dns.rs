@@ -77,7 +77,7 @@ async fn get_zone(state: &AppState, zone_id: Uuid) -> Result<DnsZone, ApiError> 
 // ── Cloudflare helpers ──────────────────────────────────────────────────
 
 fn cf_client(token: &str, email: Option<&str>) -> Result<(reqwest::Client, reqwest::header::HeaderMap), ApiError> {
-    let client = reqwest::Client::new();
+    let client = crate::helpers::http_client().clone();
     let mut headers = crate::helpers::cf_headers(token, email);
     if headers.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid Cloudflare credentials"));
@@ -125,7 +125,7 @@ async fn pdns_settings(state: &AppState) -> Result<(String, String), ApiError> {
 
 /// Build reqwest client for PowerDNS API.
 fn pdns_client(api_key: &str) -> Result<(reqwest::Client, reqwest::header::HeaderMap), ApiError> {
-    let client = reqwest::Client::new();
+    let client = crate::helpers::http_client().clone();
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         "X-API-Key",

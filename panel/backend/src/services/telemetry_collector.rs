@@ -227,7 +227,7 @@ async fn send_pending_events(pool: &PgPool, endpoint: &str) {
     });
 
     // Send with timeout
-    let client = reqwest::Client::new();
+    let client = crate::helpers::http_client();
     let result = tokio::time::timeout(
         Duration::from_secs(30),
         client
@@ -362,7 +362,7 @@ async fn check_for_updates_inner(pool: &PgPool, channel: &str) {
         _ => GITHUB_RELEASES_LATEST_URL,
     };
 
-    let client = reqwest::Client::new();
+    let client = crate::helpers::http_client();
     let result = tokio::time::timeout(
         Duration::from_secs(15),
         client

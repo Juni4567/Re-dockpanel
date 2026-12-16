@@ -501,20 +501,10 @@ async fn handle_terminal(mut socket: WebSocket, domain: String, user_email: Stri
     let session_id = uuid::Uuid::new_v4();
     let recording_path = format!("{recording_dir}/{session_id}.cast");
     let recording_start = std::time::Instant::now();
-    let mut recording_file = if record {
-        let _ = std::fs::create_dir_all(recording_dir);
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&recording_path)
-            .ok()
-    } else {
-        None
-    };
-
-    // Write asciicast v2 header
-    if let Some(ref mut f) = recording_file {
-        use std::io::Write;
+    // Offload asciicast file creation and line writes to a dedicated blocking writer task
+    // so PTY output never stalls Tokio async workers on disk I/O.
+    let recording_tx: Option<tokio::sync::mpsc::Sender<String>> = if record {
+        let (tx, mut rx_rec) = tokio::sync::mpsc::channel::<String>(256);
         let header = serde_json::json!({
             "version": 2,
             "width": cols,
@@ -525,20 +515,50 @@ async fn handle_terminal(mut socket: WebSocket, domain: String, user_email: Stri
                 "SHELL": "/bin/bash"
             },
             "title": format!("{}@{}", user_email, domain_str)
-        });
-        let _ = writeln!(f, "{}", header);
-    }
-
-    // Feature 6: Write session start to tamper-resistant audit file
-    {
-        let dir = "/var/lib/dockpanel/audit";
-        let _ = std::fs::create_dir_all(dir);
-        let date = chrono::Utc::now().format("%Y-%m-%d");
-        let path = format!("{dir}/audit-{date}.log");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        })
+        .to_string();
+        let rec_path = recording_path.clone();
+        tokio::task::spawn_blocking(move || {
             use std::io::Write;
-            let _ = writeln!(f, "{}\tinfo\tterminal.start\t{}\t-\tdomain={}", chrono::Utc::now().to_rfc3339(), user_email, domain_str);
-        }
+            let _ = std::fs::create_dir_all(recording_dir);
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&rec_path)
+            {
+                let mut writer = std::io::BufWriter::new(file);
+                let _ = writeln!(writer, "{header}");
+                while let Some(line) = rx_rec.blocking_recv() {
+                    let _ = writeln!(writer, "{line}");
+                }
+                let _ = writer.flush();
+            }
+        });
+        Some(tx)
+    } else {
+        None
+    };
+
+    // Feature 6: Write session start to tamper-resistant audit file off the async worker
+    {
+        let audit_user = user_email.clone();
+        let audit_domain = domain_str.to_string();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let dir = "/var/lib/dockpanel/audit";
+            let _ = std::fs::create_dir_all(dir);
+            let date = chrono::Utc::now().format("%Y-%m-%d");
+            let path = format!("{dir}/audit-{date}.log");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = writeln!(
+                    f,
+                    "{}\tinfo\tterminal.start\t{}\t-\tdomain={}",
+                    chrono::Utc::now().to_rfc3339(),
+                    audit_user,
+                    audit_domain
+                );
+            }
+        });
     }
 
     tracing::info!(target: "terminal_audit", user = %user_email, domain = %domain_str, "Terminal session started");
@@ -562,13 +582,15 @@ async fn handle_terminal(mut socket: WebSocket, domain: String, user_email: Stri
             Some(data) = rx.recv() => {
                 let text = String::from_utf8_lossy(&data).to_string();
 
-                // Feature 5: Record output to asciicast file
-                if let Some(ref mut f) = recording_file {
-                    use std::io::Write;
+                // Feature 5: Record output to asciicast file via non-blocking channel
+                if let Some(ref tx) = recording_tx {
                     let elapsed = recording_start.elapsed().as_secs_f64();
-                    // asciicast v2 format: [time, "o", "data"]
-                    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
-                    let _ = writeln!(f, "[{:.6}, \"o\", \"{}\"]", elapsed, escaped);
+                    let escaped = text
+                        .replace('\\', "\\\\")
+                        .replace('"', "\\\"")
+                        .replace('\n', "\\n")
+                        .replace('\r', "\\r");
+                    let _ = tx.try_send(format!("[{:.6}, \"o\", \"{}\"]", elapsed, escaped));
                 }
 
                 if socket.send(Message::Text(text.into())).await.is_err() {
@@ -645,22 +667,25 @@ async fn handle_terminal(mut socket: WebSocket, domain: String, user_email: Stri
         }
     }
 
-    // Cleanup: kill child process and reap to prevent zombies
+    // Cleanup: kill child process and reap off Tokio worker thread to prevent blocking or zombies
+    drop(recording_tx);
     read_task.abort();
     unsafe {
         libc::kill(child_pid as i32, libc::SIGTERM);
     }
     // Give process 500ms to exit gracefully after SIGTERM
     tokio::time::sleep(Duration::from_millis(500)).await;
-    unsafe {
+    let pid_i32 = child_pid as i32;
+    let _ = tokio::task::spawn_blocking(move || unsafe {
         let mut status = 0i32;
-        let ret = libc::waitpid(child_pid as i32, &mut status, libc::WNOHANG);
+        let ret = libc::waitpid(pid_i32, &mut status, libc::WNOHANG);
         if ret == 0 {
-            // Still alive after SIGTERM — force kill and blocking reap
-            libc::kill(child_pid as i32, libc::SIGKILL);
-            libc::waitpid(child_pid as i32, &mut status, 0);
+            // Still alive after SIGTERM — force kill and blocking reap on blocking pool
+            libc::kill(pid_i32, libc::SIGKILL);
+            libc::waitpid(pid_i32, &mut status, 0);
         }
-    }
+    })
+    .await;
 
     forget_terminal(child_pid as i32);
 
