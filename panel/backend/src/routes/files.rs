@@ -433,7 +433,7 @@ pub async fn compress_entries(
     Ok(Json(result))
 }
 
-#[derive(Deserialize, Default)]
+#[derive(serde::Deserialize, Default)]
 pub struct FileManifestBody {
     #[serde(default)]
     pub exclude_uploads: bool,
