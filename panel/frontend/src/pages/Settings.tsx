@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { useActionFeedback } from "../hooks/useActionFeedback";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
@@ -15,6 +15,7 @@ import { applyTheme, readStoredTheme } from "../hooks/useLayoutState";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Tabs from "../components/Tabs";
+import { MetricInfoTip } from "../components/FieldHelp";
 import {
   TwoFactorCard,
   PasskeysCard,
@@ -813,6 +814,7 @@ export default function Settings() {
                 placeholder="DockPanel"
               />
             </div>
+            {!desktop && (
             <div>
               <label htmlFor="base_url" className="block text-sm font-medium text-dark-100 mb-1">Panel URL</label>
               <input
@@ -829,6 +831,7 @@ export default function Settings() {
                 without the link.
               </p>
             </div>
+            )}
             {desktop && (
               <div>
                 <label htmlFor="default_sites_dir" className="block text-sm font-medium text-dark-100 mb-1">
@@ -1197,7 +1200,8 @@ export default function Settings() {
             Removed rather than left lying; re-add it together with the
             formatting it promises, not before. */}
 
-        {/* Feature #2: Branding */}
+        {/* Feature #2: Branding & Feature #5: Config Backup (Cloud server only) */}
+        {!desktop && (<>
         <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
           <div className="px-5 py-3 border-b border-dark-600">
             <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Branding</h3>
@@ -1321,6 +1325,7 @@ export default function Settings() {
             </label>
           </div>
         </div>
+        </>)}
 
         {/* Feature #9: Disk Cleanup / Desktop Storage, Cache & Auto-Cleanup */}
         {desktop ? (
@@ -1583,16 +1588,6 @@ export default function Settings() {
                   );
                 })}
               </div>
-            </div>
-            {/* Feature #12: Locale Selector */}
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-dark-100">Language</p>
-                <p className="text-xs text-dark-300">More languages coming soon</p>
-              </div>
-              <select disabled className="px-2 py-1.5 border border-dark-500 rounded text-sm opacity-50">
-                <option>English</option>
-              </select>
             </div>
           </div>
         </div>
@@ -2827,9 +2822,38 @@ export default function Settings() {
         {tab === "services" && (<>
         {desktop ? (
         <div className="space-y-6">
+          <div className="bg-dark-800 rounded-lg border border-dark-500 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-xs font-medium text-dark-200 uppercase font-mono tracking-widest">Updatable Components &amp; Tools</h3>
+                <MetricInfoTip
+                  label="Updatable Desktop Components"
+                  description="Check upstream releases and update PHP patches, MariaDB, Redis, Cloudflared, mkcert, WP-CLI, Composer, and Adminer without reinstalling DockPanel Desktop."
+                />
+              </div>
+              <p className="text-xs text-dark-300 mt-0.5">
+                Keep local PHP branches, MariaDB, Redis, WP-CLI, Composer, Cloudflared, mkcert, and Adminer up to date.
+              </p>
+            </div>
+            <Link
+              to="/system?tab=updates"
+              className="px-3.5 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium transition-colors shrink-0"
+            >
+              Open Components &amp; Updates &rarr;
+            </Link>
+          </div>
+
           <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
             <div className="px-5 py-3 border-b border-dark-600">
-              <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">PHP Runtimes &amp; Installer</h3>
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">PHP Runtimes &amp; Installer</h3>
+                <MetricInfoTip
+                  label="Dynamic PHP Discovery"
+                  description="Discovers live Windows PHP builds directly from windows.php.net so you are never locked to shipped versions."
+                  ctaLabel="Open Components & Updates"
+                  ctaTo="/system?tab=updates"
+                />
+              </div>
               <p className="text-xs text-dark-200 mt-0.5">Check available Windows PHP versions, install new ones with live logs, or set your default version for new sites</p>
             </div>
             <div className="p-5 space-y-3">
@@ -2855,7 +2879,7 @@ export default function Settings() {
                 <p className="text-xs text-dark-200 mt-0.5">System tray behavior, Windows startup, and release updates</p>
               </div>
               <span className="text-xs font-mono text-dark-300">
-                v{desktopUpdateInfo?.current_version || "2.253.0"}
+                {desktopUpdateInfo?.current_version ? `v${desktopUpdateInfo.current_version}` : "Desktop"}
               </span>
             </div>
             <div className="p-5 space-y-4">
@@ -2919,7 +2943,7 @@ export default function Settings() {
                       ? `Could not reach GitHub Releases (${desktopUpdateInfo.check_error})`
                       : desktopUpdateInfo?.update_available
                       ? "SHA-256 verified Windows installer ready to download and launch."
-                      : `Up to date (v${desktopUpdateInfo?.current_version || "2.253.0"})`}
+                      : `Up to date${desktopUpdateInfo?.current_version ? ` (v${desktopUpdateInfo.current_version})` : ""}`}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -2934,7 +2958,7 @@ export default function Settings() {
                         if (info?.update_available) {
                           setMessage({ text: `DockPanel Desktop v${info.update_available_version} is available`, type: "success" });
                         } else if (!info?.check_error) {
-                          setMessage({ text: `You are running the latest version (v${info?.current_version || "2.253.0"})`, type: "success" });
+                          setMessage({ text: `You are running the latest version${info?.current_version ? ` (v${info.current_version})` : ""}`, type: "success" });
                         }
                       } catch (e) {
                         setMessage({ text: e instanceof Error ? e.message : "Update check failed", type: "error" });
@@ -3075,7 +3099,13 @@ export default function Settings() {
 
           <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
             <div className="px-5 py-3 border-b border-dark-600">
-              <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Site Router Port</h3>
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Site Router Port</h3>
+                <MetricInfoTip
+                  label="Local Site Router"
+                  description="Routes .test and .local domains to your PHP workers and static roots. Port 80 gives clean URLs without a port number; if another app holds port 80, DockPanel automatically falls back to an available port."
+                />
+              </div>
               <p className="text-xs text-dark-200 mt-0.5">Port used to serve local .test / .local websites</p>
             </div>
             <div className="p-5 flex flex-wrap items-center justify-between gap-3">

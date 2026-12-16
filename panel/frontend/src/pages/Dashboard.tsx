@@ -6,6 +6,7 @@ import { useAuth } from "../context/AuthContext";
 import { isNavVisible, navFlagsFor } from "../data/navItems";
 import { formatSize, formatRate, formatUptime, timeAgo, safeHttpUrl } from "../utils/format";
 import ConfirmDialog from "../components/ConfirmDialog";
+import { MetricInfoTip } from "../components/FieldHelp";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { isDesktopApp } from "../utils/desktop";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
@@ -432,10 +433,12 @@ export default function Dashboard() {
         .then(setRecentActivity)
         .catch(() => {});
     }
-    api
-      .get<TimelineEvent[]>("/dashboard/timeline", opts)
-      .then(setTimeline)
-      .catch(() => {});
+    if (!desktop) {
+      api
+        .get<TimelineEvent[]>("/dashboard/timeline", opts)
+        .then(setTimeline)
+        .catch(() => {});
+    }
     if (isAdmin && !desktop && widgetConfig["disk_io"] !== false) {
       api
         .get<DiskIoResponse>("/system/disk-io", opts)
@@ -461,10 +464,12 @@ export default function Dashboard() {
     backgroundAbortRef.current = ac;
     const opts = { signal: ac.signal };
 
-    api
-      .get<{ schedule_id: string; schedule_name: string }[]>("/on-call/whoami", opts)
-      .then(setOnCallSchedules)
-      .catch(() => {});
+    if (!desktop) {
+      api
+        .get<{ schedule_id: string; schedule_name: string }[]>("/on-call/whoami", opts)
+        .then(setOnCallSchedules)
+        .catch(() => {});
+    }
     if (isAdmin && !desktop) {
       api
         .get<{ container_id: string; status?: string }[]>("/apps", opts)
@@ -514,10 +519,12 @@ export default function Dashboard() {
         })
         .catch(() => {});
     }
-    api
-      .get<{ points: MetricPoint[] }>("/dashboard/metrics-history", opts)
-      .then((d) => setMetricsHistory(d.points || []))
-      .catch(() => {});
+    if (!desktop) {
+      api
+        .get<{ points: MetricPoint[] }>("/dashboard/metrics-history", opts)
+        .then((d) => setMetricsHistory(d.points || []))
+        .catch(() => {});
+    }
   }, [isAdmin, desktop, setSourceError]);
 
   // One-shot setup status (refetched only on mount or server switch, never polled every 15s)
@@ -833,15 +840,19 @@ export default function Dashboard() {
           <span
             className="flex items-center gap-1.5"
             title={
-              wsConnected
-                ? "Receiving live metrics via WebSocket"
-                : isLocal
-                  ? "Polling metrics via HTTP"
-                  : `Polling ${activeServer?.name ?? "this server"} over HTTP every 5s — the live socket reads the panel host only, so it is not used for a remote server`
+              desktop
+                ? "Connected to local DockPanel Desktop engine"
+                : wsConnected
+                  ? "Receiving live metrics via WebSocket"
+                  : isLocal
+                    ? "Polling metrics via HTTP"
+                    : `Polling ${activeServer?.name ?? "this server"} over HTTP every 5s — the live socket reads the panel host only, so it is not used for a remote server`
             }
           >
-            <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? "bg-rust-500 animate-pulse" : "bg-dark-400"}`} />
-            <span className="text-[10px] text-dark-400 font-mono">{wsConnected ? "Live" : "Polling"}</span>
+            <span className={`w-1.5 h-1.5 rounded-full ${desktop || wsConnected ? "bg-rust-500 animate-pulse" : "bg-dark-400"}`} />
+            <span className="text-[10px] text-dark-400 font-mono">
+              {desktop ? "Local Engine" : wsConnected ? "Live" : "Polling"}
+            </span>
           </span>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -906,11 +917,11 @@ export default function Dashboard() {
           )}
           {desktop && (
             <>
-              <Link to="/logs" className="hidden sm:flex px-3 py-1.5 bg-dark-800 text-dark-300 hover:bg-dark-700 hover:text-dark-100 border border-dark-600 rounded-lg text-xs font-medium items-center gap-1.5 transition-colors">
-                Activity Logs
+              <Link to="/system?tab=updates" className="hidden sm:flex px-3 py-1.5 bg-dark-800 text-dark-300 hover:bg-dark-700 hover:text-dark-100 border border-dark-600 rounded-lg text-xs font-medium items-center gap-1.5 transition-colors">
+                Components &amp; Updates
               </Link>
               <Link to="/settings" className="hidden sm:flex px-3 py-1.5 bg-dark-800 text-dark-300 hover:bg-dark-700 hover:text-dark-100 border border-dark-600 rounded-lg text-xs font-medium items-center gap-1.5 transition-colors">
-                Services & Settings
+                Settings
               </Link>
             </>
           )}
@@ -1274,40 +1285,104 @@ export default function Dashboard() {
         </div>
       ) : (
         <>
-          {/* System Information — host-level, so `system &&` rather than relying
-              on the outer gate that used to supply it. */}
-          {system && isVisible("system_info") && <div className="hidden sm:grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-px bg-dark-600 border border-dark-500 rounded-lg overflow-hidden mb-6">
-            {[
-              ["Hostname", system.hostname],
-              ["OS", system.os],
-              ["Kernel", system.kernel],
-              ["Processor", system.cpu_model],
-              ["Temperature", system.cpu_temp != null ? `${system.cpu_temp.toFixed(0)}°C` : "N/A"],
-              ["Processes", system.process_count.toLocaleString()],
-            ].map(([label, value]) => (
-              <div key={label} className="bg-dark-800 px-4 py-3 flex flex-col card-interactive">
-                <span className="text-[10px] text-dark-300 uppercase tracking-widest mb-1">{label}</span>
-                <span title={String(value)} className={`text-sm text-dark-50 font-medium truncate ${label === "Temperature" && system.cpu_temp != null ? tempColor(system.cpu_temp) : ""}`}>{value}</span>
+          {/* System Information — trim Kernel/empty Temperature noise on Desktop */}
+          {system && isVisible("system_info") && (() => {
+            const infoCells: Array<[string, string]> = desktop
+              ? [
+                  ["Hostname", system.hostname],
+                  ["OS", system.os],
+                  ["Processor", system.cpu_model],
+                  ["Processes", system.process_count.toLocaleString()],
+                ]
+              : [
+                  ["Hostname", system.hostname],
+                  ["OS", system.os],
+                  ["Kernel", system.kernel],
+                  ["Processor", system.cpu_model],
+                  ...(system.cpu_temp != null ? ([["Temperature", `${system.cpu_temp.toFixed(0)}°C`]] as Array<[string, string]>) : []),
+                  ["Processes", system.process_count.toLocaleString()],
+                ];
+            return (
+              <div
+                className={`hidden sm:grid gap-px bg-dark-600 border border-dark-500 rounded-lg overflow-hidden mb-6 ${
+                  infoCells.length <= 4 ? "grid-cols-2 md:grid-cols-4" : "grid-cols-2 sm:grid-cols-3 md:grid-cols-6"
+                }`}
+              >
+                {infoCells.map(([label, value]) => (
+                  <div key={label} className="bg-dark-800 px-4 py-3 flex flex-col card-interactive">
+                    <span className="text-[10px] text-dark-300 uppercase tracking-widest mb-1">{label}</span>
+                    <span
+                      title={String(value)}
+                      className={`text-sm text-dark-50 font-medium truncate ${
+                        label === "Temperature" && system.cpu_temp != null ? tempColor(system.cpu_temp) : ""
+                      }`}
+                    >
+                      {value}
+                    </span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>}
+            );
+          })()}
 
           {/* Resource Metrics — 3 column. Host CPU/memory/disk: admin-only data. */}
           {system && isVisible("metrics") && <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6 stagger-children">
             {[
-              { label: "CPU Usage", pct: system.cpu_usage, type: "cpu" as const, detail: `${system.cpu_count} cores${system.load_avg_1 !== undefined ? ` · Load ${system.load_avg_1?.toFixed(2)}` : ""}`,
-                icon: <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><rect x="6" y="6" width="12" height="12" rx="1" /><path d="M9 1v4m6-4v4M9 19v4m6-4v4M1 9h4m-4 6h4M19 9h4m-4 6h4" strokeLinecap="round" /></svg> },
-              { label: "Memory", pct: system.mem_usage_pct, type: "mem" as const, detail: `${(system.mem_used_mb / 1024).toFixed(1)} / ${(system.mem_total_mb / 1024).toFixed(1)} GB${system.swap_total_mb > 0 ? ` · Swap ${(system.swap_used_mb / 1024).toFixed(1)}G` : ""}`,
-                icon: <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><rect x="3" y="4" width="18" height="16" rx="1" /><path d="M7 4v3m4-3v3m4-3v3M3 10h18" strokeLinecap="round" /></svg> },
-              { label: "Disk", pct: system.disk_usage_pct, type: "disk" as const, detail: `${system.disk_used_gb.toFixed(0)} / ${system.disk_total_gb.toFixed(0)} GB · ${(system.disk_total_gb - system.disk_used_gb).toFixed(0)} GB free${dockerDiskUsage ? ` · Images: ${dockerDiskUsage}` : ""}`,
-                icon: <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M21.75 17.25v-.228a4.5 4.5 0 0 0-.12-1.03l-2.268-9.64a3.375 3.375 0 0 0-3.285-2.602H7.923a3.375 3.375 0 0 0-3.285 2.602l-2.268 9.64a4.5 4.5 0 0 0-.12 1.03v.228m19.5 0a3 3 0 0 1-3 3H5.25a3 3 0 0 1-3-3m19.5 0a3 3 0 0 0-3-3H5.25a3 3 0 0 0-3 3m16.5 0h.008v.008h-.008v-.008Zm-3 0h.008v.008h-.008v-.008Z" /></svg> },
-            ].map(({ label, pct, type, detail, icon }) => (
-              <div key={label} className="border border-dark-600 bg-dark-800 rounded-lg p-5 relative overflow-hidden shadow-lg shadow-black/10 elevation-1">
-                <div className={`absolute inset-0 opacity-[0.03] ${pct < 60 ? "bg-dark-50" : pct < 85 ? "bg-warn-500" : "bg-danger-500"}`} />
+              {
+                label: "CPU Usage",
+                pct: system.cpu_usage,
+                type: "cpu" as const,
+                detail: `${system.cpu_count} cores${!desktop && system.load_avg_1 !== undefined ? ` · Load ${system.load_avg_1?.toFixed(2)}` : ""}`,
+                tip: {
+                  description: "Live host processor utilization across all logical cores.",
+                  items: ["Healthy: below 60%", "Elevated: 60%–85%", "High load: above 85%"],
+                  ctaLabel: "Open Host Health",
+                  ctaTo: "/system?tab=health",
+                },
+                icon: <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><rect x="6" y="6" width="12" height="12" rx="1" /><path d="M9 1v4m6-4v4M9 19v4m6-4v4M1 9h4m-4 6h4M19 9h4m-4 6h4" strokeLinecap="round" /></svg>,
+              },
+              {
+                label: "Memory",
+                pct: system.mem_usage_pct,
+                type: "mem" as const,
+                detail: `${(system.mem_used_mb / 1024).toFixed(1)} / ${(system.mem_total_mb / 1024).toFixed(1)} GB${system.swap_total_mb > 0 ? ` · Swap ${(system.swap_used_mb / 1024).toFixed(1)}G` : ""}`,
+                tip: {
+                  description: "Active system RAM consumed by local PHP workers, databases, and host applications.",
+                  items: ["Healthy: below 60%", "Elevated: 60%–85%", "Pressure: above 85%"],
+                  ctaLabel: "Open Host Health",
+                  ctaTo: "/system?tab=health",
+                },
+                icon: <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><rect x="3" y="4" width="18" height="16" rx="1" /><path d="M7 4v3m4-3v3m4-3v3M3 10h18" strokeLinecap="round" /></svg>,
+              },
+              {
+                label: "Disk",
+                pct: system.disk_usage_pct,
+                type: "disk" as const,
+                detail: `${system.disk_used_gb.toFixed(0)} / ${system.disk_total_gb.toFixed(0)} GB · ${(system.disk_total_gb - system.disk_used_gb).toFixed(0)} GB free${!desktop && dockerDiskUsage ? ` · Images: ${dockerDiskUsage}` : ""}`,
+                tip: {
+                  description: desktop
+                    ? "Primary drive usage. Use Storage & Cache Cleanup in Settings to reclaim logs, downloads, and old backups."
+                    : "Root filesystem usage across websites, databases, backups, and Docker images.",
+                  items: ["Healthy: below 75%", "Warning: 75%–90%", "Critical: above 90%"],
+                  ctaLabel: desktop ? "Open Storage Cleanup" : "Open Host Health",
+                  ctaTo: desktop ? "/settings?tab=general" : "/system?tab=health",
+                },
+                icon: <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M21.75 17.25v-.228a4.5 4.5 0 0 0-.12-1.03l-2.268-9.64a3.375 3.375 0 0 0-3.285-2.602H7.923a3.375 3.375 0 0 0-3.285 2.602l-2.268 9.64a4.5 4.5 0 0 0-.12 1.03v.228m19.5 0a3 3 0 0 1-3 3H5.25a3 3 0 0 1-3-3m19.5 0a3 3 0 0 0-3-3H5.25a3 3 0 0 0-3 3m16.5 0h.008v.008h-.008v-.008Zm-3 0h.008v.008h-.008v-.008Z" /></svg>,
+              },
+            ].map(({ label, pct, type, detail, tip, icon }) => (
+              <div key={label} className="border border-dark-600 bg-dark-800 rounded-lg p-5 relative shadow-lg shadow-black/10 elevation-1">
+                <div className={`absolute inset-0 rounded-lg pointer-events-none opacity-[0.03] ${pct < 60 ? "bg-dark-50" : pct < 85 ? "bg-warn-500" : "bg-danger-500"}`} />
                 <div className="relative text-center">
                   <div className="flex items-center justify-center gap-1.5 text-dark-200 mb-1">
                     <span className="opacity-60">{icon}</span>
                     <span className="text-xs uppercase tracking-widest font-medium">{label}</span>
+                    <MetricInfoTip
+                      label={label}
+                      description={tip.description}
+                      items={tip.items}
+                      ctaLabel={tip.ctaLabel}
+                      ctaTo={tip.ctaTo}
+                    />
                   </div>
                   <div className={`text-5xl font-bold font-mono my-2 ${pctColor(pct)}`}>
                     <CountUp value={pct} /><span className="text-xl text-dark-300 ml-0.5">%</span>
@@ -1329,8 +1404,8 @@ export default function Dashboard() {
 
           {/* Disk I/O moved into stat bar below */}
 
-          {/* Historical Charts */}
-          {isVisible("charts") && metricsHistory.length >= 2 && (
+          {/* Historical Charts (Cloud only) */}
+          {!desktop && isVisible("charts") && metricsHistory.length >= 2 && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6 animate-fade-up">
               {[
                 { label: "CPU", data: metricsHistory.map(p => p.cpu), color: "var(--color-rust-500)" },
@@ -1384,7 +1459,16 @@ export default function Dashboard() {
                 <Link to={isAdmin ? "/security?tab=diagnostics" : "/monitoring"} title={isAdmin ? "View system diagnostics that drive this score" : "View the alerts and certificates behind this score"} className={`px-4 py-3 flex flex-col card-interactive ${
                   intel.health_score < 60 ? "bg-danger-500/5" : "bg-dark-800"
                 }`}>
-                  <span className="text-[10px] text-dark-300 uppercase tracking-widest mb-1">Health</span>
+                  <span className="text-[10px] text-dark-300 uppercase tracking-widest mb-1 inline-flex items-center gap-1">
+                    Health
+                    <MetricInfoTip
+                      label="Server Health Score"
+                      description="Composite score derived from live diagnostics, active firing alerts, SSL certificate status, and backup freshness."
+                      items={["90+ (A): All core checks healthy", "75–89 (B): Minor advisories", "Below 60: Immediate attention needed"]}
+                      ctaLabel={isAdmin ? "View Diagnostics" : "View Monitoring"}
+                      ctaTo={isAdmin ? "/security?tab=diagnostics" : "/monitoring"}
+                    />
+                  </span>
                   <span className={`text-sm font-bold ${
                     intel.health_score >= 90 ? "text-rust-400" :
                     intel.health_score >= 75 ? "text-accent-400" :
@@ -1470,11 +1554,17 @@ export default function Dashboard() {
             {isAdmin && (
               <Link to="/mail" className="bg-dark-800 px-4 py-3 flex flex-col card-interactive hover:bg-dark-750 transition-colors">
                 <span className="text-[10px] text-dark-300 uppercase tracking-widest mb-1">
-                  {desktop ? "Local Mail" : "Mail Queue"}
+                  {desktop ? "Local Inbox" : "Mail Queue"}
                 </span>
                 <span className={`text-sm font-medium ${(mailQueue ?? 0) > 0 ? "text-warn-400" : "text-dark-50"}`}>
                   {mailQueue ?? 0} <span className="text-[10px] text-dark-400">{desktop ? "captured" : "messages"}</span>
                 </span>
+              </Link>
+            )}
+            {desktop && (
+              <Link to="/system?tab=updates" className="bg-dark-800 px-4 py-3 flex flex-col card-interactive hover:bg-dark-750 transition-colors">
+                <span className="text-[10px] text-dark-300 uppercase tracking-widest mb-1">Runtimes</span>
+                <span className="text-sm font-medium text-accent-300">Check updates &rarr;</span>
               </Link>
             )}
           </div>}
@@ -1497,7 +1587,7 @@ export default function Dashboard() {
               was fully built and hardened (v2.185.0/v2.188.0) but had zero frontend
               caller; a single-server install has nothing this adds over the rest of
               the page, so it only renders once there's an actual fleet to show. */}
-          {isAdmin && isVisible("fleet") && fleetOverview && fleetOverview.servers.length > 1 && (
+          {!desktop && isAdmin && isVisible("fleet") && fleetOverview && fleetOverview.servers.length > 1 && (
             <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mb-6">
               <div className="px-4 py-2.5 border-b border-dark-600 flex justify-between items-center">
                 <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Fleet Health</h3>
@@ -1577,7 +1667,7 @@ export default function Dashboard() {
               above) it renders for every role, not just admins. GET
               /api/dashboard/timeline was fully built and hardened but had zero
               frontend caller. */}
-          {isVisible("timeline") && timeline.length > 0 && (
+          {!desktop && isVisible("timeline") && timeline.length > 0 && (
             <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mb-6">
               <div className="px-4 py-2.5 border-b border-dark-600 flex justify-between items-center">
                 <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Timeline</h3>
@@ -1609,7 +1699,7 @@ export default function Dashboard() {
               full-width siblings when SSL has nothing to show beside it). */}
           {intel && (() => {
             const showIssues = isVisible("issues") && intel.top_issues.length > 0;
-            const showSsl = isVisible("ssl_countdown") && intel.ssl_countdowns.length > 0;
+            const showSsl = !desktop && isVisible("ssl_countdown") && intel.ssl_countdowns.length > 0;
             if (!showIssues && !showSsl) return null;
             const solo = showIssues !== showSsl;
             return (
@@ -1759,7 +1849,8 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* Network & Processes */}
+          {/* Network & Processes (Cloud only) */}
+          {!desktop && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Network I/O */}
             {isVisible("network") && network.length > 0 && (
@@ -1837,6 +1928,7 @@ export default function Dashboard() {
               </div>
             )}
           </div>
+          )}
         </>
       )}
     </div>

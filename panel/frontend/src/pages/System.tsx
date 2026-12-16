@@ -5,6 +5,7 @@ import { api } from "../api";
 import { isDesktopApp } from "../utils/desktop";
 import { formatUptime as formatUptimeShared } from "../utils/format";
 import Tabs from "../components/Tabs";
+import { MetricInfoTip } from "../components/FieldHelp";
 import UpdatesContent from "./Updates";
 import ComponentsUpdatePanel from "../components/ComponentsUpdatePanel";
 
@@ -61,7 +62,7 @@ export default function System() {
       />
       {!desktop && tab === "updates" && <UpdatesContent />}
       {desktop && tab === "updates" && <ComponentsUpdatePanel />}
-      {tab === "health" && <HealthContent />}
+      {tab === "health" && <HealthContent desktop={desktop} onOpenUpdates={() => selectTab("updates")} />}
     </div>
   );
 }
@@ -128,25 +129,38 @@ interface GpuInfoData {
 const formatUptime = (secs: number) =>
   formatUptimeShared(secs, { includeMinutesWithDays: true });
 
-function HealthContent() {
+function HealthContent({ desktop, onOpenUpdates }: { desktop: boolean; onOpenUpdates: () => void }) {
   const [health, setHealth] = useState<HealthData | null>(null);
   const [sysInfo, setSysInfo] = useState<SystemInfoData | null>(null);
   const [gpuInfo, setGpuInfo] = useState<GpuInfoData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
+  const loadHealth = (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    setError("");
     Promise.all([
       api.get<HealthData>("/health").catch(() => null),
       api.get<SystemInfoData>("/system/info").catch(() => null),
-      api.get<GpuInfoData>("/apps/gpu-info").catch(() => null),
-    ]).then(([h, s, g]) => {
-      if (h) setHealth(h);
-      if (s) setSysInfo(s);
-      if (g) setGpuInfo(g);
-      if (!h && !s) setError("Failed to fetch health data");
-    }).finally(() => setLoading(false));
-  }, []);
+      desktop ? Promise.resolve(null) : api.get<GpuInfoData>("/apps/gpu-info").catch(() => null),
+    ])
+      .then(([h, s, g]) => {
+        if (h) setHealth(h);
+        if (s) setSysInfo(s);
+        if (g) setGpuInfo(g);
+        if (!h && !s) setError("Failed to fetch health data");
+      })
+      .finally(() => {
+        setLoading(false);
+        setRefreshing(false);
+      });
+  };
+
+  useEffect(() => {
+    loadHealth(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [desktop]);
 
   if (loading) {
     return (
@@ -160,79 +174,174 @@ function HealthContent() {
 
   if (error) {
     return (
-      <div className="bg-dark-800 rounded-lg border border-danger-500/30 p-5">
+      <div className="bg-dark-800 rounded-lg border border-danger-500/30 p-5 flex items-center justify-between gap-4">
         <p className="text-sm text-danger-400">{error}</p>
+        <button
+          type="button"
+          onClick={() => loadHealth(true)}
+          className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium"
+        >
+          Retry
+        </button>
       </div>
     );
   }
 
-  const cards: { label: string; value: string; sub?: string; color?: string }[] = [];
+  const summaryCards: { label: string; value: string; sub?: string; color?: string }[] = [];
 
   if (health) {
-    cards.push({
-      label: "API Status",
+    summaryCards.push({
+      label: "Engine Status",
       value: health.status === "ok" ? "Healthy" : "Degraded",
       sub: health.service,
       color: health.status === "ok" ? "text-rust-400" : "text-warn-400",
     });
-    cards.push({
+    summaryCards.push({
       label: "Version",
-      value: health.version,
+      value: health.version.startsWith("v") ? health.version : `v${health.version}`,
+      sub: desktop ? "DockPanel Desktop" : "DockPanel Server",
     });
-    cards.push({
+    summaryCards.push({
       label: "Database",
       value: health.db === "unreachable" ? "Unreachable" : "Connected",
+      sub: desktop ? "Local SQLite / MariaDB" : "PostgreSQL",
       color: health.db === "unreachable" ? "text-danger-400" : "text-rust-400",
     });
   }
 
   if (sysInfo) {
-    cards.push({
+    summaryCards.push({
       label: "Hostname",
       value: sysInfo.hostname,
       sub: sysInfo.os,
     });
-    cards.push({
+    summaryCards.push({
       label: "Uptime",
       value: formatUptime(sysInfo.uptime_secs),
-    });
-    cards.push({
-      label: "CPU",
-      value: `${sysInfo.cpu_usage.toFixed(1)}%`,
-      sub: `${sysInfo.cpu_count} cores \u00b7 load ${sysInfo.load_avg_1.toFixed(2)}`,
-      color: sysInfo.cpu_usage > 90 ? "text-danger-400" : sysInfo.cpu_usage > 70 ? "text-warn-400" : "text-rust-400",
-    });
-    cards.push({
-      label: "Memory",
-      value: `${sysInfo.mem_usage_pct.toFixed(1)}%`,
-      sub: `${sysInfo.mem_used_mb.toLocaleString()} / ${sysInfo.mem_total_mb.toLocaleString()} MB`,
-      color: sysInfo.mem_usage_pct > 90 ? "text-danger-400" : sysInfo.mem_usage_pct > 70 ? "text-warn-400" : "text-rust-400",
-    });
-    cards.push({
-      label: "Disk",
-      value: `${sysInfo.disk_usage_pct.toFixed(1)}%`,
-      sub: `${sysInfo.disk_used_gb.toFixed(1)} / ${sysInfo.disk_total_gb.toFixed(1)} GB`,
-      color: sysInfo.disk_usage_pct > 90 ? "text-danger-400" : sysInfo.disk_usage_pct > 80 ? "text-warn-400" : "text-rust-400",
-    });
-    cards.push({
-      label: "Processes",
-      value: String(sysInfo.process_count),
+      sub: `${sysInfo.process_count} running processes`,
     });
   }
 
+  const resourceGauges = sysInfo
+    ? [
+        {
+          label: "CPU Utilization",
+          pct: sysInfo.cpu_usage,
+          sub: `${sysInfo.cpu_count} cores${!desktop ? ` · load ${sysInfo.load_avg_1.toFixed(2)}` : ""}`,
+          detail: sysInfo.cpu_model,
+          warnAt: 70,
+          critAt: 90,
+          description: "Live processor usage across all logical CPU cores.",
+          items: ["Healthy: < 70%", "Elevated: 70%–90%", "High load: > 90%"],
+        },
+        {
+          label: "Memory Usage",
+          pct: sysInfo.mem_usage_pct,
+          sub: `${sysInfo.mem_used_mb.toLocaleString()} / ${sysInfo.mem_total_mb.toLocaleString()} MB`,
+          detail: `${Math.max(0, sysInfo.mem_total_mb - sysInfo.mem_used_mb).toLocaleString()} MB available`,
+          warnAt: 70,
+          critAt: 90,
+          description: "Active system RAM currently allocated by host processes and local services.",
+          items: ["Healthy: < 70%", "Elevated: 70%–90%", "Memory pressure: > 90%"],
+        },
+        {
+          label: "Disk Usage",
+          pct: sysInfo.disk_usage_pct,
+          sub: `${sysInfo.disk_used_gb.toFixed(1)} / ${sysInfo.disk_total_gb.toFixed(1)} GB`,
+          detail: `${Math.max(0, sysInfo.disk_total_gb - sysInfo.disk_used_gb).toFixed(1)} GB free`,
+          warnAt: 80,
+          critAt: 90,
+          description: desktop
+            ? "Primary drive usage. Reclaim cached downloads, logs, and old backups in Settings."
+            : "Root filesystem capacity used by sites, databases, logs, and container images.",
+          items: ["Healthy: < 80%", "Warning: 80%–90%", "Critical: > 90%"],
+          ctaLabel: desktop ? "Open Storage Cleanup" : undefined,
+          ctaTo: desktop ? "/settings?tab=general" : undefined,
+        },
+      ]
+    : [];
+
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {cards.map((c) => (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-xs font-mono uppercase tracking-widest text-dark-300">Host Telemetry</h2>
+          <MetricInfoTip
+            label="Host Health Telemetry"
+            description="Live snapshot of the local engine, database connectivity, and host CPU, memory, and disk utilization."
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          {desktop && (
+            <button
+              type="button"
+              onClick={onOpenUpdates}
+              className="px-3 py-1.5 bg-dark-800 hover:bg-dark-700 border border-dark-600 text-dark-100 rounded-lg text-xs font-medium"
+            >
+              Components &amp; Updates &rarr;
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => loadHealth(true)}
+            className="px-3 py-1.5 bg-dark-800 hover:bg-dark-700 border border-dark-600 text-dark-200 rounded-lg text-xs font-medium disabled:opacity-50"
+          >
+            {refreshing ? "Refreshing..." : "Refresh"}
+          </button>
+        </div>
+      </div>
+
+      {/* Resource Gauges with Visual Progress Bars */}
+      {resourceGauges.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {resourceGauges.map((g) => {
+            const pct = Math.max(0, Math.min(100, g.pct));
+            const tone = pct > g.critAt ? "danger" : pct > g.warnAt ? "warn" : "ok";
+            const textTone =
+              tone === "danger" ? "text-danger-400" : tone === "warn" ? "text-warn-400" : "text-rust-400";
+            const barTone =
+              tone === "danger" ? "bg-danger-500" : tone === "warn" ? "bg-warn-500" : "bg-rust-500";
+            return (
+              <div key={g.label} className="bg-dark-800 rounded-lg border border-dark-600 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs text-dark-300 font-mono uppercase tracking-wider">{g.label}</span>
+                    <MetricInfoTip
+                      label={g.label}
+                      description={g.description}
+                      items={g.items}
+                      ctaLabel={g.ctaLabel}
+                      ctaTo={g.ctaTo}
+                    />
+                  </div>
+                  <span className={`text-lg font-bold font-mono ${textTone}`}>{pct.toFixed(1)}%</span>
+                </div>
+                <div className="h-2 bg-dark-700 rounded-full overflow-hidden">
+                  <div className={`h-full rounded-full transition-all duration-300 ${barTone}`} style={{ width: `${pct}%` }} />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-xs text-dark-300">
+                  <span className="truncate">{g.sub}</span>
+                  <span className="text-[11px] text-dark-400 truncate max-w-[50%]" title={g.detail}>{g.detail}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Runtime & Host Summary */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        {summaryCards.map((c) => (
           <div key={c.label} className="bg-dark-800 rounded-lg border border-dark-600 p-4">
-            <p className="text-xs text-dark-400 font-mono uppercase tracking-wider mb-1">{c.label}</p>
-            <p className={`text-lg font-semibold ${c.color || "text-dark-50"}`}>{c.value}</p>
-            {c.sub && <p className="text-xs text-dark-400 mt-0.5 truncate">{c.sub}</p>}
+            <p className="text-[11px] text-dark-400 font-mono uppercase tracking-wider mb-1">{c.label}</p>
+            <p className={`text-base font-semibold truncate ${c.color || "text-dark-50"}`} title={c.value}>{c.value}</p>
+            {c.sub && <p className="text-xs text-dark-400 mt-0.5 truncate" title={c.sub}>{c.sub}</p>}
           </div>
         ))}
       </div>
 
-      {gpuInfo && gpuInfo.available && gpuInfo.gpus.length > 0 && (
+      {!desktop && gpuInfo && gpuInfo.available && gpuInfo.gpus.length > 0 && (
         <GpuMonitor gpuInfo={gpuInfo} />
       )}
     </div>
