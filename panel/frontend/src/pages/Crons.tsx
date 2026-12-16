@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
 import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
+import type { SiteSummary as Site } from "../types/site";
 
 interface Cron {
   id: string;
@@ -15,12 +16,6 @@ interface Cron {
   last_status: string | null;
   last_output: string | null;
   created_at: string;
-}
-
-interface Site {
-  id: string;
-  domain: string;
-  php_preset?: string | null;
 }
 
 const PRESETS = [

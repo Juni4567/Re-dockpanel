@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useCallback, FormEvent, ChangeEvent, lazy, Suspense } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError, withDesktopToken } from "../api";
-import { formatDate } from "../utils/format";
+import { formatBytes, formatDate } from "../utils/format";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import type { SiteSummary as Site } from "../types/site";
 import { useAuth } from "../context/AuthContext";
 import { isDesktopApp, deriveDbNameFromDomain } from "../utils/desktop";
 import ConfirmDialog from "../components/ConfirmDialog";
@@ -10,11 +12,6 @@ import { showGlobalNotification } from "../context/NotificationContext";
 
 const DatabaseMaintenanceTab = lazy(() => import("../components/DatabaseMaintenanceTab"));
 const DatabaseCleanupModal = lazy(() => import("../components/DatabaseCleanupModal"));
-
-interface Site {
-  id: string;
-  domain: string;
-}
 
 // A Docker Stack a database can be provisioned against instead of a Site
 // (GH #64: standalone DB provisioning for Docker Apps). Stacks are admin-only
@@ -77,13 +74,6 @@ interface DumpFile {
 interface SchemaOverview {
   tables?: QueryResult;
   foreign_keys?: QueryResult;
-}
-
-function formatBytes(n: number): string {
-  if (n >= 1_073_741_824) return `${(n / 1_073_741_824).toFixed(1)} GB`;
-  if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)} MB`;
-  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${n} B`;
 }
 
 function AdvancedDatabaseManager({
@@ -2571,7 +2561,7 @@ export default function Databases() {
   const [credentialsId, setCredentialsId] = useState<string | null>(null);
   const [credentials, setCredentials] = useState<Credentials | null>(null);
   const [credentialsLoading, setCredentialsLoading] = useState(false);
-  const [copied, setCopied] = useState("");
+  const { copiedKey: copied, copy: copyToClipboard } = useCopyToClipboard();
   const [searchParams] = useSearchParams();
   const dbIdParam = searchParams.get("dbId") || "";
   const searchParam = searchParams.get("search") || "";
@@ -2744,12 +2734,6 @@ export default function Databases() {
     } finally {
       setResettingPw(null);
     }
-  };
-
-  const copyToClipboard = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(label);
-    setTimeout(() => setCopied(""), 2000);
   };
 
   const getSiteDomain = (siteId: string) =>

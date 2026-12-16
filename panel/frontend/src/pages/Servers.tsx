@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { api, ApiError } from "../api";
 import { useServer, type Server } from "../context/ServerContext";
 import ConfirmDialog from "../components/ConfirmDialog";
+import { formatUptime as formatUptimeShared, timeAgo } from "../utils/format";
 
 interface CreateForm {
   name: string;
@@ -121,22 +122,10 @@ export default function Servers() {
     }
   }, [editForm, refreshServers]);
 
-  const formatUptime = (secs: number | null) => {
-    if (!secs) return "-";
-    const days = Math.floor(secs / 86400);
-    const hours = Math.floor((secs % 86400) / 3600);
-    return days > 0 ? `${days}d ${hours}h` : `${hours}h`;
-  };
+  const formatUptime = (secs: number | null) =>
+    formatUptimeShared(secs, { fallback: "-" });
 
-  const relTime = (iso: string | null): string => {
-    if (!iso) return "never";
-    const secs = (Date.now() - new Date(iso).getTime()) / 1000;
-    if (secs < 0) return "just now";
-    if (secs < 60) return `${Math.round(secs)}s ago`;
-    if (secs < 3600) return `${Math.round(secs / 60)}m ago`;
-    if (secs < 86400) return `${(secs / 3600).toFixed(1)}h ago`;
-    return `${(secs / 86400).toFixed(1)}d ago`;
-  };
+  const relTime = (iso: string | null): string => timeAgo(iso, "never");
 
   return (
     <div>

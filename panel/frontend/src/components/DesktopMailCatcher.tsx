@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+import { formatBytes, formatDate } from "../utils/format";
 
 interface MailCatcherStatus {
   running: boolean;
@@ -48,16 +49,8 @@ interface CapturedEmailDetail {
   received_at: string;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 function formatTimestamp(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString();
+  return formatDate(iso, undefined, iso);
 }
 
 export default function DesktopMailCatcher() {

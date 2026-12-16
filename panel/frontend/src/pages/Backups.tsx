@@ -6,6 +6,7 @@ import { formatSize, formatDate } from "../utils/format";
 import { isDesktopApp } from "../utils/desktop";
 import ProvisionLog from "../components/ProvisionLog";
 import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
+import type { SiteSummary as Site } from "../types/site";
 
 interface Backup {
   id: string;
@@ -64,12 +65,6 @@ function backupContents(b: Backup): { label: string; complete: boolean; title: s
  *  error. `.label` is safe because it states a fact about the archive alone. */
 function restoreWarning(b: Backup): string {
   return `Unpacks ${backupContents(b).label.toLowerCase()} over the live site. Anything not in it stays as it is now.`;
-}
-
-interface Site {
-  id: string;
-  domain: string;
-  php_preset?: string | null;
 }
 
 interface BackupSchedule {

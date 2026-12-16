@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { formatDate as formatDateShared, timeAgo } from "../utils/format";
 
 interface StatusData {
   title: string;
@@ -44,19 +45,8 @@ const incStatusColors: Record<string, string> = {
   postmortem: "text-dark-400",
 };
 
-function formatDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleString(undefined, {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-  });
-}
-
-function timeAgo(dateStr: string): string {
-  const seconds = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
-  if (seconds < 60) return "just now";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  return `${Math.floor(seconds / 86400)}d ago`;
-}
+const formatDate = (dateStr: string) =>
+  formatDateShared(dateStr, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export default function PublicStatusPage() {
   const [data, setData] = useState<StatusData | null>(null);

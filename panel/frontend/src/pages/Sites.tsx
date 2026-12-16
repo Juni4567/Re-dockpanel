@@ -30,6 +30,7 @@ import { FRAMEWORK_PRESETS, resolveFrameworkPreset } from "../data/frameworkPres
 import { isDesktopApp, formatDesktopDomain, pickDefaultSourceUrl } from "../utils/desktop";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { useAuth } from "../context/AuthContext";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 
 const InstallWordPressModal = lazy(() => import("../components/InstallWordPressModal"));
 const LiveSyncModal = lazy(() => import("../components/LiveSyncModal"));
@@ -85,7 +86,7 @@ export default function Sites() {
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
   const [sortBy, setSortBy] = useState<"domain" | "created" | "disk" | "traffic">("domain");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
-  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
+  const { copiedKey: copiedDomain, copy: copyToClip } = useCopyToClipboard();
 
   // Admin all-sites view. Ownership is exclusive, so a site handed to a client
   // leaves the admin's own list entirely — this is how they find it again, and
@@ -180,9 +181,7 @@ export default function Sites() {
   const [backupRetention, setBackupRetention] = useState(7);
 
   const copyDomain = (d: string) => {
-    navigator.clipboard.writeText(d);
-    setCopiedDomain(d);
-    setTimeout(() => setCopiedDomain(null), 2000);
+    void copyToClip(d, d);
   };
 
   const getSiteExternalUrl = (site: Site) => {
@@ -593,13 +592,9 @@ export default function Sites() {
 
     if (hasDbToImport) {
       const ts = () => new Date().toTimeString().slice(0, 8);
-      const fmtSize = (bytes: number) =>
-        bytes < 1024 * 1024
-          ? `${Math.max(1, Math.round(bytes / 1024))} KB`
-          : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
       const dbFilename = opts.dbFile ? opts.dbFile.name : opts.localDbFile!.name;
       const dbBytes = opts.dbFile ? opts.dbFile.size : opts.localDbFile!.size_bytes;
-      const fileSizeLabel = fmtSize(dbBytes);
+      const fileSizeLabel = formatSize(dbBytes);
       const connectMsg = `[${ts()}] Folder: ${opts.folderPath || created.domain}\n[${ts()}] Registered ${created.domain} -> ${targetUrl}`;
       const initialUploadMsg = `[${ts()}] ${opts.dbFile ? `Reading ${dbFilename}` : `Using local file ${dbFilename}`} (${fileSizeLabel})...`;
 
@@ -719,11 +714,11 @@ export default function Sites() {
               const bucket = Math.floor(upPct / 25);
               if (bucket > lastLoggedBucket && upPct < 100) {
                 lastLoggedBucket = bucket;
-                uploadLog += `\n[${ts()}] Uploaded ${fmtSize(loaded)} / ${fmtSize(total)} (${upPct}%)`;
+                uploadLog += `\n[${ts()}] Uploaded ${formatSize(loaded)} / ${formatSize(total)} (${upPct}%)`;
               }
               updateUploadStep({
                 step: "upload",
-                label: `Uploading ${dbFilename}: ${fmtSize(loaded)} / ${fmtSize(total)} (${upPct}%)`,
+                label: `Uploading ${dbFilename}: ${formatSize(loaded)} / ${formatSize(total)} (${upPct}%)`,
                 status: "in_progress",
                 progress: combinedPct,
                 message: uploadLog,

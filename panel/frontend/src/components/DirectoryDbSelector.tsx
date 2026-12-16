@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { formatSize } from "../utils/format";
 
 export interface DetectedDbFile {
   name: string;
@@ -16,9 +17,7 @@ export interface DetectedDbFile {
 }
 
 export function formatDbBytesShort(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return formatSize(bytes);
 }
 
 interface DirectoryDbSelectorProps {

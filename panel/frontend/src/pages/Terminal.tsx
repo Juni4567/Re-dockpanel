@@ -7,11 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../api";
 import { UPLOAD_MAX_FILE_BYTES, uploadTooLargeMessage } from "../constants";
 import { useAuth } from "../context/AuthContext";
-
-interface Site {
-  id: string;
-  domain: string;
-}
+import type { SiteSummary as Site } from "../types/site";
 
 // ── Terminal themes ──
 //

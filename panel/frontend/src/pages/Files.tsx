@@ -6,6 +6,8 @@ import { UPLOAD_MAX_FILE_BYTES, uploadTooLargeMessage } from "../constants";
 import { showGlobalNotification } from "../context/NotificationContext";
 import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
 import ConfirmDialog from "../components/ConfirmDialog";
+import { formatDate as formatDateShared, formatSize as formatSizeShared } from "../utils/format";
+import type { SiteSummary as Site } from "../types/site";
 
 interface FileEntry {
   name: string;
@@ -32,29 +34,9 @@ interface TreeNode {
   loading?: boolean;
 }
 
-interface Site {
-  id: string;
-  domain: string;
-  php_preset?: string | null;
-  document_root?: string | null;
-}
-
-function formatSize(bytes: number): string {
-  if (bytes === 0) return "—";
-  const units = ["B", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  return `${(bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0)} ${units[i]}`;
-}
-
-function formatDate(iso: string): string {
-  if (!iso) return "—";
-  return new Date(iso).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+const formatSize = (bytes: number) => formatSizeShared(bytes, "—");
+const formatDate = (iso: string) =>
+  formatDateShared(iso, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 function isArchive(name: string): boolean {
   const lower = name.toLowerCase();

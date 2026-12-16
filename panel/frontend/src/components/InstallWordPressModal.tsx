@@ -1,9 +1,10 @@
-import { useState, useEffect, FormEvent } from "react";
-import { api } from "../api";
+import { useState, FormEvent } from "react";
 import { showGlobalNotification } from "../context/NotificationContext";
 import ProvisionLog from "./ProvisionLog";
-import { buildSiteExternalUrl } from "./PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
+import { generateStrongPassword } from "../utils/password";
+import { useDesktopPorts } from "../hooks/useDesktopPorts";
+import { wordpressApi } from "../services/wordpressApi";
 
 export interface InstallWordPressModalProps {
   isOpen: boolean;
@@ -14,12 +15,7 @@ export interface InstallWordPressModalProps {
 }
 
 export function generateRandomPassword(length = 16): string {
-  const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_=+";
-  let pass = "";
-  for (let i = 0; i < length; i++) {
-    pass += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return pass;
+  return generateStrongPassword(length);
 }
 
 export default function InstallWordPressModal({
@@ -38,27 +34,13 @@ export default function InstallWordPressModal({
   const [error, setError] = useState("");
   const [installId, setInstallId] = useState<string | null>(null);
   const [completed, setCompleted] = useState(false);
-  const [activePort, setActivePort] = useState<number>(80);
-  const [sslPort, setSslPort] = useState<number | null>(null);
   const [dbEngine, setDbEngine] = useState<"sqlite" | "mariadb">("sqlite");
   const desktop = isDesktopApp();
-
-  useEffect(() => {
-    if (!isOpen || !desktop) return;
-    api.get<{ active_port?: number; ssl_port?: number | null }>("/health")
-      .then((h) => {
-        if (h?.active_port) setActivePort(h.active_port);
-        if (typeof h?.ssl_port === "number") setSslPort(h.ssl_port);
-      })
-      .catch(() => {});
-  }, [isOpen, desktop]);
+  const { sslPort, buildSiteUrl } = useDesktopPorts(isOpen);
 
   if (!isOpen) return null;
 
-  const siteBaseUrl =
-    desktop && sslPort
-      ? buildSiteExternalUrl(domain, sslPort, true)
-      : buildSiteExternalUrl(domain, activePort, false);
+  const siteBaseUrl = buildSiteUrl(domain, Boolean(desktop && sslPort));
 
   const handleClose = () => {
     if (loading) return;
@@ -85,7 +67,7 @@ export default function InstallWordPressModal({
     setCompleted(false);
 
     try {
-      const res = await api.post<{ install_id?: string }>(`/sites/${siteId}/wordpress/install`, {
+      const res = await wordpressApi.install(siteId, {
         title: title.trim() || "My WordPress Site",
         admin_user: adminUser.trim(),
         admin_pass: adminPass,

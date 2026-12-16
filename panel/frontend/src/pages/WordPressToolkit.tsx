@@ -11,22 +11,14 @@ import {
   buildWpSiteUrl,
   formatSearchReplaceOutcome,
   normalizeSecurityChecks,
-  normalizeWpItems,
   type NormalizedSearchReplaceOutcome,
-  type NormalizedWpItem,
 } from "../utils/wordpress";
+import { WpFleetExtensionManager } from "../components/WpExtensionTable";
+import { useDesktopPorts } from "../hooks/useDesktopPorts";
+import { wordpressApi } from "../services/wordpressApi";
+import type { WpSiteSummary as WPSite } from "../types/site";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
-
-interface WPSite {
-  site_id: string;
-  domain: string;
-  wp_version: string;
-  ssl_enabled?: boolean;
-  update_available: boolean;
-  vulns: number;
-  critical_vulns: number;
-}
 
 interface SecurityItem {
   name: string;
@@ -103,9 +95,6 @@ interface HardenResult {
   message: string;
 }
 
-type WPPlugin = NormalizedWpItem;
-type WPTheme = NormalizedWpItem;
-
 // ─── Spinner ──────────────────────────────────────────────────────────────────
 
 function Spinner({ className = "w-4 h-4" }: { className?: string }) {
@@ -141,475 +130,6 @@ function SiteSelector({
         </option>
       ))}
     </select>
-  );
-}
-
-// ─── PluginsTab ───────────────────────────────────────────────────────────────
-
-function PluginsTab({ sites }: { sites: WPSite[] }) {
-  const [siteId, setSiteId] = useState(sites[0]?.site_id ?? "");
-  const [plugins, setPlugins] = useState<WPPlugin[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"all" | "active" | "inactive">("all");
-  const [confirmDelete, setConfirmDelete] = useState<WPPlugin | null>(null);
-
-  const fetchPlugins = useCallback(async (id: string) => {
-    if (!id) return;
-    setLoading(true);
-    try {
-      const data = await api.get<unknown>(`/sites/${id}/wordpress/plugins`);
-      setPlugins(normalizeWpItems(data));
-    } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to load plugins");
-      setPlugins([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (siteId) fetchPlugins(siteId);
-  }, [siteId, fetchPlugins]);
-
-  const siteDomain = sites.find((s) => s.site_id === siteId)?.domain;
-
-  const pluginAction = async (action: "activate" | "deactivate" | "update" | "delete", slug: string) => {
-    setActionLoading(`${action}:${slug}`);
-    try {
-      await api.post(`/sites/${siteId}/wordpress/plugin/${action}`, { name: slug });
-      showGlobalNotification("success", `Plugin '${slug}' ${action}d successfully`, "WordPress Plugin Action", undefined, {
-        category: "site",
-        target: siteDomain,
-        dedupeKey: `wp-plugin:${siteDomain || siteId}:${slug}`,
-      });
-      await fetchPlugins(siteId);
-    } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : `Failed to ${action} plugin`, "WordPress Plugin Action", undefined, {
-        category: "site",
-        target: siteDomain,
-      });
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const updateAll = async () => {
-    setActionLoading("update-all");
-    try {
-      await api.post(`/sites/${siteId}/wordpress/update/plugins`, {});
-      showGlobalNotification("success", "All plugins updated successfully", "WordPress Plugin Action", undefined, {
-        category: "site",
-        target: siteDomain,
-        dedupeKey: `wp-plugins-update-all:${siteDomain || siteId}`,
-      });
-      await fetchPlugins(siteId);
-    } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to update all plugins", "WordPress Plugin Action", undefined, {
-        category: "site",
-        target: siteDomain,
-      });
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const visible = plugins.filter((p) =>
-    filter === "all" ? true : filter === "active" ? p.status === "active" : p.status === "inactive"
-  );
-
-  const updatableCount = plugins.filter((p) => p.update_available).length;
-
-  return (
-    <div>
-      {/* Controls */}
-      <div className="flex flex-wrap items-center gap-3 mb-5">
-        <SiteSelector sites={sites} value={siteId} onChange={setSiteId} />
-        <button
-          onClick={() => fetchPlugins(siteId)}
-          disabled={!siteId || loading}
-          className="px-3 py-2 bg-dark-700 text-dark-100 rounded-lg text-sm font-medium hover:bg-dark-600 disabled:opacity-50 flex items-center gap-2 transition-colors"
-        >
-          {loading ? <Spinner /> : (
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
-            </svg>
-          )}
-          Refresh
-        </button>
-
-        {/* Filter */}
-        <div className="flex gap-1 ml-auto">
-          {(["all", "active", "inactive"] as const).map((f) => (
-            <button
-              key={f}
-              onClick={() => setFilter(f)}
-              className={`px-3 py-1.5 rounded text-xs font-medium font-mono capitalize transition-colors ${
-                filter === f
-                  ? "bg-rust-500 text-white"
-                  : "bg-dark-700 text-dark-300 hover:bg-dark-600"
-              }`}
-            >
-              {f}
-            </button>
-          ))}
-        </div>
-
-        {updatableCount > 0 && (
-          <button
-            onClick={updateAll}
-            disabled={actionLoading === "update-all"}
-            className="px-3 py-2 bg-warn-500 text-white rounded-lg text-sm font-medium hover:bg-warn-600 disabled:opacity-50 flex items-center gap-2 transition-colors"
-          >
-            {actionLoading === "update-all" ? <Spinner /> : null}
-            Update All Plugins ({updatableCount})
-          </button>
-        )}
-      </div>
-
-      {/* Table */}
-      {!siteId ? (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-10 text-center text-sm text-dark-300">
-          Select a site above to manage its plugins.
-        </div>
-      ) : loading ? (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-10 flex items-center justify-center gap-3 text-dark-300 text-sm">
-          <Spinner className="w-5 h-5" /> Loading plugins…
-        </div>
-      ) : visible.length === 0 ? (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-10 text-center text-sm text-dark-300">
-          No plugins found{filter !== "all" ? ` with status "${filter}"` : ""}.
-        </div>
-      ) : (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-dark-600">
-                <th className="px-4 py-3 text-left text-xs text-dark-300 font-mono uppercase tracking-widest font-medium">Status</th>
-                <th className="px-4 py-3 text-left text-xs text-dark-300 font-mono uppercase tracking-widest font-medium">Plugin</th>
-                <th className="px-4 py-3 text-left text-xs text-dark-300 font-mono uppercase tracking-widest font-medium hidden md:table-cell">Version</th>
-                <th className="px-4 py-3 text-left text-xs text-dark-300 font-mono uppercase tracking-widest font-medium hidden lg:table-cell">Author</th>
-                <th className="px-4 py-3 text-right text-xs text-dark-300 font-mono uppercase tracking-widest font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-dark-700">
-              {visible.map((plugin) => {
-                const isActing = actionLoading?.endsWith(`:${plugin.slug}`);
-                return (
-                  <tr key={plugin.slug} className="hover:bg-dark-700/40 transition-colors">
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded text-[10px] font-mono font-medium ${
-                          plugin.status === "active"
-                            ? "bg-rust-500/15 text-rust-400"
-                            : "bg-dark-600 text-dark-300"
-                        }`}
-                      >
-                        {plugin.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="text-dark-50 font-medium">{plugin.title || plugin.name}</div>
-                      {plugin.slug && plugin.slug !== plugin.title && (
-                        <div className="text-[11px] font-mono text-dark-400">{plugin.slug}</div>
-                      )}
-                      {plugin.description && (
-                        <div className="text-xs text-dark-400 mt-0.5 max-w-xs truncate">{plugin.description}</div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 hidden md:table-cell">
-                      <span className="font-mono text-xs text-dark-200">{plugin.version}</span>
-                      {plugin.update_available && plugin.latest_version && (
-                        <span className="ml-1.5 font-mono text-xs text-warn-400">→ {plugin.latest_version}</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 hidden lg:table-cell text-xs text-dark-300 font-mono">{plugin.author ?? "—"}</td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center justify-end gap-1.5">
-                        {/* Toggle active */}
-                        <button
-                          onClick={() => pluginAction(plugin.status === "active" ? "deactivate" : "activate", plugin.slug)}
-                          disabled={!!isActing}
-                          className="px-2.5 py-1 bg-dark-700 text-dark-100 rounded text-xs font-medium hover:bg-dark-600 disabled:opacity-50 transition-colors"
-                        >
-                          {isActing ? <Spinner className="w-3 h-3" /> : plugin.status === "active" ? "Deactivate" : "Activate"}
-                        </button>
-                        {/* Update */}
-                        {plugin.update_available && (
-                          <button
-                            onClick={() => pluginAction("update", plugin.slug)}
-                            disabled={!!isActing}
-                            className="px-2.5 py-1 bg-warn-500/15 text-warn-400 border border-warn-500/30 rounded text-xs font-medium hover:bg-warn-500/25 disabled:opacity-50 transition-colors"
-                          >
-                            {actionLoading === `update:${plugin.slug}` ? <Spinner className="w-3 h-3" /> : "Update"}
-                          </button>
-                        )}
-                        {/* Delete */}
-                        <button
-                          onClick={() => setConfirmDelete(plugin)}
-                          disabled={!!isActing}
-                          className="px-2.5 py-1 bg-danger-500/10 text-danger-400 border border-danger-500/20 rounded text-xs font-medium hover:bg-danger-500/20 disabled:opacity-50 transition-colors"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* Confirm Delete */}
-      {confirmDelete && (
-        <ConfirmDialog
-          title="Delete Plugin"
-          label={`Are you sure you want to delete "${confirmDelete.name}"? This will permanently remove the plugin files.`}
-          consequences={[
-            "Plugin files will be permanently deleted from the server.",
-            "Any functionality provided by this plugin will stop working immediately.",
-            "This action cannot be undone.",
-          ]}
-          confirmLabel="Delete Plugin"
-          onConfirm={async () => {
-            const slug = confirmDelete.slug;
-            setConfirmDelete(null);
-            await pluginAction("delete", slug);
-          }}
-          onCancel={() => setConfirmDelete(null)}
-        />
-      )}
-    </div>
-  );
-}
-
-// ─── ThemesTab ────────────────────────────────────────────────────────────────
-
-function ThemesTab({ sites }: { sites: WPSite[] }) {
-  const [siteId, setSiteId] = useState(sites[0]?.site_id ?? "");
-  const [themes, setThemes] = useState<WPTheme[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<WPTheme | null>(null);
-
-  const fetchThemes = useCallback(async (id: string) => {
-    if (!id) return;
-    setLoading(true);
-    try {
-      const data = await api.get<unknown>(`/sites/${id}/wordpress/themes`);
-      setThemes(normalizeWpItems(data));
-    } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to load themes");
-      setThemes([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (siteId) fetchThemes(siteId);
-  }, [siteId, fetchThemes]);
-
-  const siteDomain = sites.find((s) => s.site_id === siteId)?.domain;
-
-  const themeAction = async (action: "activate" | "deactivate" | "update" | "delete", slug: string) => {
-    setActionLoading(`${action}:${slug}`);
-    try {
-      const res = await api.post<{ message?: string }>(`/sites/${siteId}/wordpress/theme/${action}`, { name: slug });
-      showGlobalNotification("success", res?.message || `Theme '${slug}' ${action}d successfully`, "WordPress Theme Action", undefined, {
-        category: "site",
-        target: siteDomain,
-        dedupeKey: `wp-theme:${siteDomain || siteId}:${slug}`,
-      });
-      await fetchThemes(siteId);
-    } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : `Failed to ${action} theme`, "WordPress Theme Action", undefined, {
-        category: "site",
-        target: siteDomain,
-      });
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const updateAll = async () => {
-    setActionLoading("update-all");
-    try {
-      await api.post(`/sites/${siteId}/wordpress/update/themes`, {});
-      showGlobalNotification("success", "All themes updated successfully", "WordPress Theme Action", undefined, {
-        category: "site",
-        target: siteDomain,
-        dedupeKey: `wp-themes-update-all:${siteDomain || siteId}`,
-      });
-      await fetchThemes(siteId);
-    } catch (e) {
-      showGlobalNotification("error", e instanceof ApiError ? e.message : "Failed to update all themes", "WordPress Theme Action", undefined, {
-        category: "site",
-        target: siteDomain,
-      });
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const updatableCount = themes.filter((t) => t.update_available).length;
-
-  return (
-    <div>
-      {/* Controls */}
-      <div className="flex flex-wrap items-center gap-3 mb-5">
-        <SiteSelector sites={sites} value={siteId} onChange={setSiteId} />
-        <button
-          onClick={() => fetchThemes(siteId)}
-          disabled={!siteId || loading}
-          className="px-3 py-2 bg-dark-700 text-dark-100 rounded-lg text-sm font-medium hover:bg-dark-600 disabled:opacity-50 flex items-center gap-2 transition-colors"
-        >
-          {loading ? <Spinner /> : (
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
-            </svg>
-          )}
-          Refresh
-        </button>
-        {updatableCount > 0 && (
-          <button
-            onClick={updateAll}
-            disabled={actionLoading === "update-all"}
-            className="ml-auto px-3 py-2 bg-warn-500 text-white rounded-lg text-sm font-medium hover:bg-warn-600 disabled:opacity-50 flex items-center gap-2 transition-colors"
-          >
-            {actionLoading === "update-all" ? <Spinner /> : null}
-            Update All Themes ({updatableCount})
-          </button>
-        )}
-      </div>
-
-      {/* Table */}
-      {!siteId ? (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-10 text-center text-sm text-dark-300">
-          Select a site above to manage its themes.
-        </div>
-      ) : loading ? (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-10 flex items-center justify-center gap-3 text-dark-300 text-sm">
-          <Spinner className="w-5 h-5" /> Loading themes…
-        </div>
-      ) : themes.length === 0 ? (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-10 text-center text-sm text-dark-300">
-          No themes found.
-        </div>
-      ) : (
-        <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-dark-600">
-                <th className="px-4 py-3 text-left text-xs text-dark-300 font-mono uppercase tracking-widest font-medium">Status</th>
-                <th className="px-4 py-3 text-left text-xs text-dark-300 font-mono uppercase tracking-widest font-medium">Theme</th>
-                <th className="px-4 py-3 text-left text-xs text-dark-300 font-mono uppercase tracking-widest font-medium hidden md:table-cell">Version</th>
-                <th className="px-4 py-3 text-left text-xs text-dark-300 font-mono uppercase tracking-widest font-medium hidden lg:table-cell">Author</th>
-                <th className="px-4 py-3 text-right text-xs text-dark-300 font-mono uppercase tracking-widest font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-dark-700">
-              {themes.map((theme) => {
-                const isActing = actionLoading?.endsWith(`:${theme.slug}`);
-                const isActive = theme.status === "active";
-                return (
-                  <tr key={theme.slug} className="hover:bg-dark-700/40 transition-colors">
-                    <td className="px-4 py-3">
-                      {isActive ? (
-                        <span className="inline-flex px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-rust-500/15 text-rust-400">
-                          active
-                        </span>
-                      ) : (
-                        <span className="inline-flex px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-dark-600 text-dark-300">
-                          inactive
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="text-dark-50 font-medium">{theme.title || theme.name}</div>
-                      {theme.slug && theme.slug !== theme.title && (
-                        <div className="text-[11px] font-mono text-dark-400">{theme.slug}</div>
-                      )}
-                      {theme.description && (
-                        <div className="text-xs text-dark-400 mt-0.5 max-w-xs truncate">{theme.description}</div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 hidden md:table-cell">
-                      <span className="font-mono text-xs text-dark-200">{theme.version}</span>
-                      {theme.update_available && theme.latest_version && (
-                        <span className="ml-1.5 font-mono text-xs text-warn-400">→ {theme.latest_version}</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 hidden lg:table-cell text-xs text-dark-300 font-mono">{theme.author ?? "—"}</td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center justify-end gap-1.5">
-                        {!isActive ? (
-                          <button
-                            onClick={() => themeAction("activate", theme.slug)}
-                            disabled={!!isActing}
-                            className="px-2.5 py-1 bg-dark-700 text-dark-100 rounded text-xs font-medium hover:bg-dark-600 disabled:opacity-50 transition-colors"
-                          >
-                            {actionLoading === `activate:${theme.slug}` ? <Spinner className="w-3 h-3" /> : "Activate"}
-                          </button>
-                        ) : themes.length > 1 ? (
-                          <button
-                            onClick={() => themeAction("deactivate", theme.slug)}
-                            disabled={!!isActing}
-                            title="Switch away from active theme directly in the database"
-                            className="px-2.5 py-1 bg-dark-700 text-dark-100 rounded text-xs font-medium hover:bg-dark-600 disabled:opacity-50 transition-colors"
-                          >
-                            {actionLoading === `deactivate:${theme.slug}` ? <Spinner className="w-3 h-3" /> : "Disable"}
-                          </button>
-                        ) : null}
-                        {theme.update_available && (
-                          <button
-                            onClick={() => themeAction("update", theme.slug)}
-                            disabled={!!isActing}
-                            className="px-2.5 py-1 bg-warn-500/15 text-warn-400 border border-warn-500/30 rounded text-xs font-medium hover:bg-warn-500/25 disabled:opacity-50 transition-colors"
-                          >
-                            {actionLoading === `update:${theme.slug}` ? <Spinner className="w-3 h-3" /> : "Update"}
-                          </button>
-                        )}
-                        <button
-                          onClick={() => setConfirmDelete(theme)}
-                          disabled={!!isActing || isActive}
-                          title={isActive ? "Cannot delete the active theme" : "Delete theme"}
-                          className="px-2.5 py-1 bg-danger-500/10 text-danger-400 border border-danger-500/20 rounded text-xs font-medium hover:bg-danger-500/20 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* Confirm Delete */}
-      {confirmDelete && (
-        <ConfirmDialog
-          title="Delete Theme"
-          label={`Are you sure you want to delete "${confirmDelete.name}"? This will permanently remove the theme files.`}
-          consequences={[
-            "Theme files will be permanently deleted from the server.",
-            "If this theme is a parent theme for another theme, that child theme may break.",
-            "This action cannot be undone.",
-          ]}
-          confirmLabel="Delete Theme"
-          onConfirm={async () => {
-            const slug = confirmDelete.slug;
-            setConfirmDelete(null);
-            await themeAction("delete", slug);
-          }}
-          onCancel={() => setConfirmDelete(null)}
-        />
-      )}
-    </div>
   );
 }
 
@@ -1121,19 +641,7 @@ export default function WordPressToolkit() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const desktop = isDesktopApp();
-  const [activePort, setActivePort] = useState<number>(80);
-  const [sslPort, setSslPort] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (!desktop) return;
-    api
-      .get<{ active_port?: number; ssl_port?: number | null }>("/health")
-      .then((h) => {
-        if (h?.active_port) setActivePort(h.active_port);
-        if (typeof h?.ssl_port === "number") setSslPort(h.ssl_port);
-      })
-      .catch(() => {});
-  }, [desktop]);
+  const { activePort, sslPort } = useDesktopPorts(true);
 
   const siteUrl = (site: WPSite) =>
     buildWpSiteUrl(site.domain, {
@@ -1146,8 +654,8 @@ export default function WordPressToolkit() {
   const handleSsoLogin = async (site: WPSite) => {
     setSsoLoading(site.site_id);
     try {
-      const res = await api.post<{ login_url?: string }>(`/sites/${site.site_id}/wordpress/sso-login`, {});
-      const targetUrl = res?.login_url || `${siteUrl(site)}/wp-admin/`;
+      const res = await wordpressApi.ssoLogin(site.site_id);
+      const targetUrl = res?.login_url || res?.url || `${siteUrl(site)}/wp-admin/`;
       window.open(targetUrl, "_blank", "noopener,noreferrer");
     } catch (e) {
       showGlobalNotification("warn", e instanceof ApiError ? e.message : "SSO unavailable; opening wp-admin");
@@ -1845,10 +1353,10 @@ export default function WordPressToolkit() {
       )}
 
       {/* Plugins Tab */}
-      {tab === "plugins" && sites.length > 0 && <PluginsTab sites={sites} />}
+      {tab === "plugins" && sites.length > 0 && <WpFleetExtensionManager kind="plugin" sites={sites} />}
 
       {/* Themes Tab */}
-      {tab === "themes" && sites.length > 0 && <ThemesTab sites={sites} />}
+      {tab === "themes" && sites.length > 0 && <WpFleetExtensionManager kind="theme" sites={sites} />}
 
       {/* Tools Tab */}
       {tab === "tools" && sites.length > 0 && <ToolsTab sites={sites} />}

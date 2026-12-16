@@ -1,7 +1,7 @@
 import { useState, useEffect, Fragment } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { formatDate } from "../utils/format";
+import { formatDate, safeHttpsUrl as safeHttpUrl } from "../utils/format";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
 interface TelemetryEvent {
@@ -200,11 +200,6 @@ function FieldDiffTable({ fields }: { fields: FieldDiff[] }) {
       </table>
     </div>
   );
-}
-
-function safeHttpUrl(url: string | undefined): string | null {
-  if (!url) return null;
-  return /^https:\/\/[a-z0-9.-]+\//i.test(url) ? url : null;
 }
 
 const EVENT_TYPE_COLORS: Record<string, string> = {

@@ -3,6 +3,7 @@ import { Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api";
 import { isDesktopApp } from "../utils/desktop";
+import { formatUptime as formatUptimeShared } from "../utils/format";
 import UpdatesContent from "./Updates";
 
 export default function System() {
@@ -93,14 +94,8 @@ interface GpuInfoData {
   processes: GpuProcess[];
 }
 
-function formatUptime(secs: number): string {
-  const days = Math.floor(secs / 86400);
-  const hours = Math.floor((secs % 86400) / 3600);
-  const mins = Math.floor((secs % 3600) / 60);
-  if (days > 0) return `${days}d ${hours}h ${mins}m`;
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${mins}m`;
-}
+const formatUptime = (secs: number) =>
+  formatUptimeShared(secs, { includeMinutesWithDays: true });
 
 function HealthContent() {
   const [health, setHealth] = useState<HealthData | null>(null);

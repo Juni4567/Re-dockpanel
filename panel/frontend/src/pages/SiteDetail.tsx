@@ -15,6 +15,8 @@ import { useAuth } from "../context/AuthContext";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { useDesktopPorts } from "../hooks/useDesktopPorts";
 
 const WordPressPanel = lazy(() => import("./WordPress").then((m) => ({ default: m.WordPressPanel })));
 const InstallWordPressModal = lazy(() => import("../components/InstallWordPressModal"));
@@ -83,8 +85,7 @@ export default function SiteDetail() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const desktop = isDesktopApp();
-  const [activePort, setActivePort] = useState<number>(80);
-  const [sslPort, setSslPort] = useState<number | null>(null);
+  const { activePort, sslPort, setSslPort } = useDesktopPorts(true);
   const [provisioningLocalSsl, setProvisioningLocalSsl] = useState(false);
   /** Holds sites, cannot claim a new domain — see `domain_claim::ensure_claimable`. */
   const isClient = user?.role === "client";
@@ -282,13 +283,7 @@ export default function SiteDetail() {
   const [sftpResetting, setSftpResetting] = useState(false);
   const [sftpMsg, setSftpMsg] = useState("");
   const [sftpPassword, setSftpPassword] = useState<string | null>(null);
-  const [copied, setCopied] = useState("");
-
-  const copyToClipboard = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(label);
-    setTimeout(() => setCopied(""), 2000);
-  };
+  const { copiedKey: copied, copy: copyToClipboard } = useCopyToClipboard();
 
   // WAF
   const [wafToggling, setWafToggling] = useState(false);
@@ -723,17 +718,6 @@ export default function SiteDetail() {
     loadProtected(ac.signal);
     loadAliases(ac.signal);
     if (desktop) {
-      api
-        .get<{ active_port?: number; ssl_port?: number | null }>("/health", { signal: ac.signal })
-        .then((h) => {
-          if (typeof h?.active_port === "number" && h.active_port > 0) {
-            setActivePort(h.active_port);
-          }
-          if (typeof h?.ssl_port === "number" && h.ssl_port > 0) {
-            setSslPort(h.ssl_port);
-          }
-        })
-        .catch(() => {});
       return () => ac.abort();
     }
     fetchStaging();

@@ -7,11 +7,7 @@ import AuditLogContent from "./Activity";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { isDesktopApp } from "../utils/desktop";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
-
-interface Site {
-  id: string;
-  domain: string;
-}
+import type { SiteSummary as Site } from "../types/site";
 
 interface LogStatsTopUrl {
   url: string;

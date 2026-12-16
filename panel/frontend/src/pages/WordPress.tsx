@@ -8,24 +8,25 @@ import ProvisionLog from "../components/ProvisionLog";
 import DatabaseImportPanel from "../components/DatabaseImportPanel";
 import { buildSiteExternalUrl } from "../components/PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
+import { generateStrongPassword } from "../utils/password";
+import { useDesktopPorts } from "../hooks/useDesktopPorts";
+import InstallWordPressModal from "../components/InstallWordPressModal";
+import WpExtensionTable from "../components/WpExtensionTable";
+import { wordpressApi, type WpExtensionAction } from "../services/wordpressApi";
+import type { SiteSummary } from "../types/site";
 import {
   buildWpSiteUrl,
   formatSearchReplaceOutcome,
-  normalizeSecurityChecks,
-  normalizeWpItems,
   type NormalizedSearchReplaceOutcome,
   type NormalizedSecurityCheck,
   type NormalizedWpItem,
 } from "../utils/wordpress";
 
-interface Site {
-  id: string;
-  domain: string;
+type Site = SiteSummary & {
   runtime: string;
   status: string;
   ssl_enabled: boolean;
-  php_version?: string;
-}
+};
 
 interface WpInfo {
   installed: boolean;
@@ -270,19 +271,8 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   const [newDbPassword, setNewDbPassword] = useState("");
   const [changingDbPass, setChangingDbPass] = useState(false);
 
-  // Install form state (for uninstalled sites)
+  // Install modal state (for uninstalled sites — delegates to shared <InstallWordPressModal />)
   const [showInstall, setShowInstall] = useState(false);
-  const [installData, setInstallData] = useState({
-    url: "",
-    title: "My WordPress Site",
-    admin_user: "admin",
-    admin_pass: "",
-    admin_email: "",
-    db_name: "",
-    db_user: "",
-    db_pass: "",
-    db_host: "localhost",
-  });
 
   const loadData = async () => {
     try {
@@ -344,18 +334,18 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   };
 
   const loadPlugins = async () => {
+    if (!id) return;
     try {
-      const data = await api.get<unknown>(`/sites/${id}/wordpress/plugins`);
-      setPlugins(normalizeWpItems(data));
+      setPlugins(await wordpressApi.listExtensions(id, "plugin"));
     } catch {
       setPlugins([]);
     }
   };
 
   const loadThemes = async () => {
+    if (!id) return;
     try {
-      const data = await api.get<unknown>(`/sites/${id}/wordpress/themes`);
-      setThemes(normalizeWpItems(data));
+      setThemes(await wordpressApi.listExtensions(id, "theme"));
     } catch {
       setThemes([]);
     }
@@ -365,8 +355,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     if (!id) return;
     setSecurityLoading(true);
     try {
-      const raw = await api.get<unknown>(`/sites/${id}/wordpress/security-check`);
-      setSecurityChecks(normalizeSecurityChecks(raw));
+      setSecurityChecks(await wordpressApi.getSecurityChecks(id));
     } catch (e) {
       showGlobalNotification("error", e instanceof Error ? e.message : "Security check failed");
     } finally {
@@ -571,21 +560,11 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     }
   };
 
-  const [wpInstallId, setWpInstallId] = useState<string | null>(null);
-  const [activePort, setActivePort] = useState<number>(80);
-  const [sslPort, setSslPort] = useState<number | null>(null);
   const desktop = isDesktopApp();
+  const { activePort, sslPort } = useDesktopPorts(true);
 
   useEffect(() => {
     loadData();
-    if (desktop) {
-      api.get<{ active_port?: number; ssl_port?: number | null }>("/health")
-        .then((h) => {
-          if (h?.active_port) setActivePort(h.active_port);
-          if (typeof h?.ssl_port === "number") setSslPort(h.ssl_port);
-        })
-        .catch(() => {});
-    }
   }, [id, desktop]);
 
   useEffect(() => {
@@ -594,53 +573,6 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
       if (!debugLogState) loadDebugLog();
     }
   }, [tab, info?.installed]);
-
-  const defaultInstallUrl = site?.domain
-    ? `${!desktop && site.ssl_enabled ? "https" : "http"}://${site.domain}`
-    : "";
-
-  const handleInstall = async () => {
-    setBusy("install");
-    setWpInstallId(null);
-    try {
-      // Only include DB fields in the payload if the user explicitly filled them in.
-      // Omitting them lets the backend auto-provision a MariaDB container for live sites,
-      // and avoids sending db_host:"localhost" which would cause wp-cli to try a Unix socket.
-      const hasExplicitDb =
-        installData.db_name.trim() !== "" &&
-        installData.db_user.trim() !== "" &&
-        installData.db_host.trim() !== "" &&
-        installData.db_host.trim() !== "localhost";
-      const payload = {
-        admin_user: installData.admin_user,
-        admin_pass: installData.admin_pass,
-        title: installData.title || "My WordPress Site",
-        url: installData.url || defaultInstallUrl,
-        admin_email: installData.admin_email || (site?.domain ? `admin@${site.domain}` : ""),
-        ...(hasExplicitDb
-          ? {
-              db_name: installData.db_name,
-              db_user: installData.db_user,
-              db_pass: installData.db_pass,
-              db_host: installData.db_host,
-            }
-          : {}),
-        ...(desktop ? { stream: true } : {}),
-      };
-      const res = await api.post<{ install_id?: string }>(`/sites/${id}/wordpress/install`, payload);
-      if (res?.install_id) {
-        setWpInstallId(res.install_id);
-        return;
-      }
-      showGlobalNotification("success", "WordPress installed successfully!");
-      setShowInstall(false);
-      setBusy("");
-      loadData();
-    } catch (e) {
-      showGlobalNotification("error", e instanceof Error ? e.message : "Install failed");
-      setBusy("");
-    }
-  };
 
   const handleUpdate = async (target: string) => {
     setBusy(`update-${target}`);
@@ -661,10 +593,11 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   };
 
   const handlePluginAction = async (name: string, action: string) => {
+    if (!id) return;
     setBusy(`plugin-${action}-${name}`);
     const siteDom = site?.domain || id || "";
     try {
-      const res = await api.post<{ ok?: boolean; message?: string }>(`/sites/${id}/wordpress/plugin/${action}`, { name });
+      const res = await wordpressApi.runExtensionAction(id, "plugin", action as WpExtensionAction, name);
       showGlobalNotification(
         "success",
         res?.message || `Plugin ${action}d: ${name}`,
@@ -687,10 +620,11 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   };
 
   const handleThemeAction = async (name: string, action: string) => {
+    if (!id) return;
     setBusy(`theme-${action}-${name}`);
     const siteDom = site?.domain || id || "";
     try {
-      const res = await api.post<{ ok?: boolean; message?: string }>(`/sites/${id}/wordpress/theme/${action}`, { name });
+      const res = await wordpressApi.runExtensionAction(id, "theme", action as WpExtensionAction, name);
       showGlobalNotification(
         "success",
         res?.message || `Theme ${action}d: ${name}`,
@@ -1164,99 +1098,16 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
             </button>
           </div>
 
-          {showInstall && (
-            <div className="pt-6 border-t border-dark-600 space-y-4">
-              {wpInstallId && (
-                <ProvisionLog
-                  sseUrl={`/api/services/install/${wpInstallId}/log`}
-                  title={`Installing WordPress on ${domain}...`}
-                  onComplete={(ok, errorDetail) => {
-                    setWpInstallId(null);
-                    setBusy("");
-                    if (ok === false) {
-                      showGlobalNotification(
-                        "error",
-                        errorDetail || "WordPress installation failed. Check the install log for details."
-                      );
-                      return;
-                    }
-                    setShowInstall(false);
-                    showGlobalNotification("success", `WordPress installed successfully on ${installData.url || defaultInstallUrl}!`);
-                    loadData();
-                  }}
-                />
-              )}
-              <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Installation Details</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">Site URL</label>
-                  <input
-                    type="text"
-                    value={installData.url || defaultInstallUrl}
-                    onChange={(e) => setInstallData({ ...installData, url: e.target.value })}
-                    className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm text-dark-100 focus:border-rust-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">Site Title</label>
-                  <input
-                    type="text"
-                    value={installData.title}
-                    onChange={(e) => setInstallData({ ...installData, title: e.target.value })}
-                    className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm text-dark-100 focus:border-rust-500 outline-none"
-                  />
-                </div>
-              </div>
-              <h4 className="text-xs font-semibold text-dark-200 uppercase tracking-wider pt-2">Admin Account</h4>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">Username</label>
-                  <input
-                    type="text"
-                    value={installData.admin_user}
-                    onChange={(e) => setInstallData({ ...installData, admin_user: e.target.value })}
-                    className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm text-dark-100 focus:border-rust-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">Password</label>
-                  <input
-                    type="password"
-                    value={installData.admin_pass}
-                    onChange={(e) => setInstallData({ ...installData, admin_pass: e.target.value })}
-                    placeholder="Strong password"
-                    className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm text-dark-100 focus:border-rust-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-dark-100 mb-1">Email</label>
-                  <input
-                    type="email"
-                    value={installData.admin_email}
-                    onChange={(e) => setInstallData({ ...installData, admin_email: e.target.value })}
-                    placeholder="admin@example.com"
-                    className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-sm text-dark-100 focus:border-rust-500 outline-none"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center gap-3 pt-4">
-                <button
-                  onClick={handleInstall}
-                  disabled={busy === "install" || !installData.admin_pass || !!wpInstallId}
-                  className="px-5 py-2 bg-rust-500 hover:bg-rust-600 disabled:opacity-50 text-white rounded-lg text-sm font-medium transition-colors"
-                >
-                  {busy === "install" || wpInstallId ? "Installing..." : "Install WordPress"}
-                </button>
-                <button
-                  onClick={() => setShowInstall(false)}
-                  disabled={busy === "install" || !!wpInstallId}
-                  className="px-4 py-2 bg-dark-700 text-dark-200 hover:text-dark-50 disabled:opacity-50 rounded-lg text-sm font-medium transition-colors"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
+          <InstallWordPressModal
+            isOpen={showInstall}
+            onClose={() => setShowInstall(false)}
+            siteId={id || ""}
+            domain={domain}
+            onSuccess={() => {
+              setShowInstall(false);
+              loadData();
+            }}
+          />
         </div>
       ) : (
         /* WordPress Installed: Exact Plesk Reference Layout with Persistent Sidebar & Bottom Bar */
@@ -1755,433 +1606,115 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 </div>
               )}
 
-              {/* Tab 2: PLUGINS (Matches Plesk Screenshot 2) */}
+              {/* Tab 2: PLUGINS */}
               {tab === "plugins" && (
-                <div className="space-y-4">
-                  <h2 className="text-base font-bold text-dark-50">Plugins</h2>
-
-                  <div className="flex items-center justify-between flex-wrap gap-3">
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => setShowInstallPluginModal(true)}
-                        className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium transition-colors"
-                      >
-                        + Install
-                      </button>
-                      <button
-                        disabled={selectedPlugins.size === 0}
-                        onClick={async () => {
-                          for (const name of Array.from(selectedPlugins)) {
-                            await handlePluginAction(name, "delete");
-                          }
-                          setSelectedPlugins(new Set());
-                        }}
-                        className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 disabled:opacity-40 rounded text-xs font-medium transition-colors"
-                      >
-                        ✕ Remove {selectedPlugins.size > 0 ? `(${selectedPlugins.size})` : ""}
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-4 text-xs text-dark-200">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <button
-                          onClick={async () => {
-                            const next = !autoUpdatePlugins;
-                            setAutoUpdatePlugins(next);
-                            await handlePluginAction("all", next ? "enable-all-autoupdate" : "disable-all-autoupdate");
-                            loadPlugins();
-                          }}
-                          className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                            autoUpdatePlugins ? "bg-accent-600" : "bg-dark-600"
-                          }`}
-                        >
-                          <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${autoUpdatePlugins ? "translate-x-3.5" : "translate-x-0.5"}`} />
-                        </button>
-                        <span>Autoupdate all plugins</span>
-                      </label>
-                      <div className="flex items-center gap-1.5 bg-dark-800 border border-dark-600 rounded px-2.5 py-1 text-xs text-dark-200">
-                        <svg className="w-3.5 h-3.5 text-dark-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
-                        </svg>
-                        <input
-                          type="text"
-                          value={pluginFilter}
-                          onChange={(e) => {
-                            setPluginFilter(e.target.value);
-                            setPluginPage(1);
-                          }}
-                          placeholder="Filter"
-                          className="bg-transparent border-none text-xs text-dark-100 placeholder-dark-400 focus:outline-none w-24 sm:w-32"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="bg-dark-800 rounded-lg border border-dark-600 overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-dark-900 border-b border-dark-600 text-dark-300 font-mono">
-                        <tr>
-                          <th className="p-3 w-8">
-                            <input
-                              type="checkbox"
-                              checked={selectedPlugins.size === filteredPlugins.length && filteredPlugins.length > 0}
-                              onChange={(e) => {
-                                if (e.target.checked) setSelectedPlugins(new Set(filteredPlugins.map((p) => p.name)));
-                                else setSelectedPlugins(new Set());
-                              }}
-                              className="rounded border-dark-500 bg-dark-800"
-                            />
-                          </th>
-                          <th className="p-3 font-semibold uppercase tracking-wider">Name</th>
-                          <th className="p-3 font-semibold uppercase tracking-wider w-24">Active</th>
-                          <th className="p-3 font-semibold uppercase tracking-wider w-28">Autoupdate</th>
-                          <th className="p-3 font-semibold uppercase tracking-wider w-28"></th>
-                          <th className="p-3 w-12 text-right"></th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-dark-700/60 font-sans">
-                        {paginatedPlugins.map((p) => {
-                          const vulns = getPluginVulns(p);
-                          const isCriticalVuln = vulns.some((v) => v.severity === "critical" || v.severity === "high");
-                          const isVulnerable = Boolean(p.vulnerable) || vulns.length > 0;
-                          const vulnTooltip = vulns.map((v) => `[${v.severity.toUpperCase()}] ${v.title}${v.fixed_in ? ` (fixed in ${v.fixed_in})` : ""}`).join("\n");
-                          const hasUpdate = p.update_available;
-                          const isAuto = p.auto_update === "on";
-                          return (
-                            <tr key={p.slug || p.name} className="hover:bg-dark-700/20 transition-colors">
-                              <td className="p-3">
-                                <input
-                                  type="checkbox"
-                                  checked={selectedPlugins.has(p.name)}
-                                  onChange={(e) => {
-                                    const next = new Set(selectedPlugins);
-                                    if (e.target.checked) next.add(p.name);
-                                    else next.delete(p.name);
-                                    setSelectedPlugins(next);
-                                  }}
-                                  className="rounded border-dark-500 bg-dark-800"
-                                />
-                              </td>
-                              <td className="p-3">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="font-medium text-dark-100">{p.title || p.name} {p.version}</span>
-                                  <span className="text-dark-400 hover:text-dark-200 cursor-pointer" title={`Plugin Slug: ${p.slug || p.name}`}>ⓘ</span>
-                                  {isCriticalVuln ? (
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-danger-400" title={vulnTooltip}>
-                                      <span className="w-2.5 h-2.5 rounded-full bg-danger-500 inline-block shrink-0" />
-                                      Vulnerable ({vulns.length})
-                                    </span>
-                                  ) : isVulnerable ? (
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warn-400" title={vulnTooltip || "Known vulnerability detected"}>
-                                      <svg className="w-3.5 h-3.5 text-warn-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                                      </svg>
-                                      Vulnerable{vulns.length > 0 ? ` (${vulns.length})` : ""}
-                                    </span>
-                                  ) : null}
-                                </div>
-                              </td>
-                              <td className="p-3">
-                                <button
-                                  onClick={() => handlePluginAction(p.name, p.status === "active" ? "deactivate" : "activate")}
-                                  disabled={busy.startsWith("plugin-")}
-                                  className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                                    p.status === "active" ? "bg-accent-600" : "bg-dark-600"
-                                  }`}
-                                >
-                                  <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${p.status === "active" ? "translate-x-3.5" : "translate-x-0.5"}`} />
-                                </button>
-                              </td>
-                              <td className="p-3">
-                                <button
-                                  onClick={async () => {
-                                    await handlePluginAction(p.name, isAuto ? "disable-autoupdate" : "enable-autoupdate");
-                                    loadPlugins();
-                                  }}
-                                  disabled={busy.startsWith("plugin-")}
-                                  className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                                    isAuto ? "bg-accent-600" : "bg-dark-600"
-                                  }`}
-                                >
-                                  <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${isAuto ? "translate-x-3.5" : "translate-x-0.5"}`} />
-                                </button>
-                              </td>
-                              <td className="p-3">
-                                <div className="flex items-center gap-2">
-                                  {hasUpdate ? (
-                                    <button
-                                      onClick={() => handlePluginAction(p.name, "update")}
-                                      disabled={busy.startsWith("plugin-")}
-                                      className="text-accent-400 hover:underline font-medium text-xs"
-                                    >
-                                      Update{p.latest_version ? ` → ${p.latest_version}` : ""}
-                                    </button>
-                                  ) : null}
-                                  <button
-                                    onClick={() => openRollbackModal("plugin", p)}
-                                    disabled={busy.startsWith("plugin-")}
-                                    className="text-dark-400 hover:text-dark-100 text-[11px] font-mono"
-                                    title="Switch or roll back plugin to a specific WordPress.org version"
-                                  >
-                                    Rollback
-                                  </button>
-                                </div>
-                              </td>
-                              <td className="p-3 text-right">
-                                <button
-                                  onClick={() => handlePluginAction(p.name, "delete")}
-                                  className="text-dark-400 hover:text-danger-400 p-1 transition-colors"
-                                  title="Delete plugin"
-                                >
-                                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
-                                  </svg>
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                        {filteredPlugins.length === 0 && (
-                          <tr>
-                            <td colSpan={6} className="p-6 text-center text-dark-300">
-                              {pluginFilter ? "No matching plugins found" : "No WordPress plugins installed"}
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Pagination: Plesk Style ← [ 1 ] → of 2 */}
-                  {totalPluginPages > 1 && (
-                    <div className="flex items-center gap-2 text-xs text-dark-300 pt-2">
-                      <button
-                        disabled={pluginPage <= 1}
-                        onClick={() => setPluginPage((p) => Math.max(1, p - 1))}
-                        className="p-1 text-dark-300 hover:text-dark-100 disabled:opacity-40"
-                        title="Previous page"
-                      >
-                        ←
-                      </button>
-                      <span className="px-2.5 py-0.5 bg-dark-800 border border-dark-600 rounded text-dark-100 font-mono">
-                        {pluginPage}
-                      </span>
-                      <button
-                        disabled={pluginPage >= totalPluginPages}
-                        onClick={() => setPluginPage((p) => Math.min(totalPluginPages, p + 1))}
-                        className="p-1 text-dark-300 hover:text-dark-100 disabled:opacity-40"
-                        title="Next page"
-                      >
-                        →
-                      </button>
-                      <span className="text-dark-400 ml-1">of {totalPluginPages}</span>
-                    </div>
-                  )}
-                </div>
+                <WpExtensionTable
+                  kind="plugin"
+                  items={paginatedPlugins}
+                  allFilteredCount={filteredPlugins.length}
+                  selected={selectedPlugins}
+                  onToggleSelect={(name, checked) => {
+                    const next = new Set(selectedPlugins);
+                    if (checked) next.add(name);
+                    else next.delete(name);
+                    setSelectedPlugins(next);
+                  }}
+                  onToggleSelectAll={(checked) => {
+                    if (checked) setSelectedPlugins(new Set(filteredPlugins.map((p) => p.name)));
+                    else setSelectedPlugins(new Set());
+                  }}
+                  busy={busy.startsWith("plugin-")}
+                  filter={pluginFilter}
+                  onFilterChange={(val) => {
+                    setPluginFilter(val);
+                    setPluginPage(1);
+                  }}
+                  autoUpdateAll={autoUpdatePlugins}
+                  onToggleAutoUpdateAll={async () => {
+                    const next = !autoUpdatePlugins;
+                    setAutoUpdatePlugins(next);
+                    await handlePluginAction("all", next ? "enable-all-autoupdate" : "disable-all-autoupdate");
+                    loadPlugins();
+                  }}
+                  onInstallClick={() => setShowInstallPluginModal(true)}
+                  onBulkDelete={async () => {
+                    for (const name of Array.from(selectedPlugins)) {
+                      await handlePluginAction(name, "delete");
+                    }
+                    setSelectedPlugins(new Set());
+                  }}
+                  onToggleActive={(p) => handlePluginAction(p.name, p.status === "active" ? "deactivate" : "activate")}
+                  onToggleAutoUpdate={async (p) => {
+                    await handlePluginAction(p.name, p.auto_update === "on" ? "disable-autoupdate" : "enable-autoupdate");
+                    loadPlugins();
+                  }}
+                  onUpdate={(p) => handlePluginAction(p.name, "update")}
+                  onRollback={(p) => openRollbackModal("plugin", p)}
+                  onDelete={(p) => handlePluginAction(p.name, "delete")}
+                  getVulnBadge={(p) => {
+                    const vulns = getPluginVulns(p);
+                    if (!p.vulnerable && vulns.length === 0) return null;
+                    const critical = vulns.some((v) => v.severity === "critical" || v.severity === "high");
+                    const tooltip = vulns
+                      .map((v) => `[${v.severity.toUpperCase()}] ${v.title}${v.fixed_in ? ` (fixed in ${v.fixed_in})` : ""}`)
+                      .join("\n") || "Known vulnerability detected";
+                    return { count: vulns.length, critical, tooltip };
+                  }}
+                  page={pluginPage}
+                  totalPages={totalPluginPages}
+                  onPageChange={setPluginPage}
+                />
               )}
 
-              {/* Tab 3: THEMES (Matches Plesk Screenshot 3) */}
+              {/* Tab 3: THEMES */}
               {tab === "themes" && (
-                <div className="space-y-4">
-                  <h2 className="text-base font-bold text-dark-50">Themes</h2>
-
-                  <div className="flex items-center justify-between flex-wrap gap-3">
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => setShowInstallThemeModal(true)}
-                        className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium transition-colors"
-                      >
-                        + Install
-                      </button>
-                      <button
-                        disabled={selectedThemes.size === 0}
-                        onClick={async () => {
-                          for (const name of Array.from(selectedThemes)) {
-                            await handleThemeAction(name, "delete");
-                          }
-                          setSelectedThemes(new Set());
-                        }}
-                        className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 disabled:opacity-40 rounded text-xs font-medium transition-colors"
-                      >
-                        ✕ Remove {selectedThemes.size > 0 ? `(${selectedThemes.size})` : ""}
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-4 text-xs text-dark-200">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <button
-                          onClick={async () => {
-                            const next = !autoUpdateThemes;
-                            setAutoUpdateThemes(next);
-                            await handleThemeAction("all", next ? "enable-all-autoupdate" : "disable-all-autoupdate");
-                            loadThemes();
-                          }}
-                          className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                            autoUpdateThemes ? "bg-accent-600" : "bg-dark-600"
-                          }`}
-                        >
-                          <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${autoUpdateThemes ? "translate-x-3.5" : "translate-x-0.5"}`} />
-                        </button>
-                        <span>Autoupdate all themes</span>
-                      </label>
-                      <div className="flex items-center gap-1.5 bg-dark-800 border border-dark-600 rounded px-2.5 py-1 text-xs text-dark-200">
-                        <svg className="w-3.5 h-3.5 text-dark-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
-                        </svg>
-                        <input
-                          type="text"
-                          value={themeFilter}
-                          onChange={(e) => setThemeFilter(e.target.value)}
-                          placeholder="Filter"
-                          className="bg-transparent border-none text-xs text-dark-100 placeholder-dark-400 focus:outline-none w-24 sm:w-32"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="bg-dark-800 rounded-lg border border-dark-600 overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-dark-900 border-b border-dark-600 text-dark-300 font-mono">
-                        <tr>
-                          <th className="p-3 w-8">
-                            <input
-                              type="checkbox"
-                              checked={selectedThemes.size === filteredThemes.length && filteredThemes.length > 0}
-                              onChange={(e) => {
-                                if (e.target.checked) setSelectedThemes(new Set(filteredThemes.map((t) => t.name)));
-                                else setSelectedThemes(new Set());
-                              }}
-                              className="rounded border-dark-500 bg-dark-800"
-                            />
-                          </th>
-                          <th className="p-3 font-semibold uppercase tracking-wider">Name</th>
-                          <th className="p-3 font-semibold uppercase tracking-wider w-24">Active</th>
-                          <th className="p-3 font-semibold uppercase tracking-wider w-28">Autoupdate</th>
-                          <th className="p-3 font-semibold uppercase tracking-wider w-24"></th>
-                          <th className="p-3 w-12 text-right"></th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-dark-700/60 font-sans">
-                        {filteredThemes.map((t) => {
-                          const isAuto = t.auto_update === "on";
-                          const isVuln = Boolean(t.vulnerable);
-                          const isActive = t.status === "active";
-                          const hasUpdate = t.update_available;
-                          return (
-                            <tr key={t.name} className="hover:bg-dark-700/20 transition-colors">
-                              <td className="p-3">
-                                <input
-                                  type="checkbox"
-                                  checked={selectedThemes.has(t.name)}
-                                  onChange={(e) => {
-                                    const next = new Set(selectedThemes);
-                                    if (e.target.checked) next.add(t.name);
-                                    else next.delete(t.name);
-                                    setSelectedThemes(next);
-                                  }}
-                                  className="rounded border-dark-500 bg-dark-800"
-                                />
-                              </td>
-                              <td className="p-3">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-medium text-dark-100">{t.title || t.name} {t.version}</span>
-                                  <span className="text-dark-400 hover:text-dark-200 cursor-pointer" title={`Theme: ${t.name}`}>ⓘ</span>
-                                  {isVuln && (
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warn-400">
-                                      <svg className="w-3.5 h-3.5 text-warn-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                                      </svg>
-                                      Vulnerable
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="p-3">
-                                <button
-                                  onClick={() => {
-                                    if (!isActive) {
-                                      handleThemeAction(t.name, "activate");
-                                    } else if (themes.length > 1) {
-                                      handleThemeAction(t.name, "deactivate");
-                                    }
-                                  }}
-                                  disabled={busy.startsWith("theme-") || (isActive && themes.length <= 1)}
-                                  className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                                    isActive ? "bg-accent-600" : "bg-dark-600"
-                                  }`}
-                                  title={
-                                    isActive
-                                      ? themes.length > 1
-                                        ? "Active theme (click to disable & switch to a fallback theme)"
-                                        : "Active theme"
-                                      : "Click to activate theme"
-                                  }
-                                >
-                                  <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${isActive ? "translate-x-3.5" : "translate-x-0.5"}`} />
-                                </button>
-                              </td>
-                              <td className="p-3">
-                                <button
-                                  onClick={async () => {
-                                    await handleThemeAction(t.name, isAuto ? "disable-autoupdate" : "enable-autoupdate");
-                                    loadThemes();
-                                  }}
-                                  disabled={busy.startsWith("theme-")}
-                                  className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                                    isAuto ? "bg-accent-600" : "bg-dark-600"
-                                  }`}
-                                >
-                                  <span className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${isAuto ? "translate-x-3.5" : "translate-x-0.5"}`} />
-                                </button>
-                              </td>
-                              <td className="p-3">
-                                <div className="flex items-center gap-2">
-                                  {hasUpdate ? (
-                                    <button
-                                      onClick={() => handleThemeAction(t.name, "update")}
-                                      disabled={busy.startsWith("theme-")}
-                                      className="text-accent-400 hover:underline font-medium text-xs"
-                                    >
-                                      Update{t.latest_version ? ` → ${t.latest_version}` : ""}
-                                    </button>
-                                  ) : null}
-                                  <button
-                                    onClick={() => openRollbackModal("theme", t)}
-                                    disabled={busy.startsWith("theme-")}
-                                    className="text-dark-400 hover:text-dark-100 text-[11px] font-mono"
-                                    title="Switch or roll back theme to a specific WordPress.org version"
-                                  >
-                                    Rollback
-                                  </button>
-                                </div>
-                              </td>
-                              <td className="p-3 text-right">
-                                {!isActive && (
-                                  <button
-                                    onClick={() => handleThemeAction(t.name, "delete")}
-                                    className="text-dark-400 hover:text-danger-400 p-1 transition-colors"
-                                    title="Delete theme"
-                                  >
-                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
-                                    </svg>
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                        {filteredThemes.length === 0 && (
-                          <tr>
-                            <td colSpan={6} className="p-6 text-center text-dark-300">
-                              {themeFilter ? "No matching themes found" : "No WordPress themes installed"}
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                <WpExtensionTable
+                  kind="theme"
+                  items={filteredThemes}
+                  allFilteredCount={filteredThemes.length}
+                  selected={selectedThemes}
+                  onToggleSelect={(name, checked) => {
+                    const next = new Set(selectedThemes);
+                    if (checked) next.add(name);
+                    else next.delete(name);
+                    setSelectedThemes(next);
+                  }}
+                  onToggleSelectAll={(checked) => {
+                    if (checked) setSelectedThemes(new Set(filteredThemes.map((t) => t.name)));
+                    else setSelectedThemes(new Set());
+                  }}
+                  busy={busy.startsWith("theme-")}
+                  filter={themeFilter}
+                  onFilterChange={setThemeFilter}
+                  autoUpdateAll={autoUpdateThemes}
+                  onToggleAutoUpdateAll={async () => {
+                    const next = !autoUpdateThemes;
+                    setAutoUpdateThemes(next);
+                    await handleThemeAction("all", next ? "enable-all-autoupdate" : "disable-all-autoupdate");
+                    loadThemes();
+                  }}
+                  onInstallClick={() => setShowInstallThemeModal(true)}
+                  onBulkDelete={async () => {
+                    for (const name of Array.from(selectedThemes)) {
+                      await handleThemeAction(name, "delete");
+                    }
+                    setSelectedThemes(new Set());
+                  }}
+                  onToggleActive={(t) => {
+                    if (t.status !== "active") {
+                      handleThemeAction(t.name, "activate");
+                    } else if (themes.length > 1) {
+                      handleThemeAction(t.name, "deactivate");
+                    }
+                  }}
+                  onToggleAutoUpdate={async (t) => {
+                    await handleThemeAction(t.name, t.auto_update === "on" ? "disable-autoupdate" : "enable-autoupdate");
+                    loadThemes();
+                  }}
+                  onUpdate={(t) => handleThemeAction(t.name, "update")}
+                  onRollback={(t) => openRollbackModal("theme", t)}
+                  onDelete={(t) => handleThemeAction(t.name, "delete")}
+                />
               )}
 
               {/* Tab 4: DATABASE (Matches Plesk Screenshot 4) */}
@@ -2641,12 +2174,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                   <label className="block text-xs font-medium text-dark-200">New Password (optional)</label>
                   <button
                     type="button"
-                    onClick={() => {
-                      const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*";
-                      let p = "";
-                      for (let i = 0; i < 16; i++) p += chars[Math.floor(Math.random() * chars.length)];
-                      setSetupPassword(p);
-                    }}
+                    onClick={() => setSetupPassword(generateStrongPassword(16))}
                     className="text-[11px] text-accent-400 hover:underline"
                   >
                     Generate Strong Password
