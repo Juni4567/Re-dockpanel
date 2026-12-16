@@ -123,6 +123,8 @@ pub fn router() -> Router<AppState> {
         .route("/mail/domains/configure", post(domain_configure))
         .route("/mail/domains/remove", post(domain_remove))
         .route("/mail/sync", post(sync_config))
+        .route("/mail/diagnose", post(mail_diagnose))
+        .route("/mail/test-login", post(mail_test_login))
         .route("/mail/queue", get(queue_list))
         .route("/mail/queue/flush", post(queue_flush))
         .route("/mail/queue/delete", post(queue_delete))
@@ -443,6 +445,7 @@ mail_inbox_path =
 mail_uid = 5000
 mail_gid = 5000
 first_valid_uid = 5000
+auth_mechanisms = plain login
 
 # Authentication
 passdb passwd-file {
@@ -467,6 +470,7 @@ protocol lmtp {
 mail_uid = 5000
 mail_gid = 5000
 first_valid_uid = 5000
+auth_mechanisms = plain login
 
 # Authentication
 passdb {
@@ -946,16 +950,124 @@ async fn open_mail_ports() {
     }
 }
 
-/// The panel's own Let's Encrypt certificate, when this box has one for the
-/// host the panel is served on. Dovecot and Postfix otherwise fall back to the
-/// distro's self-signed snakeoil, which any IMAP client that verifies its peer
-/// refuses — Roundcube among them.
+/// Resolve a TLS certificate + key for a given hostname, checking BOTH
+/// DockPanel's built-in ACME store (`/etc/dockpanel/ssl/{host}`) and certbot's
+/// `/etc/letsencrypt/live/{host}`.
+fn tls_paths_for_domain(host: &str) -> Option<(String, String)> {
+    let clean = host.trim().to_ascii_lowercase();
+    if clean.is_empty() || clean.contains('/') || clean.contains("..") {
+        return None;
+    }
+    for dir in [
+        format!("/etc/dockpanel/ssl/{clean}"),
+        format!("/etc/letsencrypt/live/{clean}"),
+    ] {
+        let cert = format!("{dir}/fullchain.pem");
+        let key = format!("{dir}/privkey.pem");
+        if Path::new(&cert).exists() && Path::new(&key).exists() {
+            return Some((cert, key));
+        }
+    }
+    None
+}
+
+/// The panel's own Let's Encrypt certificate (or first valid DockPanel domain
+/// certificate on IP-only panels), so Dovecot and Postfix never fall back to
+/// the distro's self-signed snakeoil certificate when real certs exist.
 fn panel_tls_paths() -> Option<(String, String)> {
-    let host = panel_server_name()?;
-    let dir = format!("/etc/letsencrypt/live/{host}");
-    let cert = format!("{dir}/fullchain.pem");
-    let key = format!("{dir}/privkey.pem");
-    (Path::new(&cert).exists() && Path::new(&key).exists()).then_some((cert, key))
+    if let Some(host) = panel_server_name() {
+        if let Some(pair) = tls_paths_for_domain(&host) {
+            return Some(pair);
+        }
+    }
+    // Fallback: pick first valid cert under /etc/dockpanel/ssl/* so IP-only
+    // panels hosting a custom mail domain still serve a real CA-signed cert.
+    if let Ok(entries) = std::fs::read_dir("/etc/dockpanel/ssl") {
+        let mut dirs: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        dirs.sort();
+        for d in dirs {
+            if let Some(pair) = tls_paths_for_domain(&d) {
+                return Some(pair);
+            }
+        }
+    }
+    None
+}
+
+/// Render Dovecot SNI drop-in blocks (`99-dockpanel-sni.conf`) for every hosted
+/// mail domain (covering both `<domain>` and `mail.<domain>`).
+fn render_dovecot_sni_conf(entries: &[(String, String, String)], v24: bool) -> String {
+    if entries.is_empty() {
+        return "# DockPanel Dovecot SNI — no per-domain certificates found yet\n".to_string();
+    }
+    let mut out = String::from("# DockPanel Dovecot per-domain SNI — managed by agent, do not edit\n");
+    for (host, cert, key) in entries {
+        if v24 {
+            out.push_str(&format!(
+                "local_name {host} {{\n  ssl_server_cert_file = {cert}\n  ssl_server_key_file = {key}\n}}\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "local_name {host} {{\n  ssl_cert = <{cert}\n  ssl_key = <{key}\n}}\n"
+            ));
+        }
+    }
+    out
+}
+
+/// Sync per-domain TLS SNI maps for Dovecot and Postfix from any certificates
+/// present under `/etc/dockpanel/ssl/` or `/etc/letsencrypt/live/`.
+async fn sync_mail_tls_sni(domains: &[SyncDomain]) {
+    let v24 = dovecot_needs_v24_syntax().await;
+    let mut sni_entries: Vec<(String, String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for d in domains.iter().filter(|d| d.enabled) {
+        let apex = d.domain.trim().to_ascii_lowercase();
+        let mail_sub = format!("mail.{apex}");
+        for candidate in [apex.clone(), mail_sub] {
+            if !seen.insert(candidate.clone()) {
+                continue;
+            }
+            if let Some((cert, key)) = tls_paths_for_domain(&candidate)
+                .or_else(|| tls_paths_for_domain(&apex))
+            {
+                sni_entries.push((candidate, cert, key));
+            }
+        }
+    }
+
+    let sni_conf = render_dovecot_sni_conf(&sni_entries, v24);
+    if let Err(e) = write_file_atomic("/etc/dovecot/conf.d/99-dockpanel-sni.conf", &sni_conf).await {
+        tracing::warn!("Could not write Dovecot SNI config: {e}");
+    }
+
+    // Also update Postfix SNI map when certificates exist (Postfix >= 3.4)
+    if !sni_entries.is_empty() {
+        let postfix_sni: String = sni_entries
+            .iter()
+            .map(|(host, cert, key)| format!("{host} {key} {cert}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if write_file_atomic("/etc/postfix/sni_maps", &postfix_sni).await.is_ok() {
+            if let Ok(out) = safe_command("postmap")
+                .args(["-F", "hash:/etc/postfix/sni_maps"])
+                .output()
+                .await
+            {
+                if out.status.success() {
+                    let _ = safe_command("postconf")
+                        .arg("tls_server_sni_maps=hash:/etc/postfix/sni_maps")
+                        .output()
+                        .await;
+                }
+            }
+        }
+    }
 }
 
 // ── DKIM key generation ─────────────────────────────────────────────────
@@ -1214,7 +1326,8 @@ async fn sync_config(
     write_file_atomic(POSTFIX_VIRTUAL_ALIAS, &alias_lines.join("\n")).await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to write virtual_alias_maps: {e}")))?;
 
-    // 4. Write Dovecot users file (email:{password_hash}::::/var/vmail/domain/user::quota=XM)
+    // 4. Write Dovecot users file (omit legacy userdb_quota_rule on Dovecot 2.4+)
+    let v24 = dovecot_needs_v24_syntax().await;
     let dovecot_lines: Vec<String> = body.accounts.iter()
         .filter(|a| a.enabled)
         .map(|a| {
@@ -1224,11 +1337,18 @@ async fn sync_config(
             } else {
                 format!("{VMAIL_DIR}/{}", a.email)
             };
-            format!("{}:{}::::{}::userdb_quota_rule=*:storage={}M", a.email, a.password_hash, maildir, a.quota_mb)
+            if v24 {
+                format!("{}:{}::::{}::", a.email, a.password_hash, maildir)
+            } else {
+                format!("{}:{}::::{}::userdb_quota_rule=*:storage={}M", a.email, a.password_hash, maildir, a.quota_mb)
+            }
         })
         .collect();
     write_dovecot_users(&dovecot_lines.join("\n")).await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to write dovecot users: {e}")))?;
+
+    // 4b. Keep Dovecot & Postfix per-domain SNI certificates synchronized with hosted mail domains
+    sync_mail_tls_sni(&body.domains).await;
 
     // 5. Bind each SASL login to the senders it may use, and arm the
     // restriction. Done here rather than at install time because this is the
@@ -1270,6 +1390,231 @@ async fn sync_config(
         body.domains.len(), body.accounts.len(), body.aliases.len());
 
     Ok(ok("Mail configuration synced"))
+}
+
+// ── Live Mail Diagnostics & Mailbox Auth Test ────────────────────────────
+
+/// POST /mail/diagnose — End-to-end health check for inbox login & mail delivery.
+async fn mail_diagnose(Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>, ApiErr> {
+    let domain = body
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+
+    // 1. Core daemons
+    let postfix_up = is_service_active("postfix").await;
+    let dovecot_up = is_service_active("dovecot").await;
+    let opendkim_up = is_service_active("opendkim").await;
+    checks.push(serde_json::json!({
+        "id": "services",
+        "label": "Mail Services (Postfix, Dovecot, OpenDKIM)",
+        "ok": postfix_up && dovecot_up && opendkim_up,
+        "detail": format!(
+            "Postfix: {}, Dovecot: {}, OpenDKIM: {}",
+            if postfix_up { "running" } else { "stopped" },
+            if dovecot_up { "running" } else { "stopped" },
+            if opendkim_up { "running" } else { "stopped" }
+        ),
+        "fix": if postfix_up && dovecot_up && opendkim_up { serde_json::Value::Null } else { serde_json::json!("Re-run Settings → Services → Install Mail Server or restart stopped units.") },
+    }));
+
+    // 2. Dovecot users file + domain accounts synced
+    let users_content = tokio::fs::read_to_string(DOVECOT_USERS).await.ok();
+    let domain_accounts = users_content
+        .as_deref()
+        .map(|txt| {
+            txt.lines()
+                .filter(|l| !domain.is_empty() && l.contains(&format!("@{domain}:")))
+                .count()
+        })
+        .unwrap_or(0);
+    let users_ok = users_content.is_some() && (domain.is_empty() || domain_accounts > 0);
+    checks.push(serde_json::json!({
+        "id": "dovecot_users",
+        "label": "Dovecot Mailbox Credentials Synced",
+        "ok": users_ok,
+        "detail": if users_content.is_none() {
+            format!("{DOVECOT_USERS} does not exist yet.")
+        } else if !domain.is_empty() {
+            format!("{domain_accounts} mailbox(es) for {domain} present in {DOVECOT_USERS}.")
+        } else {
+            format!("{DOVECOT_USERS} present.")
+        },
+        "fix": if users_ok { serde_json::Value::Null } else { serde_json::json!("Click Re-Sync Mail Config or create a mailbox for this domain.") },
+    }));
+
+    // 3. Dovecot config syntax & TLS cert
+    let doveconf_ok = safe_command("doveconf")
+        .arg("-n")
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let has_domain_cert = !domain.is_empty()
+        && (tls_paths_for_domain(&domain).is_some()
+            || tls_paths_for_domain(&format!("mail.{domain}")).is_some());
+    let has_default_cert = panel_tls_paths().is_some();
+    checks.push(serde_json::json!({
+        "id": "dovecot_tls",
+        "label": "Dovecot & Postfix TLS / SNI Certificates",
+        "ok": doveconf_ok && (has_domain_cert || has_default_cert),
+        "detail": if !doveconf_ok {
+            "doveconf -n reported a configuration error — check /etc/dovecot/conf.d/99-dockpanel.conf.".to_string()
+        } else if has_domain_cert {
+            format!("Valid Let's Encrypt certificate found for {domain} and wired into SNI.")
+        } else if has_default_cert {
+            "Default server TLS certificate found (no per-domain cert for this domain yet — issue SSL on the site for SNI).".to_string()
+        } else {
+            "No valid Let's Encrypt certificate found — Dovecot is using a self-signed snakeoil cert which IMAP/webmail clients reject.".to_string()
+        },
+        "fix": if doveconf_ok && (has_domain_cert || has_default_cert) { serde_json::Value::Null } else { serde_json::json!("Issue SSL for this domain and click Re-Sync Mail Config.") },
+    }));
+
+    // 4. Local TCP listener probes (25, 587, 993)
+    let mut open_ports = Vec::new();
+    let mut closed_ports = Vec::new();
+    for port in [25u16, 587, 993] {
+        let reachable = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false);
+        if reachable {
+            open_ports.push(port.to_string());
+        } else {
+            closed_ports.push(port.to_string());
+        }
+    }
+    checks.push(serde_json::json!({
+        "id": "ports",
+        "label": "SMTP / Submission / IMAPS Ports (25, 587, 993)",
+        "ok": closed_ports.is_empty(),
+        "detail": if closed_ports.is_empty() {
+            format!("Listening locally on ports {}.", open_ports.join(", "))
+        } else {
+            format!("Open: [{}] · Not listening: [{}]", open_ports.join(", "), closed_ports.join(", "))
+        },
+        "fix": if closed_ports.is_empty() { serde_json::Value::Null } else { serde_json::json!("Restart Postfix & Dovecot and verify firewall allows 25/587/993.") },
+    }));
+
+    // 5. Roundcube Webmail container configuration check
+    let rc_env = safe_command("docker")
+        .args(["inspect", "--format", "{{.State.Running}}|{{range .Config.Env}}{{.}} {{end}}", "dockpanel-roundcube"])
+        .output()
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let (rc_ok, rc_detail, rc_fix) = match rc_env {
+        None => (
+            true,
+            "Roundcube webmail is not installed (optional — external IMAP/SMTP clients work directly).".to_string(),
+            serde_json::Value::Null,
+        ),
+        Some(raw) => {
+            let running = raw.starts_with("true|");
+            let uses_broken_localhost = raw.contains("ROUNDCUBEMAIL_DEFAULT_HOST=ssl://localhost");
+            let uses_gateway = raw.contains("host.docker.internal");
+            if !running {
+                (
+                    false,
+                    "Roundcube container is stopped.".to_string(),
+                    serde_json::json!("Click Repair Webmail in the Webmail card above."),
+                )
+            } else if uses_broken_localhost || !uses_gateway {
+                (
+                    false,
+                    "Roundcube is using a legacy IMAP host configuration that can fail login inside Docker (localhost / TLS CN mismatch).".to_string(),
+                    serde_json::json!("Click Repair Webmail in the Webmail card to upgrade Roundcube to host.docker.internal."),
+                )
+            } else {
+                (
+                    true,
+                    "Roundcube container is running with host-gateway IMAP/SMTP bridge configured.".to_string(),
+                    serde_json::Value::Null,
+                )
+            }
+        }
+    };
+    checks.push(serde_json::json!({
+        "id": "webmail",
+        "label": "Roundcube Webmail Bridge",
+        "ok": rc_ok,
+        "detail": rc_detail,
+        "fix": rc_fix,
+    }));
+
+    let all_ok = checks.iter().all(|c| c["ok"].as_bool() == Some(true));
+    Ok(Json(serde_json::json!({
+        "ok": all_ok,
+        "checks": checks,
+    })))
+}
+
+#[derive(Deserialize)]
+struct TestLoginRequest {
+    email: String,
+    password: String,
+}
+
+/// POST /mail/test-login — Verify mailbox authentication directly against Dovecot
+/// via `doveadm auth test <email>` with the password passed on stdin (never logged).
+async fn mail_test_login(Json(body): Json<TestLoginRequest>) -> Result<Json<serde_json::Value>, ApiErr> {
+    let email = body.email.trim().to_ascii_lowercase();
+    if !local_part_is_safe(&email)
+        || !email.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-' | '+'))
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid email address format"));
+    }
+    if body.password.is_empty() || body.password.contains('\n') || body.password.contains('\r') {
+        return Err(err(StatusCode::BAD_REQUEST, "Password is required"));
+    }
+
+    use tokio::io::AsyncWriteExt;
+    let mut child = safe_command("doveadm")
+        .args(["auth", "test", &email])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not run doveadm: {e}")))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(format!("{}\n", body.password).as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
+
+    let out = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+        .await
+        .map_err(|_| err(StatusCode::GATEWAY_TIMEOUT, "Dovecot auth check timed out"))?
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Auth check failed: {e}")))?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let authenticated = out.status.success() && stdout.to_ascii_lowercase().contains("auth succeeded");
+
+    let detail = if authenticated {
+        format!("Dovecot verified credentials for {email} cleanly.")
+    } else if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        "Authentication rejected by Dovecot — verify the mailbox exists in /etc/dovecot/users and reset its password if created on an older scheme.".to_string()
+    };
+
+    Ok(Json(serde_json::json!({
+        "ok": authenticated,
+        "authenticated": authenticated,
+        "email": email,
+        "detail": detail,
+    })))
 }
 
 // ── Mail queue management ───────────────────────────────────────────────
@@ -1621,6 +1966,7 @@ fn webmail_nginx_block(port: u16) -> String {
          \x20   proxy_set_header X-Forwarded-Host $host;\n\
          \x20   proxy_set_header Accept-Encoding \"\";\n\
          \x20   proxy_redirect / /webmail/;\n\
+         \x20   proxy_cookie_path / /webmail/;\n\
          \x20   sub_filter '\"/?_task=' '\"/webmail/?_task=';\n\
          \x20   sub_filter_once off;\n\
          \x20   sub_filter_types text/html application/json application/javascript text/javascript;\n\
@@ -1730,35 +2076,67 @@ async fn remove_webmail_nginx() {
     }
 }
 
+/// Render Roundcube's managed DockPanel drop-in configuration so webmail talks
+/// directly to this host's Dovecot/Postfix over the Docker host-gateway bridge.
+///
+/// Using `host.docker.internal` eliminates all three failure modes that broke
+/// inbox login on custom domains:
+///   1. `ssl://localhost` inside Docker (loopback inside the container itself).
+///   2. Docker bridge -> public IP NAT hairpin blocks / Cloudflare proxy timeouts.
+///   3. Multi-domain TLS CN mismatch between the panel cert and hosted mail domains.
+fn render_roundcube_config() -> &'static str {
+    r#"<?php
+// DockPanel managed Roundcube configuration — do not edit manually.
+$config['imap_host'] = 'ssl://host.docker.internal:993';
+$config['smtp_host'] = 'tls://host.docker.internal:587';
+$config['smtp_user'] = '%u';
+$config['smtp_pass'] = '%p';
+$config['request_path'] = '/webmail/';
+$config['enable_installer'] = false;
+$config['imap_conn_options'] = [
+  'ssl' => [
+    'verify_peer' => false,
+    'verify_peer_name' => false,
+    'allow_self_signed' => true,
+  ],
+];
+$config['smtp_conn_options'] = [
+  'ssl' => [
+    'verify_peer' => false,
+    'verify_peer_name' => false,
+    'allow_self_signed' => true,
+  ],
+];
+"#
+}
+
 /// POST /mail/webmail/install — Deploy Roundcube webmail via Docker.
 ///
 /// Idempotent: tears down any prior `dockpanel-roundcube` container before
-/// recreating, so env-var additions across releases apply on next Install
-/// click. Also writes the panel-vhost reverse-proxy fragment so the Open
-/// button at `${panel}/webmail/` works on both HTTP-on-IP and HTTPS-domain
-/// installs.
+/// recreating, so env-var and config fixes apply on next Install/Repair click.
 async fn webmail_install(Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>, ApiErr> {
-    let domain = body.get("domain").and_then(|v| v.as_str()).unwrap_or("localhost");
     let port = body.get("port").and_then(|v| v.as_u64()).unwrap_or(8888) as u16;
 
     tracing::info!("Installing Roundcube webmail on port {port}...");
 
     let _ = safe_command("docker").args(["rm", "-f", "dockpanel-roundcube"]).output().await;
 
-    // Webmail keeps its accounts, identities, contacts and preferences in a SQLite
-    // database, which its image places under this path whenever no external database is
-    // configured — and this install deliberately configures none. The image declares no
-    // volume there, so without this bind the whole lot lives in the container's writable
-    // layer, and the `rm -f` directly above (or any Update from the Apps page) takes it
-    // with the container. Bound under the app data directory, on the same
-    // `{APP_DATA_DIR}/{app}{path}` convention a template deploy uses, so the panel's own
-    // cleanup recognises it.
     let webmail_db = format!(
         "{}/roundcube/var/roundcube/db",
         crate::services::docker_apps::APP_DATA_DIR
     );
+    let webmail_cfg = format!(
+        "{}/roundcube/var/roundcube/config",
+        crate::services::docker_apps::APP_DATA_DIR
+    );
     if let Err(e) = std::fs::create_dir_all(&webmail_db) {
         tracing::warn!("Could not create {webmail_db} for webmail: {e}");
+    }
+    if let Err(e) = std::fs::create_dir_all(&webmail_cfg) {
+        tracing::warn!("Could not create {webmail_cfg} for webmail: {e}");
+    }
+    if let Err(e) = std::fs::write(format!("{webmail_cfg}/dockpanel.inc.php"), render_roundcube_config()) {
+        tracing::warn!("Could not write Roundcube managed config: {e}");
     }
 
     let panel_host = panel_server_name();
@@ -1766,11 +2144,13 @@ async fn webmail_install(Json(body): Json<serde_json::Value>) -> Result<Json<ser
         "run".into(), "-d".into(),
         "--name".into(), "dockpanel-roundcube".into(),
         "--restart".into(), "unless-stopped".into(),
+        "--add-host".into(), "host.docker.internal:host-gateway".into(),
         "-p".into(), format!("127.0.0.1:{port}:80"),
         "-v".into(), format!("{webmail_db}:/var/roundcube/db"),
-        "-e".into(), format!("ROUNDCUBEMAIL_DEFAULT_HOST=ssl://{domain}"),
+        "-v".into(), format!("{webmail_cfg}:/var/roundcube/config"),
+        "-e".into(), "ROUNDCUBEMAIL_DEFAULT_HOST=ssl://host.docker.internal".into(),
         "-e".into(), "ROUNDCUBEMAIL_DEFAULT_PORT=993".into(),
-        "-e".into(), format!("ROUNDCUBEMAIL_SMTP_SERVER=tls://{domain}"),
+        "-e".into(), "ROUNDCUBEMAIL_SMTP_SERVER=tls://host.docker.internal".into(),
         "-e".into(), "ROUNDCUBEMAIL_SMTP_PORT=587".into(),
         "-e".into(), "ROUNDCUBEMAIL_UPLOAD_MAX_FILESIZE=25M".into(),
         "-e".into(), "ROUNDCUBEMAIL_PROXY_WHITELIST=127.0.0.1".into(),
@@ -2774,5 +3154,37 @@ mod tests {
             assert!(!cols[1].contains(",,"), "empty owner in list: {line:?}");
         }
         assert!(!t.contains("@disabled.com"), "a disabled domain must get no row");
+    }
+
+    #[test]
+    fn render_dovecot_sni_conf_handles_v23_and_v24() {
+        let entries = vec![(
+            "drhinakhan.com".to_string(),
+            "/etc/dockpanel/ssl/drhinakhan.com/fullchain.pem".to_string(),
+            "/etc/dockpanel/ssl/drhinakhan.com/privkey.pem".to_string(),
+        )];
+
+        let v23 = render_dovecot_sni_conf(&entries, false);
+        assert!(v23.contains("local_name drhinakhan.com {"));
+        assert!(v23.contains("ssl_cert = </etc/dockpanel/ssl/drhinakhan.com/fullchain.pem"));
+        assert!(v23.contains("ssl_key = </etc/dockpanel/ssl/drhinakhan.com/privkey.pem"));
+
+        let v24 = render_dovecot_sni_conf(&entries, true);
+        assert!(v24.contains("local_name drhinakhan.com {"));
+        assert!(v24.contains("ssl_server_cert_file = /etc/dockpanel/ssl/drhinakhan.com/fullchain.pem"));
+        assert!(v24.contains("ssl_server_key_file = /etc/dockpanel/ssl/drhinakhan.com/privkey.pem"));
+    }
+
+    #[test]
+    fn roundcube_config_and_nginx_block_support_all_domains_over_docker_bridge() {
+        let rc = render_roundcube_config();
+        assert!(rc.contains("ssl://host.docker.internal:993"));
+        assert!(rc.contains("tls://host.docker.internal:587"));
+        assert!(rc.contains("imap_conn_options"));
+        assert!(rc.contains("smtp_conn_options"));
+
+        let ng = webmail_nginx_block(8888);
+        assert!(ng.contains("proxy_cookie_path / /webmail/;"));
+        assert!(ng.contains("http://127.0.0.1:8888/"));
     }
 }

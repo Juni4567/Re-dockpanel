@@ -36,5 +36,9 @@ describe("DesktopMailCatcher Component", () => {
     expect(html).toContain("Send Test Email");
     expect(html).toContain("Clear Inbox");
     expect(html).toContain("mysite.test");
+    expect(html).toContain("All Mail");
+    expect(html).toContain("Unread");
+    expect(html).toContain("Attachments");
+    expect(html).toContain("SMTP Config");
   });
 });

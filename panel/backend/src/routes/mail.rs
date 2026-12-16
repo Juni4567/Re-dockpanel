@@ -634,10 +634,20 @@ pub async fn domain_dns(
     )
     .into_iter()
     .map(|r| {
+        let chunks = if r.record_type == "TXT" && r.value.len() > 255 {
+            Some(crate::services::prerequisites::mail::split_txt_chunks(&r.value, 255))
+        } else {
+            None
+        };
         serde_json::json!({
             "type": r.record_type,
-            "name": r.fqdn,
+            // Relative host label (`@`, `_dmarc`, `dockpanel._domainkey`) for DNS UIs
+            // that automatically append `.{domain}` — prevents doubled-domain mistakes.
+            "host": r.name,
+            "name": r.name,
+            "fqdn": r.fqdn,
             "content": r.value,
+            "chunks": chunks,
             "description": r.purpose.unwrap_or_default(),
         })
     })
@@ -1493,7 +1503,13 @@ async fn auto_create_mail_dns(
             .map(|record| {
                 let name = format!("{}.", record.fqdn);
                 let content = if record.record_type == "TXT" {
-                    format!("\"{}\"", record.value)
+                    // RFC 1035 / PowerDNS requires TXT values >255 bytes (2048-bit DKIM)
+                    // to be split into space-separated quoted chunks.
+                    crate::services::prerequisites::mail::split_txt_chunks(&record.value, 255)
+                        .into_iter()
+                        .map(|chunk| format!("\"{chunk}\""))
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 } else if record.record_type == "MX" {
                     // "10 mail.example.com" → "10 mail.example.com."
                     match record.value.rsplit_once(' ') {
@@ -1951,6 +1967,126 @@ pub async fn preflight(
     .await;
 
     Ok(Json(serde_json::json!({ "domain": domain, "checks": checks })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct TestMailboxLoginRequest {
+    pub email: String,
+    pub password: String,
+}
+
+/// POST /api/mail/domains/{id}/sync — Explicitly re-sync Postfix, Dovecot,
+/// OpenDKIM, and per-domain SNI TLS maps on the mail server and surface any
+/// agent error directly to the operator.
+pub async fn sync_domain(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (domain, server_id, agent) = mail_domain_agent_for_caller(&state, id, &claims).await?;
+
+    let unscoped: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM mail_domains WHERE server_id IS NULL")
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| internal_error("count unscoped mail domains", e))?;
+    if unscoped > 0 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            &format!(
+                "{unscoped} mail domain(s) are not assigned to a server; assign all domains before syncing."
+            ),
+        ));
+    }
+
+    let payload = mail_sync_payload(&state, server_id)
+        .await
+        .map_err(|e| internal_error("build mail sync payload", e))?;
+
+    let result = agent
+        .post("/mail/sync", Some(payload))
+        .await
+        .map_err(|e| agent_error("Mail config sync", e))?;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "domain": domain,
+        "result": result,
+    })))
+}
+
+/// POST /api/mail/domains/{id}/diagnose — Run live end-to-end diagnostics for
+/// inbox login (Postfix/Dovecot/OpenDKIM, `/etc/dovecot/users`, TLS cert/SNI,
+/// IMAP/SMTP ports, Roundcube bridge config) + DNS verification.
+pub async fn diagnose_domain(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (domain, server_id, agent) = mail_domain_agent_for_caller(&state, id, &claims).await?;
+    let (_, selector, dkim_pub, _) = mail_domain_identity(&state.db, id, &claims).await?;
+
+    let server_diag = agent
+        .post("/mail/diagnose", Some(serde_json::json!({ "domain": domain })))
+        .await
+        .map_err(|e| agent_error("Mail diagnostics", e))?;
+
+    let server_ip = crate::helpers::public_ip_for_server(&state.db, Some(server_id))
+        .await
+        .unwrap_or_default();
+    let dns = crate::services::prerequisites::mail::check_mail_dns_published(
+        &domain,
+        &selector,
+        dkim_pub.as_deref(),
+        &server_ip,
+    )
+    .await;
+
+    let server_ok = server_diag.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let dns_ok = dns.state == crate::services::prerequisites::PrereqState::Satisfied;
+
+    Ok(Json(serde_json::json!({
+        "ok": server_ok && dns_ok,
+        "domain": domain,
+        "server_ok": server_ok,
+        "server_checks": server_diag.get("checks").cloned().unwrap_or_else(|| serde_json::json!([])),
+        "dns": dns,
+    })))
+}
+
+/// POST /api/mail/domains/{id}/test-login — Verify a mailbox's password
+/// directly against Dovecot (`doveadm auth test`) on the domain's mail server.
+pub async fn test_mailbox_login(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<TestMailboxLoginRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (domain, _server_id, agent) = mail_domain_agent_for_caller(&state, id, &claims).await?;
+
+    let email = body.email.trim().to_ascii_lowercase();
+    if !email.ends_with(&format!("@{domain}")) || !is_wellformed_address(&email, "") {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            &format!("Email must be a valid mailbox under @{domain}"),
+        ));
+    }
+    if body.password.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "Password is required"));
+    }
+
+    let result = agent
+        .post(
+            "/mail/test-login",
+            Some(serde_json::json!({
+                "email": email,
+                "password": body.password,
+            })),
+        )
+        .await
+        .map_err(|e| agent_error("Mailbox login test", e))?;
+
+    Ok(Json(result))
 }
 
 // ── Mail Logs & Storage (agent proxies) ──────────────────────────────────

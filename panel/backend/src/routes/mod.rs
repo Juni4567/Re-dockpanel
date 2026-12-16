@@ -1783,9 +1783,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/mail/relay/configure", post(mail::relay_configure))
         .route("/api/mail/relay/status", get(mail::relay_status))
         .route("/api/mail/relay/remove", post(mail::relay_remove))
-        // Mail: DNS Verification
+        // Mail: DNS Verification & Diagnostics
         .route("/api/mail/domains/{id}/dns-check", get(mail::dns_check))
         .route("/api/mail/domains/{id}/preflight", get(mail::preflight))
+        .route("/api/mail/domains/{id}/sync", post(mail::sync_domain))
+        .route("/api/mail/domains/{id}/diagnose", post(mail::diagnose_domain))
+        .route("/api/mail/domains/{id}/test-login", post(mail::test_mailbox_login))
         // Mail: Logs & Storage
         .route("/api/mail/logs", get(mail::mail_logs))
         .route("/api/mail/storage", get(mail::mail_storage))

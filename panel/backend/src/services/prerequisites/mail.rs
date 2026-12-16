@@ -188,10 +188,125 @@ pub(crate) fn record_satisfies(expected: &DnsRecordHint, found: &str, server_ip:
     }
 }
 
+/// Split a long DNS TXT record value (e.g. a 2048-bit DKIM key) into RFC 1035
+/// compliant chunks (<= 255 bytes each) for DNS providers or PowerDNS zones
+/// that require explicit multi-string quoting.
+pub fn split_txt_chunks(value: &str, max_len: usize) -> Vec<String> {
+    let limit = max_len.max(1);
+    if value.len() <= limit {
+        return vec![value.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < value.len() {
+        let mut end = (start + limit).min(value.len());
+        while end > start && !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        chunks.push(value[start..end].to_string());
+        start = end;
+    }
+    chunks
+}
+
 fn strip_quotes(s: &str) -> String {
-    // A TXT value served in chunks arrives as `"part1" "part2"` — join it back
-    // before comparing, or a long DKIM key never matches.
-    s.trim().replace("\" \"", "").trim_matches('"').trim().to_string()
+    // A TXT value served in chunks arrives as `"part1" "part2"` (or separated by
+    // multiple spaces/tabs), and BIND/dig may escape semicolons as `\;`.
+    // Reassemble the contiguous string before comparing so long DKIM keys match.
+    let unescaped = s.trim().replace("\\;", ";").replace("\\\"", "\"");
+    if !unescaped.contains('"') {
+        return unescaped;
+    }
+    let mut out = String::with_capacity(unescaped.len());
+    let mut in_quotes = false;
+    for ch in unescaped.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if in_quotes || !ch.is_whitespace() {
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Helper for computing the common accidental doubled-domain FQDN created when
+/// a user pastes a full FQDN (`selector._domainkey.example.com`) into a DNS
+/// provider Host field that automatically appends `.example.com`.
+pub fn doubled_fqdn(fqdn: &str, domain: &str) -> Option<String> {
+    let f = fqdn.trim().trim_end_matches('.');
+    let d = domain.trim().trim_end_matches('.');
+    if f.is_empty() || d.is_empty() || f.eq_ignore_ascii_case(d) {
+        return None;
+    }
+    Some(format!("{f}.{d}"))
+}
+
+async fn run_dig(args: &[&str]) -> Option<Vec<String>> {
+    let out = safe_command("dig").args(args).output().await.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && !l.starts_with(";;"))
+            .collect(),
+    )
+}
+
+/// Look up any FQDN + record type with TCP + public resolver fallback so large
+/// DKIM TXT records don't get truncated over UDP or hidden by stale local stub
+/// negative caches. `None` means `dig` itself could not query anything.
+async fn lookup_name(fqdn: &str, rtype: &str) -> Option<Vec<String>> {
+    if !crate::routes::dns::is_safe_dig_arg(fqdn, true) {
+        return None;
+    }
+    let rtype = match rtype {
+        "A" | "MX" | "TXT" => rtype,
+        _ => return None,
+    };
+
+    let mut any_succeeded = false;
+
+    if let Some(rows) = run_dig(&["+short", "+time=3", "+tries=1", rtype, fqdn]).await {
+        any_succeeded = true;
+        if !rows.is_empty() {
+            return Some(rows);
+        }
+    }
+
+    // Retry large TXT records over TCP (avoids UDP 512-byte truncation) and then
+    // query public resolvers directly to bypass stale local negative caching.
+    if rtype == "TXT" {
+        if let Some(rows) = run_dig(&["+short", "+tcp", "+time=3", "+tries=1", rtype, fqdn]).await {
+            any_succeeded = true;
+            if !rows.is_empty() {
+                return Some(rows);
+            }
+        }
+    }
+
+    for resolver in ["@1.1.1.1", "@8.8.8.8"] {
+        let mut args = vec![resolver, "+short", "+time=3", "+tries=1"];
+        if rtype == "TXT" {
+            args.push("+tcp");
+        }
+        args.push(rtype);
+        args.push(fqdn);
+        if let Some(rows) = run_dig(&args).await {
+            any_succeeded = true;
+            if !rows.is_empty() {
+                return Some(rows);
+            }
+        }
+    }
+
+    if any_succeeded {
+        Some(Vec::new())
+    } else {
+        None
+    }
 }
 
 /// Look one record up. `None` means we could not ask — never "not published".
@@ -200,34 +315,7 @@ fn strip_quotes(s: &str) -> String {
 /// `dig` installed would otherwise report every record as missing and send the
 /// operator to their registrar to re-create records that are already correct.
 async fn lookup(record: &DnsRecordHint) -> Option<Vec<String>> {
-    // Defence in depth. `is_valid_domain` already guards what reaches
-    // `mail_domains`, but this module is callable from anywhere, and a name that
-    // dig parses as an option is a command-injection primitive.
-    if !crate::routes::dns::is_safe_dig_arg(&record.fqdn, true) {
-        return None;
-    }
-    let rtype = match record.record_type.as_str() {
-        "A" | "MX" | "TXT" => record.record_type.as_str(),
-        _ => return None,
-    };
-
-    let out = safe_command("dig")
-        .args(["+short", "+time=3", "+tries=1", rtype, &record.fqdn])
-        .output()
-        .await
-        .ok()?;
-
-    if !out.status.success() {
-        return None;
-    }
-
-    Some(
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect(),
-    )
+    lookup_name(&record.fqdn, &record.record_type).await
 }
 
 /// Check: are this mail domain's DNS records actually published, and do they
@@ -257,6 +345,7 @@ pub async fn check_mail_dns_published(
     let mut checked: Vec<DnsRecordHint> = Vec::with_capacity(wanted.len());
     let mut missing: Vec<String> = Vec::new();
     let mut observed: Vec<String> = Vec::new();
+    let mut doubled_hints: Vec<String> = Vec::new();
     let mut unreadable = 0usize;
 
     for record in wanted {
@@ -269,6 +358,43 @@ pub async fn check_mail_dns_published(
                 let present = found.iter().any(|f| record_satisfies(&record, f, server_ip));
                 if !present {
                     missing.push(format!("{} {}", record.record_type, record.fqdn));
+                    // Detect the #1 DNS UI mistake: pasting the full FQDN into a Host field
+                    // that automatically appends `.{domain}`, creating `{fqdn}.{domain}`.
+                    if let Some(typo_fqdn) = doubled_fqdn(&record.fqdn, domain) {
+                        if let Some(typo_rows) = lookup_name(&typo_fqdn, &record.record_type).await {
+                            if typo_rows
+                                .iter()
+                                .any(|f| record_satisfies(&record, f, server_ip))
+                            {
+                                let hint = format!(
+                                    "DOUBLED DOMAIN DETECTED: {} was published at {} instead of {}. Your DNS provider appends .{} automatically — change the Host/Name field to just \"{}\".",
+                                    record.record_type, typo_fqdn, record.fqdn, domain, record.name
+                                );
+                                observed.push(hint.clone());
+                                doubled_hints.push(hint);
+                            }
+                        }
+                    }
+                } else if record.record_type == "MX" {
+                    // If MX points to mail.<domain>, verify that mail.<domain> resolves to this server IP.
+                    let mail_host = format!("mail.{domain}");
+                    let uses_mail_sub = found.iter().any(|f| {
+                        strip_quotes(f)
+                            .split_whitespace()
+                            .last()
+                            .map(|h| h.trim_end_matches('.').eq_ignore_ascii_case(&mail_host))
+                            .unwrap_or(false)
+                    });
+                    if uses_mail_sub {
+                        if let Some(mail_a) = lookup_name(&mail_host, "A").await {
+                            if !mail_a.iter().any(|ip| strip_quotes(ip) == server_ip) {
+                                observed.push(format!(
+                                    "WARNING: MX points to {mail_host}, which resolves to {} instead of {server_ip}",
+                                    if mail_a.is_empty() { "nothing".to_string() } else { mail_a.join(" / ") }
+                                ));
+                            }
+                        }
+                    }
                 }
                 if !found.is_empty() {
                     observed.push(format!(
@@ -296,7 +422,7 @@ pub async fn check_mail_dns_published(
             .with_observed(observed);
     }
 
-    let rendered = {
+    let mut rendered = {
         let count = missing.len().to_string();
         let total = checked.len().to_string();
         let joined = missing.join(", ");
@@ -313,6 +439,11 @@ pub async fn check_mail_dns_published(
         };
         MAIL_DNS_CHECK.result(outcome, &vars)
     };
+
+    if !doubled_hints.is_empty() {
+        rendered.detail.push_str("\n\n");
+        rendered.detail.push_str(&doubled_hints.join("\n"));
+    }
 
     rendered
         .with_expected(server_ip.to_string())
@@ -488,6 +619,33 @@ mod tests {
         let dkim = txt_starting("v=DKIM1");
         let split = format!("\"{}\" \"{}\"", &dkim.value[..40], &dkim.value[40..]);
         assert!(record_satisfies(&dkim, &split, "203.0.113.7"));
+
+        // Escaped semicolons and multi-space / tab separated chunks from BIND/dig
+        let escaped_split = format!(
+            "\"{}\"   \t  \"{}\"",
+            dkim.value[..40].replace(';', "\\;"),
+            &dkim.value[40..]
+        );
+        assert!(record_satisfies(&dkim, &escaped_split, "203.0.113.7"));
+    }
+
+    #[test]
+    fn split_txt_chunks_respects_255_byte_limit() {
+        let long = "a".repeat(412);
+        let chunks = split_txt_chunks(&long, 255);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].len(), 255);
+        assert_eq!(chunks[1].len(), 157);
+        assert_eq!(chunks.concat(), long);
+    }
+
+    #[test]
+    fn doubled_fqdn_flags_non_apex_records_only() {
+        assert_eq!(
+            doubled_fqdn("dockpanel._domainkey.drhinakhan.com", "drhinakhan.com").as_deref(),
+            Some("dockpanel._domainkey.drhinakhan.com.drhinakhan.com")
+        );
+        assert_eq!(doubled_fqdn("drhinakhan.com", "drhinakhan.com"), None);
     }
 
     #[test]

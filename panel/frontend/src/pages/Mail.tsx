@@ -5,7 +5,7 @@ import { useState, useEffect } from "react";
 import { api } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
 import { PrereqCallout, type PrereqResult } from "../components/Prerequisite";
-import { InfoTip } from "../components/FieldHelp";
+import { InfoTip, MetricInfoTip } from "../components/FieldHelp";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Modal from "../components/Modal";
 import DesktopMailCatcher from "../components/DesktopMailCatcher";
@@ -64,9 +64,35 @@ interface MailAlias {
 
 interface DnsRecord {
   type: string;
+  host?: string;
   name: string;
+  fqdn?: string;
   content: string;
+  chunks?: string[] | null;
   description: string;
+}
+
+interface MailDiagnosticCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+  fix?: string | null;
+}
+
+interface MailDiagnosticsReport {
+  ok: boolean;
+  domain: string;
+  server_ok: boolean;
+  server_checks: MailDiagnosticCheck[];
+  dns: PrereqResult;
+}
+
+interface MailboxLoginTestResult {
+  ok: boolean;
+  authenticated: boolean;
+  email: string;
+  detail: string;
 }
 
 interface QueueItem {
@@ -166,7 +192,7 @@ function ServerMailAdmin() {
   const isAdmin = user?.role === "admin";
   const [domains, setDomains] = useState<MailDomain[]>([]);
   const [selectedDomain, setSelectedDomain] = useState<MailDomain | null>(null);
-  const [tab, setTab] = useState<"accounts" | "aliases" | "dns" | "queue" | "logs">("accounts");
+  const [tab, setTab] = useState<"accounts" | "aliases" | "dns" | "diagnostics" | "queue" | "logs">("accounts");
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
   const [aliases, setAliases] = useState<MailAlias[]>([]);
   const [dnsRecords, setDnsRecords] = useState<DnsRecord[]>([]);
@@ -232,9 +258,80 @@ function ServerMailAdmin() {
   const [backups, setBackups] = useState<MailBackup[]>([]);
   const [backingUp, setBackingUp] = useState<string | null>(null);
 
-  // DNS verification
+  // DNS verification, diagnostics & login test
   const [dnsCheck, setDnsCheck] = useState<{ checks: DnsCheckItem[]; all_pass: boolean; prereq?: PrereqResult } | null>(null);
   const [checkingDns, setCheckingDns] = useState(false);
+  const [repairingWebmail, setRepairingWebmail] = useState(false);
+  const [syncingMail, setSyncingMail] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<MailDiagnosticsReport | null>(null);
+  const [runningDiagnostics, setRunningDiagnostics] = useState(false);
+  const [testLoginEmail, setTestLoginEmail] = useState("");
+  const [testLoginPassword, setTestLoginPassword] = useState("");
+  const [testingLogin, setTestingLogin] = useState(false);
+  const [testLoginResult, setTestLoginResult] = useState<MailboxLoginTestResult | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const copyText = async (key: string, value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
+    } catch {
+      window.prompt(`Copy ${label}:`, value);
+    }
+  };
+
+  const handleSyncMail = async () => {
+    if (!selectedDomain) return;
+    setSyncingMail(true);
+    try {
+      await api.post(`/mail/domains/${selectedDomain.id}/sync`, {});
+      setMessage({ text: `Synced Postfix, Dovecot & SNI TLS maps for ${selectedDomain.domain}`, type: "success" });
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : "Mail sync failed", type: "error" });
+    } finally {
+      setSyncingMail(false);
+    }
+  };
+
+  const handleRunDiagnostics = async () => {
+    if (!selectedDomain) return;
+    setRunningDiagnostics(true);
+    try {
+      const data = await api.post<MailDiagnosticsReport>(`/mail/domains/${selectedDomain.id}/diagnose`, {});
+      setDiagnostics(data);
+    } catch (e) {
+      setMessage({ text: e instanceof Error ? e.message : "Diagnostics failed", type: "error" });
+    } finally {
+      setRunningDiagnostics(false);
+    }
+  };
+
+  const handleTestMailboxLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedDomain || !testLoginEmail.trim() || !testLoginPassword) return;
+    setTestingLogin(true);
+    setTestLoginResult(null);
+    const fullEmail = testLoginEmail.includes("@")
+      ? testLoginEmail.trim()
+      : `${testLoginEmail.trim()}@${selectedDomain.domain}`;
+    try {
+      const res = await api.post<MailboxLoginTestResult>(`/mail/domains/${selectedDomain.id}/test-login`, {
+        email: fullEmail,
+        password: testLoginPassword,
+      });
+      setTestLoginResult(res);
+    } catch (err) {
+      setTestLoginResult({
+        ok: false,
+        authenticated: false,
+        email: fullEmail,
+        detail: err instanceof Error ? err.message : "Login test request failed",
+      });
+    } finally {
+      setTestingLogin(false);
+    }
+  };
 
   // Mail logs
   const [mailLogs, setMailLogs] = useState<MailLogs | null>(null);
@@ -284,6 +381,11 @@ function ServerMailAdmin() {
 
   const selectDomain = async (domain: MailDomain) => {
     setSelectedDomain(domain);
+    setDnsCheck(null);
+    setDiagnostics(null);
+    setTestLoginResult(null);
+    setTestLoginEmail("");
+    setTestLoginPassword("");
     loadDomainData(domain.id);
   };
 
@@ -672,25 +774,56 @@ function ServerMailAdmin() {
           {webmail && (
             <div className="bg-dark-800 rounded-lg border border-dark-500 p-4 elevation-1">
               <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Webmail</h3>
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Webmail</h3>
+                  <MetricInfoTip
+                    label="Roundcube Webmail"
+                    description="Connects directly to the host's Dovecot (IMAP 993) and Postfix (SMTP 587) over host.docker.internal so every hosted domain can sign in without loopback or TLS mismatch errors."
+                    items={[
+                      "Click Repair if Roundcube was installed earlier and fails to authenticate.",
+                      "Always log in with your full email address (e.g. info@example.com).",
+                    ]}
+                  />
+                </div>
                 <div className={`w-2.5 h-2.5 rounded-full ${webmail.running ? "bg-rust-500" : webmail.installed ? "bg-warn-500" : "bg-dark-500"}`} />
               </div>
               <p className="text-sm text-dark-100 mb-3">
                 {webmail.running ? `Running (:${webmail.port})` : webmail.installed ? "Stopped" : "Not installed"}
               </p>
               {!webmail.installed ? (
-                <button onClick={async () => {
+                <button disabled={repairingWebmail} onClick={async () => {
                   const domain = selectedDomain?.domain || "localhost";
+                  setRepairingWebmail(true);
                   try { const r = await api.post<{ port: number }>("/mail/webmail/install", { domain, port: 8888 }); setWebmail({ installed: true, running: true, port: r.port || 8888 }); setMessage({ text: "Roundcube deployed", type: "success" }); }
                   catch (e) { setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" }); }
-                }} className="w-full px-3 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 transition-colors">Install Roundcube</button>
+                  finally { setRepairingWebmail(false); }
+                }} className="w-full px-3 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 transition-colors disabled:opacity-50">{repairingWebmail ? "Deploying..." : "Install Roundcube"}</button>
               ) : (
-                <div className="flex gap-2">
+                <div className="flex gap-1.5">
                   {webmail.running && (
-                    <a href="/webmail/" target="_blank" rel="noopener noreferrer" className="flex-1 px-3 py-1.5 bg-dark-700 text-dark-100 rounded text-xs font-medium hover:bg-dark-600 transition-colors text-center">Open</a>
+                    <a href="/webmail/" target="_blank" rel="noopener noreferrer" className="flex-1 px-2.5 py-1.5 bg-dark-700 text-dark-100 rounded text-xs font-medium hover:bg-dark-600 transition-colors text-center">Open</a>
                   )}
+                  <button
+                    disabled={repairingWebmail}
+                    onClick={async () => {
+                      const domain = selectedDomain?.domain || "localhost";
+                      setRepairingWebmail(true);
+                      try {
+                        const r = await api.post<{ port: number }>("/mail/webmail/install", { domain, port: webmail.port || 8888 });
+                        setWebmail({ installed: true, running: true, port: r.port || webmail.port || 8888 });
+                        setMessage({ text: "Roundcube container & IMAP/SMTP bridge config repaired", type: "success" });
+                      } catch (e) {
+                        setMessage({ text: e instanceof Error ? e.message : "Repair failed", type: "error" });
+                      } finally {
+                        setRepairingWebmail(false);
+                      }
+                    }}
+                    className="flex-1 px-2.5 py-1.5 bg-rust-500/20 text-rust-300 border border-rust-500/30 rounded text-xs font-medium hover:bg-rust-500/30 transition-colors disabled:opacity-50"
+                  >
+                    {repairingWebmail ? "Repairing..." : "Repair"}
+                  </button>
                   <button onClick={() => setPendingConfirm({ type: "remove_webmail", label: "Remove Roundcube webmail?" })}
-                    className="flex-1 px-3 py-1.5 bg-dark-700 text-dark-100 rounded text-xs font-medium hover:bg-dark-600 transition-colors">Remove</button>
+                    className="px-2.5 py-1.5 bg-dark-700 text-dark-200 rounded text-xs font-medium hover:bg-dark-600 transition-colors">Remove</button>
                 </div>
               )}
             </div>
@@ -960,11 +1093,11 @@ function ServerMailAdmin() {
                     AdminUser. They are not a filtered view of this domain, so
                     there is nothing to scope them down to. */}
                 {(isAdmin
-                  ? (["accounts", "aliases", "dns", "queue", "logs"] as const)
-                  : (["accounts", "aliases", "dns"] as const)
+                  ? (["accounts", "aliases", "dns", "diagnostics", "queue", "logs"] as const)
+                  : (["accounts", "aliases", "dns", "diagnostics"] as const)
                 ).map((t) => (
-                  <button key={t} onClick={() => setTab(t)} className={`px-4 py-2.5 text-xs font-medium uppercase tracking-wider transition-colors ${tab === t ? "text-dark-50 border-b-2 border-dark-50" : "text-dark-300 hover:text-dark-100"}`}>
-                    {t === "dns" ? "DNS Records" : t === "queue" ? "Queue" : t === "logs" ? "Logs" : t.charAt(0).toUpperCase() + t.slice(1)}
+                  <button key={t} onClick={() => setTab(t)} className={`px-4 py-2.5 text-xs font-medium uppercase tracking-wider transition-colors whitespace-nowrap ${tab === t ? "text-dark-50 border-b-2 border-dark-50" : "text-dark-300 hover:text-dark-100"}`}>
+                    {t === "dns" ? "DNS Records" : t === "diagnostics" ? "Diagnostics & Login" : t === "queue" ? "Queue" : t === "logs" ? "Logs" : t.charAt(0).toUpperCase() + t.slice(1)}
                   </button>
                 ))}
               </div>
@@ -1304,19 +1437,29 @@ function ServerMailAdmin() {
                           the whole point of the tab. VERIFYING them is
                           `dns_check`, which is AdminUser, so the button goes and
                           the records stay. */}
-                      {isAdmin && (
-                      <button disabled={checkingDns} onClick={async () => {
-                        if (!selectedDomain) return;
-                        setCheckingDns(true);
-                        try {
-                          const data = await api.get<{ checks: DnsCheckItem[]; all_pass: boolean; prereq?: PrereqResult }>(`/mail/domains/${selectedDomain.id}/dns-check`);
-                          setDnsCheck(data);
-                        } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Check failed", type: "error" }); }
-                        finally { setCheckingDns(false); }
-                      }} className="px-3 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 disabled:opacity-50">
-                        {checkingDns ? "Checking..." : "Verify DNS"}
-                      </button>
-                      )}
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={syncingMail}
+                          onClick={handleSyncMail}
+                          className="px-3 py-1.5 bg-dark-700 text-dark-100 rounded text-xs font-medium hover:bg-dark-600 disabled:opacity-50"
+                        >
+                          {syncingMail ? "Syncing..." : "Re-Sync Mail Config"}
+                        </button>
+                        {isAdmin && (
+                        <button disabled={checkingDns} onClick={async () => {
+                          if (!selectedDomain) return;
+                          setCheckingDns(true);
+                          try {
+                            const data = await api.get<{ checks: DnsCheckItem[]; all_pass: boolean; prereq?: PrereqResult }>(`/mail/domains/${selectedDomain.id}/dns-check`);
+                            setDnsCheck(data);
+                          } catch (e) { setMessage({ text: e instanceof Error ? e.message : "Check failed", type: "error" }); }
+                          finally { setCheckingDns(false); }
+                        }} className="px-3 py-1.5 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 disabled:opacity-50">
+                          {checkingDns ? "Checking..." : "Verify DNS"}
+                        </button>
+                        )}
+                      </div>
                     </div>
 
                     {dnsCheck && (
@@ -1346,31 +1489,272 @@ function ServerMailAdmin() {
                         create, and why it matters. */}
                     <PrereqCallout prereq={dnsCheck?.prereq ?? null} className="mb-4" />
 
-                    <p className="text-xs text-dark-200 mb-4">Add these records to your DNS provider for {selectedDomain.domain} to send and receive email properly.</p>
+                    <div className="mb-4 px-3.5 py-2.5 bg-dark-900/80 border border-dark-600 rounded text-xs text-dark-200 leading-relaxed">
+                      Most DNS providers (Cloudflare, Namecheap, GoDaddy, Hostinger, Route 53) automatically append{" "}
+                      <code className="text-dark-50 font-mono">.{selectedDomain.domain}</code>. Enter the short{" "}
+                      <strong className="text-dark-50">Host / Name</strong> below (for example{" "}
+                      <code className="text-dark-50 font-mono">dockpanel._domainkey</code>) — only use the{" "}
+                      <strong className="text-dark-50">Full FQDN</strong> if your provider explicitly asks for a full domain name.
+                    </div>
                     {dnsRecords.length === 0 ? (
                       <p className="text-dark-300 text-sm text-center py-8">No DNS records generated yet</p>
                     ) : (
                       <div className="space-y-3">
-                        {dnsRecords.map((rec, i) => (
-                          <div key={i} className="bg-dark-900 border border-dark-500 p-4">
-                            <div className="flex items-center gap-2 mb-2">
-                              <span className="px-2 py-0.5 text-xs font-medium bg-accent-500/15 text-accent-400">{rec.type}</span>
-                              <span className="text-xs text-dark-200">{rec.description}</span>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
-                              <div>
-                                <span className="text-dark-300">Name: </span>
-                                <span className="text-dark-50">{rec.name}</span>
+                        {dnsRecords.map((rec, i) => {
+                          const hostLabel = rec.host || rec.name;
+                          const showFqdn = Boolean(rec.fqdn && rec.fqdn !== hostLabel);
+                          const chunks =
+                            rec.chunks && rec.chunks.length > 1
+                              ? rec.chunks
+                              : rec.type === "TXT" && rec.content.length > 255
+                                ? rec.content.match(/.{1,255}/g) || []
+                                : [];
+                          const splitTxt = chunks.map((c) => `"${c}"`).join(" ");
+                          return (
+                            <div key={i} className="bg-dark-900 border border-dark-500 rounded p-4 space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2 py-0.5 text-xs font-mono font-semibold bg-accent-500/15 text-accent-400 rounded">{rec.type}</span>
+                                  <span className="text-xs text-dark-200">{rec.description}</span>
+                                </div>
+                                {chunks.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(`split-${i}`, splitTxt, "split 255-char TXT")}
+                                    className="px-2 py-1 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-[11px] font-medium"
+                                  >
+                                    {copiedKey === `split-${i}` ? "Copied Split TXT" : "Copy Split 255-char TXT"}
+                                  </button>
+                                )}
                               </div>
-                              <div>
-                                <span className="text-dark-300">Value: </span>
-                                <span className="text-dark-50 break-all">{rec.content}</span>
+                              <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 text-xs font-mono">
+                                <div className="lg:col-span-4 space-y-1.5">
+                                  <div className="flex items-start justify-between gap-2 bg-dark-950/60 border border-dark-700 rounded px-2.5 py-1.5">
+                                    <div className="min-w-0">
+                                      <span className="block text-[10px] uppercase tracking-wider text-dark-400 font-sans">Host / Name</span>
+                                      <span className="text-dark-50 break-all">{hostLabel}</span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => copyText(`host-${i}`, hostLabel, "host")}
+                                      className="px-1.5 py-0.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-[10px] font-sans shrink-0"
+                                    >
+                                      {copiedKey === `host-${i}` ? "Copied" : "Copy"}
+                                    </button>
+                                  </div>
+                                  {showFqdn && rec.fqdn && (
+                                    <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-dark-300">
+                                      <span className="truncate" title={rec.fqdn}>
+                                        <span className="text-dark-400 font-sans">Full FQDN: </span>
+                                        {rec.fqdn}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => copyText(`fqdn-${i}`, rec.fqdn!, "full FQDN")}
+                                        className="text-accent-400 hover:text-accent-300 text-[10px] font-sans shrink-0"
+                                      >
+                                        {copiedKey === `fqdn-${i}` ? "Copied" : "Copy"}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="lg:col-span-8 flex items-start justify-between gap-2 bg-dark-950/60 border border-dark-700 rounded px-2.5 py-1.5">
+                                  <div className="min-w-0">
+                                    <span className="block text-[10px] uppercase tracking-wider text-dark-400 font-sans">Value</span>
+                                    <span className="text-dark-50 break-all">{rec.content}</span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(`val-${i}`, rec.content, "value")}
+                                    className="px-1.5 py-0.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-[10px] font-sans shrink-0"
+                                  >
+                                    {copiedKey === `val-${i}` ? "Copied" : "Copy"}
+                                  </button>
+                                </div>
                               </div>
                             </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Mail Client Connection Settings */}
+                    <div className="mt-6 bg-dark-900 border border-dark-600 rounded p-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <h4 className="text-xs font-mono uppercase tracking-widest text-dark-300">
+                          Email Client Settings (Apple Mail, Outlook, Thunderbird, Mobile)
+                        </h4>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                        {[
+                          { label: "Server Host", value: selectedDomain.domain, sub: "Unproxied (DNS only)" },
+                          { label: "Incoming IMAP", value: "Port 993", sub: "SSL/TLS · Normal password", copy: "993" },
+                          { label: "Outgoing SMTP", value: "Port 587", sub: "STARTTLS (or 465 SSL/TLS)", copy: "587" },
+                          { label: "Username", value: `user@${selectedDomain.domain}`, sub: "Full email address" },
+                        ].map((item) => (
+                          <div key={item.label} className="bg-dark-950/60 border border-dark-700 rounded p-2.5 flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[10px] uppercase tracking-wider text-dark-400">{item.label}</div>
+                              <div className="font-mono text-dark-50 mt-0.5 truncate" title={item.value}>{item.value}</div>
+                              <div className="text-[10px] text-dark-300 mt-0.5">{item.sub}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => copyText(`client-${item.label}`, item.copy || item.value, item.label)}
+                              className="px-1.5 py-0.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-[10px] shrink-0"
+                            >
+                              {copiedKey === `client-${item.label}` ? "Copied" : "Copy"}
+                            </button>
                           </div>
                         ))}
                       </div>
-                    )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Diagnostics & Login Test Tab */}
+                {tab === "diagnostics" && (
+                  <div className="space-y-6">
+                    <div className="bg-dark-900 border border-dark-600 rounded p-4 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="text-xs font-mono uppercase tracking-widest text-dark-200">
+                              Mail Stack Diagnostics
+                            </h3>
+                            <MetricInfoTip
+                              label="End-to-End Mail Diagnostics"
+                              description="Checks Postfix, Dovecot, OpenDKIM, synced Dovecot user records, TLS/SNI certificates, open IMAP/SMTP ports, Roundcube bridge settings, and live DNS propagation."
+                            />
+                          </div>
+                          <p className="text-xs text-dark-300 mt-0.5">
+                            Inspect server-side login &amp; delivery health for <code className="font-mono text-dark-100">{selectedDomain.domain}</code>.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={syncingMail}
+                            onClick={handleSyncMail}
+                            className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded text-xs font-medium disabled:opacity-50"
+                          >
+                            {syncingMail ? "Syncing..." : "Re-Sync Mail Config"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={runningDiagnostics}
+                            onClick={handleRunDiagnostics}
+                            className="px-3 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
+                          >
+                            {runningDiagnostics ? "Running..." : "Run Diagnostics"}
+                          </button>
+                        </div>
+                      </div>
+
+                      {diagnostics ? (
+                        <div className="space-y-3">
+                          <div className={`px-3 py-2 rounded text-xs font-medium border ${
+                            diagnostics.ok
+                              ? "bg-emerald-950/30 border-emerald-800/40 text-emerald-300"
+                              : "bg-warn-500/10 border-warn-500/30 text-warn-300"
+                          }`}>
+                            {diagnostics.ok
+                              ? "All server and DNS checks passed."
+                              : "One or more checks need attention — review the fix hints below."}
+                          </div>
+                          <div className="divide-y divide-dark-700 border border-dark-700 rounded overflow-hidden">
+                            {diagnostics.server_checks.map((chk) => (
+                              <div key={chk.id} className="p-3 bg-dark-950/50 flex items-start gap-3 text-xs">
+                                <span className={`mt-0.5 w-2.5 h-2.5 rounded-full shrink-0 ${chk.ok ? "bg-emerald-400" : "bg-danger-400"}`} />
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-medium text-dark-100">{chk.label}</span>
+                                    <span className={`text-[10px] font-mono uppercase ${chk.ok ? "text-emerald-400" : "text-danger-400"}`}>
+                                      {chk.ok ? "Pass" : "Fail"}
+                                    </span>
+                                  </div>
+                                  <p className="text-dark-300 break-words">{chk.detail}</p>
+                                  {!chk.ok && chk.fix && (
+                                    <p className="text-warn-300 bg-warn-500/10 border border-warn-500/20 rounded px-2 py-1 text-[11px]">
+                                      Fix: {chk.fix}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          <PrereqCallout prereq={diagnostics.dns} showSatisfied />
+                        </div>
+                      ) : (
+                        <p className="text-xs text-dark-400 py-2">
+                          Click <strong>Run Diagnostics</strong> to verify services, Dovecot accounts, TLS certificates, ports, Roundcube config, and DNS records.
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Test Mailbox Login */}
+                    <div className="bg-dark-900 border border-dark-600 rounded p-4 space-y-3">
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-xs font-mono uppercase tracking-widest text-dark-200">
+                          Test Mailbox Login
+                        </h3>
+                        <MetricInfoTip
+                          label="Direct Dovecot Auth Check"
+                          description="Runs doveadm auth test directly on the mail server with your password piped on stdin."
+                          items={[
+                            "Passwords are never stored, logged, or placed in command arguments.",
+                            "If this passes while Roundcube still fails, click Repair on the Webmail card above.",
+                          ]}
+                        />
+                      </div>
+                      <form onSubmit={handleTestMailboxLogin} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                        <div className="sm:col-span-5">
+                          <label htmlFor="dp-test-login-email" className="block text-xs text-dark-200 mb-1">Mailbox Email</label>
+                          <div className="flex">
+                            <input
+                              id="dp-test-login-email"
+                              type="text"
+                              value={testLoginEmail}
+                              onChange={(e) => setTestLoginEmail(e.target.value)}
+                              placeholder={`info@${selectedDomain.domain}`}
+                              className="w-full px-3 py-1.5 bg-dark-950 border border-dark-600 rounded text-sm text-dark-100 focus:border-accent-500 outline-none"
+                            />
+                          </div>
+                        </div>
+                        <div className="sm:col-span-4">
+                          <label htmlFor="dp-test-login-pass" className="block text-xs text-dark-200 mb-1">Password</label>
+                          <input
+                            id="dp-test-login-pass"
+                            type="password"
+                            value={testLoginPassword}
+                            onChange={(e) => setTestLoginPassword(e.target.value)}
+                            placeholder="Mailbox password"
+                            className="w-full px-3 py-1.5 bg-dark-950 border border-dark-600 rounded text-sm text-dark-100 focus:border-accent-500 outline-none"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <button
+                            type="submit"
+                            disabled={testingLogin || !testLoginEmail.trim() || !testLoginPassword}
+                            className="w-full px-3 py-1.5 bg-accent-600 hover:bg-accent-500 text-white rounded text-xs font-medium disabled:opacity-50"
+                          >
+                            {testingLogin ? "Testing..." : "Test Login"}
+                          </button>
+                        </div>
+                      </form>
+                      {testLoginResult && (
+                        <div className={`px-3 py-2 rounded text-xs border ${
+                          testLoginResult.authenticated
+                            ? "bg-emerald-950/30 border-emerald-800/40 text-emerald-300"
+                            : "bg-danger-500/10 border-danger-500/30 text-danger-300"
+                        }`}>
+                          <span className="font-semibold">
+                            {testLoginResult.authenticated ? "Authentication succeeded" : "Authentication failed"}
+                          </span>{" "}
+                          for <code className="font-mono">{testLoginResult.email}</code>: {testLoginResult.detail}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
