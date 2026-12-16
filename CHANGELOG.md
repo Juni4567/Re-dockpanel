@@ -4,6 +4,29 @@ All notable changes to DockPanel / Re-dockpanel will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [2.271.0] - 2026-12-17
+
+### UX Overhaul, Live Diagnostics, Dynamic Component Updates & Cloud/Desktop Mail Fixes (Milestones 1–6)
+- **Compact System Status Bar, Persistent Site Shell & Bento Site View (Milestone 1):**
+  - Redesigned `ServiceReadinessBanner` into a sleek single-row telemetry strip with an expandable service inspector popover and click-to-open `MetricInfoTip` explanations (`FieldHelp.tsx`).
+  - Created `SiteWorkspaceShell` and unified `SiteDetail`, `Files`, `Backups`, `Deploy`, and `Crons` under one pinned site header and sub-navigation bar to eliminate layout shifts across site tabs.
+  - Replaced stacked `<dl>` rows and 22 vertical cards in `SiteDetail` with a balanced 2-column Bento Overview and categorized `Config`, `Security`, and `Logs` tabs.
+- **Live Site Health Engine & Website Settings Score Gauges (Milestone 2):**
+  - Replaced Desktop's hardcoded `score: 100` with live HTTP probes, SSL certificate verification, backup freshness checks, and PHP fatal/warning log scanning across Desktop and Cloud.
+  - Added `GET /sites/{id}/settings-score`, `POST /sites/{id}/settings-score/fix` (`fix_all` and individual remediation actions), and dual radial SVG gauges (`SiteHealthGaugeCard`) with transparent scoring formulas and 1-click fixes.
+- **Dynamic PHP Discovery & Updatable Components Registry (Milestone 3):**
+  - Added 24h-cached live PHP release discovery from `windows.php.net/downloads/releases/releases.json` (while preserving locally installed branches) plus `GET /desktop/components/updates` and `POST /desktop/components/{id}/update` for PHP patches, MariaDB, Redis, `cloudflared`, `mkcert`, `wp-cli`, Composer, and Adminer.
+  - Added dynamic `apt-cache` PHP version discovery on Cloud Agent (`panel/agent/src/routes/php.rs`), upgraded `PhpVersionPicker` with patch update banners and EOL warnings, and added the **Components & Updates** panel under `/system?tab=updates`.
+- **WordPress Toolkit Fleet Command Center (Milestone 4):**
+  - Redesigned `WordPressToolkit` with 4 interactive KPI filter cards (`Total WP Sites`, `Up-to-Date`, `Updates Pending`, `Vulnerabilities`), `MetricInfoTip` popovers, badged tabs, 1-click outdated selection, and a high-density filter/search/sort table view.
+- **Cloud Mail Audit & Fixes + Desktop 3-Pane Developer Inbox (Milestone 5):**
+  - Fixed Cloud Mail DNS guidance and verification: `domain_dns` now returns relative `host` / `name` labels (`@`, `_dmarc`, `dockpanel._domainkey`), full `fqdn`, and 255-byte `chunks`; PowerDNS auto-DNS chunks long DKIM TXT records; DNS verification adds `+tcp` + `@1.1.1.1`/`@8.8.8.8` fallback, escaped-semicolon TXT parsing, and automatic doubled-domain typo detection.
+  - Fixed Cloud Mail inbox login: added `auth_mechanisms = plain login`, Dovecot 2.4+ userdb compatibility, `/etc/dockpanel/ssl` + per-domain Dovecot/Postfix SNI certificate sync, `proxy_cookie_path / /webmail/;`, and Roundcube Docker `host.docker.internal` bridge config (`render_roundcube_config`) with a 1-click **Repair** button.
+  - Added `POST /api/mail/domains/{id}/sync`, `/diagnose`, and `/test-login` (`doveadm auth test` via stdin) plus Mail Client Setup (IMAP 993 / SMTP 587) and **Diagnostics & Login** tab in `Mail.tsx`.
+  - Redesigned Desktop `DesktopMailCatcher` into a 3-pane email client with smart folders, per-site grouping, sender initials avatars, search/filter pills, Desktop/Mobile HTML preview toggle, Copy HTML, and `.eml` export.
+- **Dashboard, Settings & System Streamlining (Milestone 6):**
+  - Stopped polling Cloud-only endpoints (`/dashboard/timeline`, `/on-call/whoami`, `/dashboard/metrics-history`, `/apps/gpu-info`) on Desktop, removed Cloud-only `Panel URL`, white-label `Branding`, server `Config Backup`, empty `Temperature: N/A`, and disabled placeholder Language controls on Desktop, upgraded `System` host cards with visual progress bars, and added `MetricInfoTip` popovers throughout.
+
 ## [2.270.0] - 2026-12-17
 
 ### Next-Generation Developer Workstation & Agency Release (Milestones 1–6)
