@@ -7,6 +7,7 @@ import ProvisionLog from "../components/ProvisionLog";
 import PhpVersionPicker from "../components/PhpVersionPicker";
 import AgentExposureCard from "../components/AgentExposureCard";
 import DesktopStorageCard from "../components/DesktopStorageCard";
+import DesktopRedisCard from "../components/DesktopRedisCard";
 import { isDesktopApp } from "../utils/desktop";
 import { timeAgo } from "../utils/format";
 import { applyTheme, readStoredTheme } from "../hooks/useLayoutState";
@@ -1322,6 +1323,8 @@ export default function Settings() {
 
         {/* Feature #9: Disk Cleanup / Desktop Storage, Cache & Auto-Cleanup */}
         {desktop ? (
+        <>
+        <DesktopRedisCard onMessage={setMessage} />
         <DesktopStorageCard
           autoCleanupSafeFiles={autoCleanupSafeFiles}
           autoCleanupDownloadCache={autoCleanupDownloadCache}
@@ -1363,6 +1366,7 @@ export default function Settings() {
             }
           }}
         />
+        </>
         ) : (<>
         {/* Feature #9: Disk Cleanup */}
         <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden">

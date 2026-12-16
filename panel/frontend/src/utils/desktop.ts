@@ -115,6 +115,30 @@ export async function openDesktopVSCode(domain: string): Promise<boolean> {
 }
 
 /**
+ * Opens an HTTP/HTTPS URL in the user's default system browser when inside Desktop,
+ * or opens a new browser tab in Cloud/web mode.
+ */
+export async function openExternalUrl(url: string): Promise<boolean> {
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+    return false;
+  }
+  if (isPureRustDesktop()) {
+    try {
+      await api.post("/desktop/open-url", { url: trimmed });
+      return true;
+    } catch {
+      // Fallback to window.open
+    }
+  }
+  if (typeof window !== "undefined") {
+    window.open(trimmed, "_blank", "noopener,noreferrer");
+    return true;
+  }
+  return false;
+}
+
+/**
  * Invokes a Tauri command via window.__TAURI__ with graceful fallback.
  */
 export async function invokeDesktop(cmd: string, args?: Record<string, unknown>): Promise<unknown> {

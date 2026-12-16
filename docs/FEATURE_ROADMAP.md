@@ -16,10 +16,10 @@
 - [x] **2C. Zero-Config Xdebug & Profiling:** Auto-install matching Windows `php_xdebug.dll` per PHP version, per-site `off`/`debug`/`profile`/`develop,debug` `-d` injection (zero overhead when off), and 1-click `.vscode/launch.json` generator.
 
 ## Milestone 3 — Full-Stack Local Runtime (Redis, Processes, DB Admin & Local Cron)
-- [ ] **3A. Optional Local Redis Service:** Auto-detect existing Memurai/Redis or download verified portable Windows Redis (~4 MB) on demand, loopback-only `--save "" --maxmemory 128mb`, pure-Rust RESP status/flush client, auto-inject `REDIS_HOST`/`REDIS_PORT`.
-- [ ] **3B. Per-Site Background Process Supervisor:** Framework presets (`queue:work`, `schedule:work`, `npm run dev`, custom commands) running under `worker_job` with auto-restart backoff, rotating 2 MB logs, and Site Detail **Processes** tab.
-- [ ] **3C. Embedded Adminer + Inline DB Quick-Edit:** 1-click nonce-authenticated single-file Adminer (~480 KB) plus inline cell quick-edit, JSON viewer, and saved SQL snippets inside `AdvancedDatabaseManager`.
-- [ ] **3D. Local Cron & WP-Cron Inspector:** Inspect WordPress cron hooks / Laravel scheduled tasks, highlight overdue jobs, 1-click "Run Now", and optional background local cron runner.
+- [x] **3A. Optional Local Redis Service:** Auto-detect existing Memurai/Redis or download verified portable Windows Redis (~4 MB) on demand, loopback-only `--save "" --maxmemory 128mb`, pure-Rust RESP status/flush client, auto-inject `REDIS_HOST`/`REDIS_PORT`.
+- [x] **3B. Per-Site Background Process Supervisor:** Framework presets (`queue:work`, `schedule:work`, `npm run dev`, custom commands) running under `worker_job` with auto-restart backoff, rotating 2 MB logs, and Site Detail **Processes** tab.
+- [x] **3C. Embedded Adminer + Inline DB Quick-Edit:** 1-click nonce-authenticated single-file Adminer (~480 KB) plus inline cell quick-edit, JSON viewer, and saved SQL snippets inside `AdvancedDatabaseManager`.
+- [x] **3D. Local Cron & WP-Cron Inspector:** Inspect WordPress cron hooks / Laravel scheduled tasks, highlight overdue jobs, 1-click "Run Now", and optional background local cron runner.
 
 ## Milestone 4 — Production-Safe Delta Sync, Staging Safe Mode, Multisite & Scheduled Backups
 - [ ] **4A. Delta File Sync + Selective Table Sync + Dry-Run Diff:** Manifest-based delta sync endpoints on Cloud Agent/API & Desktop, optional `exclude_uploads`, WooCommerce Production-Safe table preset (protects live orders/users/comments), Dry-Run Diff Preview, and automatic pre-sync rollback snapshot.

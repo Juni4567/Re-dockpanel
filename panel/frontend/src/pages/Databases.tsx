@@ -5,7 +5,7 @@ import { formatBytes, formatDate } from "../utils/format";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import type { SiteSummary as Site } from "../types/site";
 import { useAuth } from "../context/AuthContext";
-import { isDesktopApp, deriveDbNameFromDomain } from "../utils/desktop";
+import { isDesktopApp, deriveDbNameFromDomain, openExternalUrl } from "../utils/desktop";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Modal from "../components/Modal";
 import ProvisionLog from "../components/ProvisionLog";
@@ -191,6 +191,57 @@ function AdvancedDatabaseManager({
     originalRow: string[];
   } | null>(null);
   const [savingRowModal, setSavingRowModal] = useState(false);
+
+  // Desktop 1-click Adminer launcher + JSON/serialized cell inspector + Saved SQL snippets
+  const [openingAdminer, setOpeningAdminer] = useState(false);
+  const [inspectCellModal, setInspectCellModal] = useState<{ column: string; raw: string; prettyJson: string | null } | null>(null);
+  const [savedSnippets, setSavedSnippets] = useState<{ id: string; label: string; sql: string }[]>(() => {
+    try {
+      const raw = localStorage.getItem("dp-saved-sql-snippets");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [snippetLabel, setSnippetLabel] = useState("");
+
+  const persistSnippets = (next: { id: string; label: string; sql: string }[]) => {
+    setSavedSnippets(next);
+    try {
+      localStorage.setItem("dp-saved-sql-snippets", JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const handleOpenAdminer = async () => {
+    setOpeningAdminer(true);
+    try {
+      const res = await api.post<{ ok: boolean; url: string }>(`/databases/${database.id}/adminer-session`, {});
+      if (res.url) {
+        openExternalUrl(res.url);
+        showGlobalNotification("success", `Opened ${database.name} in Adminer`);
+      }
+    } catch (err) {
+      showGlobalNotification("error", err instanceof Error ? err.message : "Failed launching Adminer");
+    } finally {
+      setOpeningAdminer(false);
+    }
+  };
+
+  const openCellInspector = (column: string, raw: string) => {
+    let prettyJson: string | null = null;
+    const trimmed = raw.trim();
+    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+      try {
+        prettyJson = JSON.stringify(JSON.parse(trimmed), null, 2);
+      } catch {
+        prettyJson = null;
+      }
+    }
+    setInspectCellModal({ column, raw, prettyJson });
+  };
 
   const buildRowWhereClause = useCallback(
     (columns: string[], row: string[]) => {
@@ -1065,6 +1116,34 @@ function AdvancedDatabaseManager({
         />
       )}
 
+      {/* JSON / Serialized Cell Value Inspector */}
+      {inspectCellModal && (
+        <Modal
+          isOpen={true}
+          title={`Inspect Value — ${inspectCellModal.column}`}
+          onClose={() => setInspectCellModal(null)}
+        >
+          <div className="space-y-3">
+            <div className="flex items-center justify-between text-xs text-dark-400 font-mono">
+              <span>{inspectCellModal.prettyJson ? "Formatted JSON" : "Raw / Serialized Value"}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(inspectCellModal.prettyJson ?? inspectCellModal.raw);
+                  showGlobalNotification("success", "Value copied to clipboard");
+                }}
+                className="px-2.5 py-1 rounded bg-dark-700 hover:bg-dark-600 text-dark-100"
+              >
+                Copy
+              </button>
+            </div>
+            <pre className="p-3 rounded-lg bg-dark-950 border border-dark-700 text-xs font-mono text-dark-100 max-h-96 overflow-auto whitespace-pre-wrap break-all">
+              {inspectCellModal.prettyJson ?? inspectCellModal.raw}
+            </pre>
+          </div>
+        </Modal>
+      )}
+
       {/* Top Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-5 pb-4 border-b border-dark-600">
         <div className="flex items-center gap-3">
@@ -1091,6 +1170,17 @@ function AdvancedDatabaseManager({
               )}
               {database.port && (
                 <span className="text-xs text-dark-400 font-mono">Port {database.port}</span>
+              )}
+              {isDesktopApp() && (
+                <button
+                  type="button"
+                  disabled={openingAdminer}
+                  onClick={handleOpenAdminer}
+                  className="px-2.5 py-0.5 rounded text-xs font-medium bg-accent-500/15 text-accent-300 border border-accent-500/30 hover:bg-accent-500/25 disabled:opacity-50 transition-colors"
+                  title="Launch single-file Adminer in your browser with automatic one-time login"
+                >
+                  {openingAdminer ? "Opening Adminer..." : "Open in Adminer ↗"}
+                </button>
               )}
             </div>
             <p className="text-xs text-dark-400 mt-0.5">Built-in SQL Management Studio & Browser</p>
@@ -1540,7 +1630,26 @@ function AdvancedDatabaseManager({
                                       ) : val === "" ? (
                                         <span className="text-dark-600 italic text-[10px]">(empty)</span>
                                       ) : (
-                                        val
+                                        <span className="inline-flex items-center gap-1.5 max-w-full">
+                                          <span className="truncate">{val}</span>
+                                          {(val.length > 80 ||
+                                            val.trim().startsWith("{") ||
+                                            val.trim().startsWith("[") ||
+                                            val.trim().startsWith("a:") ||
+                                            val.trim().startsWith("O:")) && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                openCellInspector(browseRows.columns[cIdx], val);
+                                              }}
+                                              className="shrink-0 px-1 py-0.2 rounded bg-dark-700 hover:bg-dark-600 text-[10px] text-accent-300 font-mono"
+                                              title="Inspect JSON / full value"
+                                            >
+                                              {val.trim().startsWith("{") || val.trim().startsWith("[") ? "{ }" : "⋯"}
+                                            </button>
+                                          )}
+                                        </span>
                                       )}
                                     </td>
                                   );
@@ -1841,6 +1950,55 @@ function AdvancedDatabaseManager({
                       {sqlResult.execution_time_ms}ms &middot; {sqlResult.row_count} row{sqlResult.row_count !== 1 ? "s" : ""}
                     </span>
                   )}
+                </div>
+
+                {/* Saved SQL Snippets */}
+                <div className="pt-2 border-t border-dark-700/70 flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={snippetLabel}
+                    onChange={(e) => setSnippetLabel(e.target.value)}
+                    placeholder="Save snippet name..."
+                    className="w-44 bg-dark-900 border border-dark-600 rounded px-2 py-1 text-[11px] text-dark-100 placeholder-dark-500 focus:outline-none focus:border-rust-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={!snippetLabel.trim() || !sqlQuery.trim()}
+                    onClick={() => {
+                      const next = [
+                        ...savedSnippets,
+                        { id: String(Date.now()), label: snippetLabel.trim(), sql: sqlQuery.trim() },
+                      ].slice(-20);
+                      persistSnippets(next);
+                      setSnippetLabel("");
+                    }}
+                    className="px-2.5 py-1 rounded text-[11px] bg-dark-700 hover:bg-dark-600 text-dark-200 disabled:opacity-40"
+                  >
+                    Save Snippet
+                  </button>
+                  {savedSnippets.map((sn) => (
+                    <span
+                      key={sn.id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-dark-700/80 border border-dark-600 text-[11px] font-mono text-dark-200"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSqlQuery(sn.sql)}
+                        className="hover:text-rust-300"
+                        title={sn.sql}
+                      >
+                        {sn.label}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove snippet ${sn.label}`}
+                        onClick={() => persistSnippets(savedSnippets.filter((x) => x.id !== sn.id))}
+                        className="text-dark-400 hover:text-danger-400"
+                      >
+                        &times;
+                      </button>
+                    </span>
+                  ))}
                 </div>
               </div>
 

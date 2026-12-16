@@ -11,6 +11,8 @@ import type { CloneSiteResponse } from "../components/CloneSiteModal";
 import DesktopSiteActions from "../components/DesktopSiteActions";
 import SiteTunnelCard from "../components/SiteTunnelCard";
 import SiteDevToolsStrip from "../components/SiteDevToolsStrip";
+import SiteProcessesPanel from "../components/SiteProcessesPanel";
+import SiteLocalCronPanel from "../components/SiteLocalCronPanel";
 import { buildSiteExternalUrl } from "../components/PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
 import { useAuth } from "../context/AuthContext";
@@ -2148,6 +2150,13 @@ export default function SiteDetail() {
       )}
 
       {/* Resource Limits */}
+      {desktop && site && (
+        <>
+          <SiteProcessesPanel siteId={site.id} />
+          <SiteLocalCronPanel siteId={site.id} />
+        </>
+      )}
+
       {site.status === "active" && (
         <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mt-6">
           <div className="px-5 py-4 border-b border-dark-600">
