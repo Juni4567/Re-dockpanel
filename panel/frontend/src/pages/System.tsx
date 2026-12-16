@@ -6,13 +6,14 @@ import { isDesktopApp } from "../utils/desktop";
 import { formatUptime as formatUptimeShared } from "../utils/format";
 import Tabs from "../components/Tabs";
 import UpdatesContent from "./Updates";
+import ComponentsUpdatePanel from "../components/ComponentsUpdatePanel";
 
 export default function System() {
   const { user } = useAuth();
   const desktop = isDesktopApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const resolveTab = (raw: string | null): "updates" | "health" => {
-    if (desktop) return "health";
+    if (desktop) return raw === "updates" ? "updates" : "health";
     return raw === "health" ? "health" : "updates";
   };
   const [tab, setTab] = useState<"updates" | "health">(() => resolveTab(searchParams.get("tab")));
@@ -41,20 +42,26 @@ export default function System() {
           </p>
         </div>
       </div>
-      {!desktop && (
-        <Tabs
-          ariaLabel="System sections"
-          className="mb-6"
-          activeKey={tab}
-          onChange={selectTab}
-          items={[
-            { key: "updates" as const, label: "Updates" },
-            { key: "health" as const, label: "Health" },
-          ]}
-        />
-      )}
+      <Tabs
+        ariaLabel="System sections"
+        className="mb-6"
+        activeKey={tab}
+        onChange={selectTab}
+        items={
+          desktop
+            ? [
+                { key: "health" as const, label: "Host Health" },
+                { key: "updates" as const, label: "Components & Updates" },
+              ]
+            : [
+                { key: "updates" as const, label: "Updates" },
+                { key: "health" as const, label: "Health" },
+              ]
+        }
+      />
       {!desktop && tab === "updates" && <UpdatesContent />}
-      {(desktop || tab === "health") && <HealthContent />}
+      {desktop && tab === "updates" && <ComponentsUpdatePanel />}
+      {tab === "health" && <HealthContent />}
     </div>
   );
 }

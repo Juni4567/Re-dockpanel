@@ -110,6 +110,12 @@ fn is_valid_mkcert_binary(path: &Path) -> bool {
 
 /// Locates real `mkcert.exe` beside the current binary, in dev installer/bin, Program Files, or PATH.
 pub fn find_mkcert_binary() -> Option<PathBuf> {
+    // Prefer user-writable updated binary in %LOCALAPPDATA%\DockPanel\bin\mkcert.exe
+    let managed = crate::tunnels::tools_bin_dir().join("mkcert.exe");
+    if is_valid_mkcert_binary(&managed) {
+        return Some(managed);
+    }
+
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let beside = dir.join("mkcert.exe");

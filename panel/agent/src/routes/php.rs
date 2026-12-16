@@ -9,8 +9,59 @@ use crate::safe_cmd::{safe_command, safe_command_unsandboxed};
 
 use super::AppState;
 
-/// Allowed PHP versions (distro repos, deb.sury.org, or ondrej/php PPA).
+/// Baseline PHP versions (unioned with live package-repo discovery so newer
+/// releases like 8.6 / 9.0 appear automatically once published by ondrej/sury/remi).
 const ALLOWED_VERSIONS: &[&str] = &["8.1", "8.2", "8.3", "8.4", "8.5"];
+
+fn is_valid_php_minor_version(v: &str) -> bool {
+    let mut parts = v.trim().split('.');
+    match (
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next(),
+    ) {
+        (Some(maj), Some(min), None) => (7..=10).contains(&maj) && min <= 20,
+        _ => false,
+    }
+}
+
+/// Dynamically discover installable `phpX.Y-fpm` versions from local package repos,
+/// merged with `ALLOWED_VERSIONS` so newly released PHP branches are never gated
+/// behind a hardcoded panel list.
+async fn discover_php_versions() -> Vec<String> {
+    let mut set: std::collections::BTreeSet<String> = ALLOWED_VERSIONS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+
+    if let Ok(out) = safe_command("apt-cache").args(["pkgnames", "php"]).output().await {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                if let Some(rest) = line.trim().strip_prefix("php") {
+                    if let Some(ver) = rest.strip_suffix("-fpm") {
+                        if is_valid_php_minor_version(ver) {
+                            set.insert(ver.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut list: Vec<String> = set.into_iter().collect();
+    list.sort_by(|a, b| {
+        let parse = |s: &str| -> (u32, u32) {
+            let mut p = s.split('.');
+            (
+                p.next().and_then(|x| x.parse().ok()).unwrap_or(0),
+                p.next().and_then(|x| x.parse().ok()).unwrap_or(0),
+            )
+        };
+        parse(b).cmp(&parse(a))
+    });
+    list
+}
 
 /// PHP extensions to install with each version — each is installed only if
 /// this apt source actually has a candidate for it. Newer PHP releases build
@@ -83,11 +134,12 @@ async fn is_fpm_running(version: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// GET /php/versions — List all PHP versions with install/running status.
+/// GET /php/versions — List all PHP versions (discovered dynamically) with install/running status.
 async fn list_versions() -> Json<PhpListResponse> {
     let mut versions = Vec::new();
+    let discovered = discover_php_versions().await;
 
-    for &v in ALLOWED_VERSIONS {
+    for v in &discovered {
         let installed = is_installed(v).await;
         let real_socket = if installed {
             crate::services::pkg::resolve_php_fpm_socket(v).await
@@ -97,7 +149,7 @@ async fn list_versions() -> Json<PhpListResponse> {
         let fpm_running = installed && (is_fpm_running(v).await || real_socket.is_some());
 
         versions.push(PhpVersion {
-            version: v.to_string(),
+            version: v.clone(),
             installed,
             fpm_running,
             // Falls back to the Debian-shaped guess when nothing real was found yet
@@ -212,12 +264,13 @@ async fn install_version(
 ) -> Result<Json<InstallResponse>, (StatusCode, Json<InstallResponse>)> {
     let version = body.version.trim();
 
-    if !ALLOWED_VERSIONS.contains(&version) {
+    let discovered = discover_php_versions().await;
+    if !is_valid_php_minor_version(version) || !discovered.iter().any(|v| v == version) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(InstallResponse {
                 success: false,
-                message: format!("Invalid version. Allowed: {}", ALLOWED_VERSIONS.join(", ")),
+                message: format!("Invalid version. Available: {}", discovered.join(", ")),
                 version: version.to_string(),
             }),
         ));
@@ -552,12 +605,13 @@ async fn uninstall_version(
 ) -> Result<Json<InstallResponse>, (StatusCode, Json<InstallResponse>)> {
     let version = body.version.trim();
 
-    if !ALLOWED_VERSIONS.contains(&version) {
+    let discovered = discover_php_versions().await;
+    if !is_valid_php_minor_version(version) || !discovered.iter().any(|v| v == version) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(InstallResponse {
                 success: false,
-                message: format!("Invalid version. Allowed: {}", ALLOWED_VERSIONS.join(", ")),
+                message: format!("Invalid version. Available: {}", discovered.join(", ")),
                 version: version.to_string(),
             }),
         ));

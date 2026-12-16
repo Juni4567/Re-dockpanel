@@ -630,6 +630,8 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
             get(notifications_list_handler),
         )
         .route("/php/versions", get(php_versions_handler))
+        .route("/desktop/components/updates", get(desktop_components_updates_handler))
+        .route("/desktop/components/{id}/update", post(desktop_component_update_apply_handler))
         .route("/php/install", post(php_install_handler))
         .route("/php/extensions/{version}", get(php_extensions_handler))
         .route("/php/extensions/install", post(php_extension_install_handler))

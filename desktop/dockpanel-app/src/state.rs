@@ -1392,27 +1392,10 @@ impl AppState {
     }
 
     pub fn list_php_versions(&self) -> Vec<serde_json::Value> {
-        const STANDARD_VERSIONS: &[&str] = &["8.6", "8.5", "8.4", "8.3", "8.2", "8.1", "8.0", "7.4"];
-        let highest_installed = STANDARD_VERSIONS
-            .iter()
-            .copied()
-            .find(|v| find_php_binary_exact(v).is_some())
-            .unwrap_or("8.3");
-        STANDARD_VERSIONS
-            .iter()
-            .map(|&ver| {
-                let exe = find_php_binary_exact(ver);
-                let installed = exe.is_some();
-                serde_json::json!({
-                    "version": ver,
-                    "installed": installed,
-                    // Desktop runs PHP-CGI workers on demand per site, so an installed binary is immediately ready.
-                    "fpm_running": installed,
-                    "socket": exe.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-                    "default": ver == highest_installed,
-                })
-            })
-            .collect()
+        let cached = crate::component_updates::load_php_catalog_cache(&self.config_dir)
+            .map(|c| c.entries)
+            .unwrap_or_default();
+        crate::component_updates::merge_php_versions_list(&cached, false)
     }
 
     pub fn push_php_install_step(&self, install_id: &str, step: serde_json::Value, done: bool) {

@@ -2,44 +2,28 @@ import { useState, useEffect, useCallback } from "react";
 import { api, ApiError } from "../api";
 import { isDesktopApp } from "../utils/desktop";
 import ProvisionLog from "./ProvisionLog";
+import { MetricInfoTip } from "./FieldHelp";
 
-interface PhpVersion {
+export interface PhpVersion {
   version: string;
   installed: boolean;
+  installed_patch?: string | null;
+  latest_patch?: string | null;
+  update_available?: boolean;
+  eol?: boolean;
   fpm_running: boolean;
   socket: string;
 }
 
 interface Props {
   value: string;
-  /**
-   * Called with the chosen version and whether this server can actually serve
-   * it. `ready` is false for a version that is not installed, or is installed
-   * with its FPM socket absent — the two states the agent refuses a PHP vhost
-   * for. Callers that act immediately on a change should act only when it is
-   * true; the picker offers the install itself and calls back with `true` once
-   * the version really is usable.
-   */
   onChange: (version: string, ready: boolean) => void;
   disabled?: boolean;
-  /** Installing is admin-only server-side; a non-admin sees the state, not the button. */
   canInstall?: boolean;
   id?: string;
   className?: string;
 }
 
-/**
- * The PHP version control, with the one thing it was missing: knowledge of what
- * this server has.
- *
- * Both pickers used to be a hardcoded list of five options and no idea which of
- * them existed, so choosing an uninstalled version failed at the agent with
- * "PHP 8.3 is not installed…" and a pointer to a Settings page whose PHP tile
- * has no version on it and — on any box that already has some PHP — no install
- * button at all. The install has existed end to end since v2.8: agent route,
- * repo configuration for Debian and Ubuntu, RHEL module streams, backend proxy.
- * Nothing in the browser had ever called it.
- */
 export default function PhpVersionPicker({
   value,
   onChange,
@@ -48,29 +32,33 @@ export default function PhpVersionPicker({
   id,
   className,
 }: Props) {
+  const desktop = isDesktopApp();
   const [versions, setVersions] = useState<PhpVersion[]>([]);
+  const [catalogSource, setCatalogSource] = useState<string>("");
   const [loadFailed, setLoadFailed] = useState(false);
   const [checkingVersions, setCheckingVersions] = useState(false);
   const [installId, setInstallId] = useState<string | null>(null);
   const [installing, setInstalling] = useState<string | null>(null);
+  const [updatingPatch, setUpdatingPatch] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  // Returns null for "could not ask", which is not the same answer as "asked and
-  // there is nothing". Conflating them made a fetch hiccup immediately after a
-  // successful install read as a failed install — and made an agent that answered
-  // with an empty list read as every version being present.
-  const load = useCallback(async (): Promise<PhpVersion[] | null> => {
+  const load = useCallback(async (forceRefresh = false): Promise<PhpVersion[] | null> => {
     setCheckingVersions(true);
+    setError("");
     try {
-      const res = await api.get<{ versions: PhpVersion[] }>("/php/versions");
+      const endpoint = forceRefresh ? "/php/versions?refresh=true" : "/php/versions";
+      const res = await api.get<{ versions: PhpVersion[]; source?: string }>(endpoint);
       const list = res.versions ?? [];
       setVersions(list);
+      setCatalogSource(res.source || "");
       setLoadFailed(list.length === 0);
+      if (forceRefresh && list.length > 0) {
+        setNotice(`Catalog refreshed (${list.length} PHP branches available)`);
+        setTimeout(() => setNotice(""), 3500);
+      }
       return list;
     } catch {
-      // An agent that cannot be reached, or one a release behind that has no
-      // such route, must not take the picker with it — fall back to offering
-      // every version unannotated, which is exactly the old behaviour.
       setLoadFailed(true);
       return null;
     } finally {
@@ -79,23 +67,14 @@ export default function PhpVersionPicker({
   }, []);
 
   useEffect(() => {
-    load();
+    void load(false);
   }, [load]);
 
-  // A safety net under ProvisionLog rather than a second progress display.
-  //
-  // ProvisionLog only calls `onComplete` on a stream error when it has rendered
-  // NOTHING, and this install always emits a step before the agent is even
-  // called — so any error after that point (the panel restarting, a proxy
-  // dropping a long-lived SSE connection, the log channel being reclaimed)
-  // leaves the spinner turning with nothing left to end it. The install itself
-  // is unaffected: it runs on the server. So while one is in flight, ask the
-  // question the log was only ever a proxy for.
   useEffect(() => {
     if (!installing) return;
     const started = Date.now();
     const t = window.setInterval(async () => {
-      const fresh = await load();
+      const fresh = await load(false);
       const now = fresh?.find((x) => x.version === installing);
       if (now && now.installed && now.fpm_running) {
         window.clearInterval(t);
@@ -104,7 +83,6 @@ export default function PhpVersionPicker({
         setInstallId(null);
         onChange(version, true);
       } else if (Date.now() - started > 20 * 60 * 1000) {
-        // Past any plausible install. Stop asserting that something is happening.
         window.clearInterval(t);
         setInstalling(null);
         setError(
@@ -118,10 +96,6 @@ export default function PhpVersionPicker({
   const known = (v: string) => versions.find((x) => x.version === v);
   const isReady = (v: string) => {
     const found = known(v);
-    // Unknown means unknowable, not missing: with no list, every version is
-    // offered as before and the server stays the authority. This is why an empty
-    // response counts as a failed load rather than as an answer — otherwise a
-    // server that listed nothing would be read as a server that has everything.
     return found ? found.installed && found.fpm_running : true;
   };
 
@@ -140,16 +114,25 @@ export default function PhpVersionPicker({
     }
   };
 
+  const handleUpdatePatch = async () => {
+    if (!desktop || !selected) return;
+    setError("");
+    setUpdatingPatch(true);
+    try {
+      const res = await api.post<{ message?: string }>(`/desktop/components/php:${selected.version}/update`, {});
+      setNotice(res?.message || `Updated PHP ${selected.version}`);
+      await load(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : `Failed to update PHP ${selected.version}`);
+    } finally {
+      setUpdatingPatch(false);
+    }
+  };
+
   const handleInstalled = async () => {
-    const fresh = await load();
-    // Could not ask. Say nothing rather than the wrong thing — the poll above is
-    // still running and will settle this as soon as the server answers again.
+    const fresh = await load(false);
     if (fresh === null) return;
     const now = fresh.find((x) => x.version === installing);
-    // The verdict comes from re-reading the server, not from the log ending.
-    // ProvisionLog calls this both when the run reports "complete" — whatever its
-    // status — and when the stream simply dies with nothing rendered, so the log
-    // finishing says only that it stopped.
     const ok = !!now && now.installed && now.fpm_running;
     const version = installing;
     setInstalling(null);
@@ -158,24 +141,20 @@ export default function PhpVersionPicker({
       if (version) onChange(version, true);
       return;
     }
-    // Leave the log up. It is holding the only account of what went wrong —
-    // apt's own error, or the agent saying FPM never opened its socket — and
-    // clearing it here would take that off the screen two seconds after it
-    // arrived. Clearing `installing` is enough to bring the button back for a
-    // retry beside it.
   };
 
   const label = (v: PhpVersion) => {
-    if (!v.installed) return `PHP ${v.version} — not installed`;
-    if (!v.fpm_running) return `PHP ${v.version} — installed, FPM stopped`;
-    return `PHP ${v.version}`;
+    const patchNote = v.installed_patch ? ` (${v.installed_patch})` : "";
+    const eolNote = v.eol ? " · EOL" : "";
+    const updNote = v.update_available && v.latest_patch ? ` → ${v.latest_patch} available` : "";
+    if (!v.installed) {
+      const availPatch = v.latest_patch ? ` (${v.latest_patch})` : "";
+      return `PHP ${v.version}${availPatch}${eolNote} — installable`;
+    }
+    if (!v.fpm_running) return `PHP ${v.version}${patchNote} — installed, FPM stopped`;
+    return `PHP ${v.version}${patchNote}${eolNote}${updNote}`;
   };
 
-  // Whatever the server offers, plus the current value if the server does not
-  // list it. A site created before a version left the allow-list — or by an API
-  // caller, which does not validate `php_version` — would otherwise select
-  // nothing at all and the control would render blank over a site that is
-  // running something.
   const base: PhpVersion[] = loadFailed
     ? ["8.5", "8.4", "8.3", "8.2", "8.1"].map((version) => ({
         version,
@@ -198,8 +177,8 @@ export default function PhpVersionPicker({
           id={id}
           value={value}
           onChange={(e) => onChange(e.target.value, isReady(e.target.value))}
-          disabled={disabled || !!installing}
-          className="flex-1 px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none text-sm bg-dark-800 disabled:opacity-50"
+          disabled={disabled || !!installing || updatingPatch}
+          className="flex-1 px-3 py-2 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none text-sm bg-dark-800 disabled:opacity-50"
         >
           {offered.map((v) => (
             <option key={v.version} value={v.version}>
@@ -209,10 +188,10 @@ export default function PhpVersionPicker({
         </select>
         <button
           type="button"
-          onClick={() => load()}
-          disabled={checkingVersions || !!installing}
-          title="Check for more PHP versions"
-          className="px-2.5 py-2.5 bg-dark-700 hover:bg-dark-600 border border-dark-500 text-dark-200 hover:text-dark-50 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 shrink-0 flex items-center gap-1"
+          onClick={() => void load(true)}
+          disabled={checkingVersions || !!installing || updatingPatch}
+          title="Check upstream for newly published PHP versions & patch updates"
+          className="px-2.5 py-2 bg-dark-700 hover:bg-dark-600 border border-dark-500 text-dark-200 hover:text-dark-50 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 shrink-0 flex items-center gap-1"
         >
           <svg
             className={`w-3.5 h-3.5 ${checkingVersions ? "animate-spin" : ""}`}
@@ -225,47 +204,75 @@ export default function PhpVersionPicker({
           </svg>
           <span className="hidden sm:inline">{checkingVersions ? "Checking…" : "Check"}</span>
         </button>
+        <MetricInfoTip
+          label="Dynamic PHP Catalog"
+          description={
+            desktop
+              ? "Click Check to query windows.php.net live for new PHP minor releases and patch updates without waiting for a DockPanel release."
+              : "Click Check to query your server's package repositories (ondrej/php, sury, or Remi) for available PHP-FPM branches."
+          }
+          items={[
+            catalogSource ? `Catalog source: ${catalogSource}` : "Supports 1-click install of any listed branch.",
+            "Installed branches show their exact patch release and flag available security updates.",
+          ]}
+          ctaLabel={desktop ? "All Component Updates" : undefined}
+          ctaTo={desktop ? "/system?tab=updates" : undefined}
+        />
       </div>
+
+      {notice && <p className="mt-1.5 text-xs text-emerald-400">{notice}</p>}
+
+      {desktop && selected?.installed && selected.update_available && selected.latest_patch && !installing && (
+        <div className="mt-2 px-3 py-2 bg-emerald-500/10 border border-emerald-500/30 rounded-lg flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-xs text-emerald-300">
+            PHP {selected.version} patch update available:{" "}
+            <strong className="font-mono">{selected.installed_patch} → {selected.latest_patch}</strong>
+          </span>
+          <button
+            type="button"
+            disabled={updatingPatch}
+            onClick={() => void handleUpdatePatch()}
+            className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+          >
+            {updatingPatch ? "Updating..." : `Update to ${selected.latest_patch}`}
+          </button>
+        </div>
+      )}
+
+      {selected?.eol && (
+        <p className="mt-1.5 text-[11px] text-warn-400">
+          PHP {selected.version} is End-of-Life and no longer receives upstream security fixes. Consider upgrading to PHP 8.3 or 8.4.
+        </p>
+      )}
 
       {needsInstall && !installing && (
         <div className="mt-2 px-3 py-2.5 bg-warn-500/10 border border-warn-500/30 rounded-lg">
           <p className="text-xs text-warn-400">
-            {isDesktopApp()
+            {desktop
               ? (selected && !selected.installed
                   ? `PHP ${value} is not installed locally yet.`
-                  : `PHP ${value} local runtime is not active yet.`)
+                  : `PHP ${value} worker is not ready yet.`)
               : (selected && !selected.installed
                   ? `PHP ${value} is not installed on this server.`
-                  : `PHP ${value} is installed but its PHP-FPM service is not running.`)}{" "}
-            Sites cannot use it until {isDesktopApp() ? "installed" : "that is fixed"}.
+                  : `PHP ${value} is installed, but php${value}-fpm is not running.`)}
+            {!canInstall && " Ask an administrator to install it."}
           </p>
-          {canInstall ? (
+          {canInstall && (
             <button
               type="button"
               onClick={handleInstall}
-              disabled={!!installing}
-              className="mt-2 px-3 py-1.5 bg-rust-500 text-dark-950 rounded-md text-xs font-bold hover:bg-rust-400 transition-colors disabled:opacity-50"
+              className="mt-2 px-3 py-1 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 transition-colors"
             >
-              {installing ? "Starting…" : `Install PHP ${value}`}
+              {selected && selected.installed ? `Start PHP ${value}-FPM` : `Install PHP ${value}`}
             </button>
-          ) : (
-            <p className="text-xs text-dark-300 mt-1">
-              Ask an administrator to install it.
-            </p>
           )}
-          {error && <p className="text-xs text-danger-400 mt-2">{error}</p>}
         </div>
       )}
 
+      {error && <p className="mt-2 text-xs text-danger-400">{error}</p>}
+
       {installId && (
         <div className="mt-2">
-          {installing && (
-            <p className="text-xs text-dark-300 mb-2">
-              {isDesktopApp()
-                ? `Downloading and extracting PHP ${installing} for Windows from windows.php.net...`
-                : `Installing PHP ${installing}. This adds the packages and, on some distributions, a PHP repository first — a few minutes is normal. It runs on the server, so leaving this page will not stop it.`}
-            </p>
-          )}
           <ProvisionLog
             sseUrl={`/api/services/install/${installId}/log`}
             onComplete={handleInstalled}

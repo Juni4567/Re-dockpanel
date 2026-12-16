@@ -5,6 +5,7 @@ pub mod backup_scheduler;
 mod backups;
 pub mod blueprints;
 mod cleanup;
+pub mod component_updates;
 pub mod cron_runner;
 mod databases;
 mod downloads;
@@ -1078,7 +1079,11 @@ mod tests {
         let sites_dir = temp_dir.join("sites");
         let state = Arc::new(AppState::new_with_dirs(config_dir, sites_dir));
 
-        let Json(versions_val) = php_versions_handler(State(state.clone())).await;
+        let Json(versions_val) = php_versions_handler(
+            State(state.clone()),
+            axum::extract::Query(routes::RefreshQuery::default()),
+        )
+        .await;
         let versions = versions_val["versions"].as_array().unwrap();
         assert!(versions.len() >= 8);
         for v in versions {

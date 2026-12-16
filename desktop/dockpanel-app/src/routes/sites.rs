@@ -1182,10 +1182,67 @@ pub(crate) async fn stop_site_handler(
     }
 }
 
-pub(crate) async fn php_versions_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct RefreshQuery {
+    #[serde(default)]
+    pub refresh: Option<bool>,
+}
+
+pub(crate) async fn php_versions_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<RefreshQuery>,
+) -> Json<serde_json::Value> {
+    let force_refresh = q.refresh.unwrap_or(false);
+    let (catalog, source, checked_at) =
+        crate::component_updates::get_php_release_catalog(&state.config_dir, force_refresh).await;
+    let versions = tokio::task::spawn_blocking(move || {
+        crate::component_updates::merge_php_versions_list(&catalog, true)
+    })
+    .await
+    .unwrap_or_else(|_| state.list_php_versions());
     Json(serde_json::json!({
-        "versions": state.list_php_versions()
+        "versions": versions,
+        "source": source,
+        "checked_at": checked_at,
     }))
+}
+
+pub(crate) async fn desktop_components_updates_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<RefreshQuery>,
+) -> Json<serde_json::Value> {
+    let snap = crate::component_updates::check_all_component_updates(
+        &state,
+        q.refresh.unwrap_or(false),
+    )
+    .await;
+    Json(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({ "components": [] })))
+}
+
+pub(crate) async fn desktop_component_update_apply_handler(
+    State(state): State<Arc<AppState>>,
+    Path(component_id): Path<String>,
+) -> Response {
+    match crate::component_updates::update_component(&state, &component_id).await {
+        Ok(msg) => {
+            state.record_event(
+                "component_update",
+                "system",
+                &component_id,
+                "Component Updated",
+                &msg,
+                "success",
+            );
+            let snap = crate::component_updates::check_all_component_updates(&state, true).await;
+            Json(serde_json::json!({
+                "ok": true,
+                "message": msg,
+                "snapshot": snap,
+            }))
+            .into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 pub(crate) async fn switch_site_php_handler(
