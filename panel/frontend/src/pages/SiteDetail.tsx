@@ -9,6 +9,7 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import SiteThumbnail from "../components/SiteThumbnail";
 import type { CloneSiteResponse } from "../components/CloneSiteModal";
 import DesktopSiteActions from "../components/DesktopSiteActions";
+import SiteTunnelCard from "../components/SiteTunnelCard";
 import { buildSiteExternalUrl } from "../components/PortConflictModal";
 import { isDesktopApp } from "../utils/desktop";
 import { useAuth } from "../context/AuthContext";
@@ -1280,6 +1281,11 @@ export default function SiteDetail() {
         <div className={`mb-4 px-4 py-3 rounded-lg text-sm ${
           transferMsg.includes("Transferred") ? "bg-rust-500/10 text-rust-400 border border-rust-500/20" : "bg-danger-500/10 text-danger-400 border border-danger-500/20"
         }`}>{transferMsg}</div>
+      )}
+
+      {/* Desktop Live Preview Tunnel */}
+      {desktop && site && (
+        <SiteTunnelCard siteId={site.id} domain={site.domain} />
       )}
 
       {/* Details */}

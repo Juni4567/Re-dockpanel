@@ -23,10 +23,12 @@ pub const SITE_LOG_SUFFIXES: &[&str] = &[
     ".php_errors.log",
     ".php_worker.log",
     ".app.log",
+    ".tunnel.log",
     ".access.log.1",
     ".php_errors.log.1",
     ".php_worker.log.1",
     ".app.log.1",
+    ".tunnel.log.1",
 ];
 
 static CONFIG_DIR: OnceLock<Mutex<PathBuf>> = OnceLock::new();

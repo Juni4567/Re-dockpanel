@@ -2775,3 +2775,70 @@ pub(crate) async fn site_bandwidth_handler(State(state): State<Arc<AppState>>, P
     .into_response()
 }
 
+pub(crate) async fn site_tunnel_status_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let active = crate::tunnels::get_site_tunnel(&state, &site.domain);
+    Json(serde_json::json!({
+        "active": active.is_some(),
+        "cloudflared_installed": crate::tunnels::find_cloudflared_binary().is_some(),
+        "tunnel": active,
+    }))
+    .into_response()
+}
+
+pub(crate) async fn site_tunnel_start_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match crate::tunnels::start_site_tunnel(&state, &id).await {
+        Ok(info) => {
+            state.record_event(
+                "tunnel_start",
+                "site",
+                &info.domain,
+                "Live Preview Tunnel Started",
+                &format!("Public preview live at {}", info.public_url),
+                "success",
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "active": true,
+                "tunnel": info,
+            }))
+            .into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+pub(crate) async fn site_tunnel_stop_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let stopped = crate::tunnels::stop_site_tunnel(&state, &site.domain);
+    if stopped {
+        state.record_event(
+            "tunnel_stop",
+            "site",
+            &site.domain,
+            "Live Preview Tunnel Stopped",
+            &format!("Closed public tunnel for {}", site.domain),
+            "info",
+        );
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "stopped": stopped,
+        "active": false,
+    }))
+    .into_response()
+}
+

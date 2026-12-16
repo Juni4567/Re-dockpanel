@@ -732,6 +732,7 @@ async fn proxy_to_worker(
     worker_port: u16,
     target_path_and_query: &str,
     req: axum::extract::Request,
+    tunnel_url: Option<&str>,
 ) -> Response {
     if is_websocket_upgrade(req.headers()) {
         return proxy_websocket_upgrade(worker_port, target_path_and_query, req).await;
@@ -788,8 +789,23 @@ async fn proxy_to_worker(
             builder = builder.header("x-forwarded-host", hval);
         }
     }
-    builder = builder.header("x-forwarded-proto", if proto { "https" } else { "http" });
+    let via_cloudflare = parts.headers.contains_key("cf-connecting-ip")
+        || parts.headers.contains_key("cf-visitor")
+        || parts.headers.contains_key("cf-ray");
+    let effective_proto = if proto || (via_cloudflare && tunnel_url.is_some()) {
+        "https"
+    } else {
+        "http"
+    };
+    builder = builder.header("x-forwarded-proto", effective_proto);
     builder = builder.header("x-forwarded-for", "127.0.0.1");
+    if via_cloudflare {
+        if let Some(turl) = tunnel_url {
+            if let Ok(hval) = reqwest::header::HeaderValue::from_str(turl) {
+                builder = builder.header("x-dockpanel-tunnel-url", hval);
+            }
+        }
+    }
     builder = builder.body(reqwest::Body::wrap_stream(body.into_data_stream()));
 
     match builder.send().await {
@@ -1066,6 +1082,7 @@ async fn route_matched_site_request(
     };
 
     let worker_port = state.get_site_worker_port(&site.domain);
+    let active_tunnel_url = state.get_active_tunnel_url(&site.domain);
 
     // Proxying runtimes (Node.js / Reverse Proxy) forward all requests to their local process/target
     if site.runtime == "node" || site.runtime == "proxy" {
@@ -1075,7 +1092,7 @@ async fn route_matched_site_request(
             worker_port
         };
         if let Some(port) = port_opt {
-            return proxy_to_worker(port, &path_and_query_str, req).await;
+            return proxy_to_worker(port, &path_and_query_str, req, active_tunnel_url.as_deref()).await;
         } else {
             return render_error_page(
                 StatusCode::BAD_GATEWAY,
@@ -1118,7 +1135,7 @@ async fn route_matched_site_request(
                 );
             }
             if let Some(port) = ensure_worker_port_on_demand(state, site).await {
-                return proxy_to_worker(port, &path_and_query_str, req).await;
+                return proxy_to_worker(port, &path_and_query_str, req, active_tunnel_url.as_deref()).await;
             } else {
                 return render_error_page(
                     StatusCode::BAD_GATEWAY,
@@ -1141,7 +1158,7 @@ async fn route_matched_site_request(
             if let Some(port) = ensure_worker_port_on_demand(state, site).await {
                 // Preserve the original URI ("/" or "/wp-admin/") instead of rewriting to
                 // "/index.php", otherwise WordPress canonical redirects emit an infinite 301 loop.
-                return proxy_to_worker(port, &path_and_query_str, req).await;
+                return proxy_to_worker(port, &path_and_query_str, req, active_tunnel_url.as_deref()).await;
             } else {
                 return render_error_page(
                     StatusCode::BAD_GATEWAY,
@@ -1157,7 +1174,7 @@ async fn route_matched_site_request(
             )
             .await;
         } else if let Some(port) = worker_port {
-            return proxy_to_worker(port, &path_and_query_str, req).await;
+            return proxy_to_worker(port, &path_and_query_str, req, active_tunnel_url.as_deref()).await;
         } else {
             return render_error_page(
                 StatusCode::NOT_FOUND,
@@ -1174,7 +1191,7 @@ async fn route_matched_site_request(
         worker_port
     };
     if let Some(port) = fallback_port {
-        proxy_to_worker(port, &path_and_query_str, req).await
+        proxy_to_worker(port, &path_and_query_str, req, active_tunnel_url.as_deref()).await
     } else {
         render_error_page(
             StatusCode::NOT_FOUND,

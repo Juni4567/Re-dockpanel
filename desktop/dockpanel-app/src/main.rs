@@ -17,6 +17,7 @@ mod routes;
 pub mod ssl;
 mod state;
 mod tray;
+pub mod tunnels;
 mod updater;
 pub mod wordpress;
 

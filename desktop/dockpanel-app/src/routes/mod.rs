@@ -425,6 +425,9 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/git/pull", post(site_git_pull_handler))
         .route("/sites/{id}/git/commit-push", post(site_git_commit_push_handler))
         .route("/sites/{id}/git/disconnect", post(site_git_disconnect_handler))
+        .route("/sites/{id}/tunnel", get(site_tunnel_status_handler))
+        .route("/sites/{id}/tunnel/start", post(site_tunnel_start_handler))
+        .route("/sites/{id}/tunnel/stop", post(site_tunnel_stop_handler))
         .route(
             "/sites/{id}/wordpress/import-log/{job_id}",
             get(|State(s): State<Arc<AppState>>, Path((_id, job_id)): Path<(String, String)>| async move {

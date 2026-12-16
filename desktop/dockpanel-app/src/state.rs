@@ -236,6 +236,7 @@ pub struct AppState {
     pub api_port: Arc<Mutex<Option<u16>>>,
     pub cert_resolver: Arc<crate::ssl::DynamicCertResolver>,
     pub mail_catcher: Arc<crate::mail_catcher::MailCatcherStore>,
+    pub active_tunnels: Arc<Mutex<HashMap<String, crate::tunnels::ActiveTunnel>>>,
     pub mariadb_process: Arc<Mutex<Option<(std::process::Child, u16)>>>,
     pub php_installs: Arc<Mutex<HashMap<String, PhpInstallJob>>>,
     pub install_progress_notify: Arc<tokio::sync::Notify>,
@@ -968,6 +969,7 @@ impl AppState {
             api_port: Arc::new(Mutex::new(None)),
             cert_resolver,
             mail_catcher,
+            active_tunnels: Arc::new(Mutex::new(HashMap::new())),
             mariadb_process: Arc::new(Mutex::new(None)),
             php_installs: Arc::new(Mutex::new(HashMap::new())),
             install_progress_notify: Arc::new(tokio::sync::Notify::new()),
@@ -3413,6 +3415,26 @@ if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HT
     $_SERVER['REQUEST_SCHEME'] = 'https';
     $_SERVER['SERVER_PORT'] = '443';
 }
+if (!empty($_SERVER['HTTP_X_DOCKPANEL_TUNNEL_URL'])) {
+    $__dp_tunnel = rtrim((string)$_SERVER['HTTP_X_DOCKPANEL_TUNNEL_URL'], '/');
+    if (preg_match('#^https://[a-z0-9-]+\.trycloudflare\.com$#i', $__dp_tunnel)) {
+        $_SERVER['HTTPS'] = 'on';
+        $_SERVER['REQUEST_SCHEME'] = 'https';
+        $_SERVER['SERVER_PORT'] = '443';
+        $__dp_local_host = isset($_SERVER['HTTP_HOST']) ? strtolower(preg_replace('/:\d+$/', '', (string)$_SERVER['HTTP_HOST'])) : '';
+        if (!defined('WP_HOME')) { define('WP_HOME', $__dp_tunnel); }
+        if (!defined('WP_SITEURL')) { define('WP_SITEURL', $__dp_tunnel); }
+        if ($__dp_local_host !== '') {
+            ob_start(function ($buffer) use ($__dp_local_host, $__dp_tunnel) {
+                return str_ireplace(
+                    array('https://' . $__dp_local_host, 'http://' . $__dp_local_host),
+                    $__dp_tunnel,
+                    $buffer
+                );
+            });
+        }
+    }
+}
 "#;
         let needs_write = fs::read_to_string(&shim_path)
             .map(|c| c != SHIM_CODE)
@@ -4151,6 +4173,18 @@ return false;
             let _ = child.wait();
         }
         self.stop_mariadb();
+        crate::tunnels::stop_all_tunnels(self);
+    }
+
+    pub fn attach_child_to_job(&self, child: &std::process::Child) {
+        #[cfg(windows)]
+        assign_child_to_job(&self.worker_job, child);
+        #[cfg(not(windows))]
+        let _ = child;
+    }
+
+    pub fn get_active_tunnel_url(&self, domain: &str) -> Option<String> {
+        crate::tunnels::get_site_tunnel(self, domain).map(|t| t.public_url)
     }
 
     pub fn record_event(
