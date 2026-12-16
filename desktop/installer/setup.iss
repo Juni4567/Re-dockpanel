@@ -72,6 +72,16 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 Filename: "{sys}\sc.exe"; Parameters: "stop DockPanelHostHelper"; Flags: runhidden; RunOnceId: "StopHostHelper"
 Filename: "{sys}\sc.exe"; Parameters: "delete DockPanelHostHelper"; Flags: runhidden; RunOnceId: "DeleteHostHelper"
 
+[UninstallDelete]
+; Always remove safe machine-local caches and legacy WebView2 profiles on uninstall
+Type: filesandordirs; Name: "{localappdata}\DockPanel\cache"
+Type: filesandordirs; Name: "{localappdata}\DockPanel\updates"
+Type: filesandordirs; Name: "{localappdata}\DockPanel\webview2"
+Type: filesandordirs; Name: "{localappdata}\com.dockpanel.desktop"
+Type: filesandordirs; Name: "{userappdata}\DockPanel\cache"
+Type: filesandordirs; Name: "{userappdata}\DockPanel\updates"
+Type: filesandordirs; Name: "{userappdata}\DockPanel\webview2"
+
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -83,4 +93,29 @@ begin
   Sleep(1000);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM "dockpanel-host-helper.exe" /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  UserProfileDir, RuntimeBinDir, ConfigDir: String;
+begin
+  if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
+  begin
+    if MsgBox(
+      'Do you also want to remove DockPanel runtime binaries (PHP, MariaDB, shims in ~\DockPanel\bin) and app settings?' + #13#10 + #13#10 +
+      'Your local websites and databases will NOT be deleted.',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    begin
+      UserProfileDir := GetEnv('USERPROFILE');
+      if UserProfileDir <> '' then
+      begin
+        RuntimeBinDir := AddBackslash(UserProfileDir) + 'DockPanel\bin';
+        if DirExists(RuntimeBinDir) then
+          DelTree(RuntimeBinDir, True, True, True);
+      end;
+      ConfigDir := ExpandConstant('{userappdata}\DockPanel');
+      if DirExists(ConfigDir) then
+        DelTree(ConfigDir, True, True, True);
+    end;
+  end;
 end;

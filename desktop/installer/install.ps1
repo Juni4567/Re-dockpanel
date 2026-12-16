@@ -17,7 +17,7 @@ if (-not $isAdmin) {
 $ErrorActionPreference = "Stop"
 
 $AppName = "DockPanel Desktop"
-$AppVersion = "2.260.0"
+$AppVersion = "2.260.10"
 $InstallDir = "$env:ProgramFiles\DockPanel Desktop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $RootDir = Split-Path -Parent (Split-Path -Parent $ScriptDir)
@@ -45,6 +45,9 @@ Write-Host "`n[3/5] Copying binaries and runtime assets..." -ForegroundColor Yel
 
 $SourceApp = Join-Path $ScriptDir "bin\dockpanel.exe"
 if (-not (Test-Path $SourceApp)) {
+    $SourceApp = Join-Path $RootDir "desktop\target\release\dockpanel.exe"
+}
+if (-not (Test-Path $SourceApp)) {
     $SourceApp = Join-Path $RootDir "desktop\dockpanel-app\target\release\dockpanel.exe"
 }
 if (-not (Test-Path $SourceApp)) {
@@ -53,7 +56,18 @@ if (-not (Test-Path $SourceApp)) {
 
 $SourceHelper = Join-Path $ScriptDir "bin\dockpanel-host-helper.exe"
 if (-not (Test-Path $SourceHelper)) {
+    $SourceHelper = Join-Path $RootDir "desktop\target\release\dockpanel-host-helper.exe"
+}
+if (-not (Test-Path $SourceHelper)) {
     $SourceHelper = Join-Path $RootDir "desktop\host-helper\target\release\dockpanel-host-helper.exe"
+}
+
+$SourceCli = Join-Path $ScriptDir "bin\dockpanel-cli.exe"
+if (-not (Test-Path $SourceCli)) {
+    $SourceCli = Join-Path $RootDir "desktop\target\release\dockpanel-cli.exe"
+}
+if (-not (Test-Path $SourceCli)) {
+    $SourceCli = Join-Path $RootDir "desktop\dockpanel-cli\target\release\dockpanel-cli.exe"
 }
 
 $SourceMkcert = Join-Path $ScriptDir "bin\mkcert.exe"
@@ -67,6 +81,9 @@ if (-not (Test-Path $SourceApp)) {
 Copy-Item -Force $SourceApp "$InstallDir\DockPanel Desktop.exe"
 if (Test-Path $SourceHelper) {
     Copy-Item -Force $SourceHelper "$InstallDir\dockpanel-host-helper.exe"
+}
+if (Test-Path $SourceCli) {
+    Copy-Item -Force $SourceCli "$InstallDir\dockpanel-cli.exe"
 }
 if (Test-Path $SourceMkcert) {
     Copy-Item -Force $SourceMkcert "$InstallDir\mkcert.exe"
