@@ -3,6 +3,7 @@ panel/agent/target/
 panel/backend/target/
 panel/cli/target/
 panel/mcp/target/
+desktop/target/
 desktop/**/target/
 *.WebView2/
 *.exe

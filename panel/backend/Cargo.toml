@@ -12,6 +12,13 @@ path = "src/lib.rs"
 name = "dockpanel-api"
 path = "src/main.rs"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 1
+
 [profile.release]
 strip = true
 lto = "thin"

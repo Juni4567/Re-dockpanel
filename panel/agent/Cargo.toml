@@ -4,6 +4,13 @@ version = "2.260.10"
 license = "AGPL-3.0-only"
 edition = "2024"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 1
+
 [profile.release]
 strip = true
 lto = "thin"

@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "dockpanel-runtime",
+    "dockpanel-app",
+    "dockpanel-cli",
+    "host-helper",
+]
+
+# Keep dev builds fast and dramatically smaller on disk (skips bulky dependency PDBs)
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 1
+
+# Size-optimized, stripped release binaries for lightweight desktop distribution
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
