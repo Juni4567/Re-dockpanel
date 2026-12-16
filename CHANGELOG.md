@@ -4,6 +4,30 @@ All notable changes to DockPanel / Re-dockpanel will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [2.270.0] - 2026-12-17
+
+### Next-Generation Developer Workstation & Agency Release (Milestones 1–6)
+- **Ring-Only Desktop TLS & Modular Route Architecture (Milestone 1):** Standardized `rustls`, `tokio-rustls`, and `reqwest` across `desktop/` on `ring` (eliminating `aws-lc-rs`/`aws-lc-sys`/`cmake`/`bindgen` for smaller binaries and faster builds), added RAII download `.part` cleanup guards, and modularized the 14,000-line Desktop API into 9 focused domain route modules under `desktop/dockpanel-app/src/routes/`.
+- **Instant Public Previews, Site Blueprints & Zero-Config Xdebug (Milestone 2):**
+  - One-click Cloudflare Quick Tunnels (`*.trycloudflare.com`) with on-demand `cloudflared.exe` download, dynamic router/PHP URL rewriting, Win32 Job Object cleanup, and Site Detail Share Bar + QR code.
+  - Reusable Site Blueprints stored under `<default_sites_dir>\.dockpanel-blueprints\` (bloat-filtered files + DB dump) with 1-click isolated provisioning and serialized-PHP domain rewriting.
+  - Zero-config Xdebug with automatic Windows PHP ABI DLL detection/download, per-site `off`/`debug`/`profile`/`develop,debug` `-d` injection (zero overhead when off), and 1-click `.vscode/launch.json` merger.
+- **Full-Stack Local Runtime — Redis, Background Processes, Adminer & Local Cron (Milestone 3):**
+  - Optional loopback-only local Redis service (`--save "" --maxmemory 128mb --maxmemory-policy allkeys-lru`, auto-detects Memurai/Redis or installs lightweight portable Windows Redis ~4 MB on demand, pure-Rust RESP status/flush client, auto-injects `REDIS_HOST`/`REDIS_PORT` into PHP/Node workers).
+  - Per-site Background Process Supervisor with framework presets (`php artisan queue:work`, `schedule:work`, `npm run dev`), shell-injection validation, rotating 2 MB logs, and Win32 Job Object cleanup.
+  - 1-click nonce-authenticated single-file Adminer launcher plus JSON/serialized cell value inspector and saved SQL snippets inside `AdvancedDatabaseManager`.
+  - WP-Cron & Laravel local scheduler inspector with overdue badges, 1-click "Run Now", and optional 60-second automatic background runner.
+- **Production-Safe Delta Sync, Staging Safe Mode, Multisite & Scheduled S3/R2 Backups (Milestone 4):**
+  - Manifest-based Delta File Sync (`POST /files/{domain}/manifest`) across Cloud Agent, Cloud API, Desktop, and `LiveSyncModal`, with `Exclude wp-content/uploads`, WooCommerce Production-Safe table preset (protects live orders/customers/users/comments via `--ignore-table` + SQL filter), Dry-Run Diff Preview, and automatic pre-sync local rollback snapshot.
+  - 1-click WordPress Staging Safe Mode (`mu-plugin` blocking external webhooks/payment calls and search indexing) + WordPress Multisite wildcard `*.domain` routing and hosts/SSL sync.
+  - Per-site `off`/`daily`/`weekly` scheduled backups respecting retention policies + pure-Rust AWS SigV4 uploader for Cloudflare R2 / Backblaze B2 / AWS S3 / MinIO with Windows DPAPI-encrypted secret storage.
+- **Closed-Loop AI-Agent Diagnostics, 24 MCP Tools & `SKILL.md` v2 (Milestone 5):**
+  - Added `POST /desktop/agent/diagnose-request` (exact HTTP status, latency, headers, body excerpt, and request-window PHP/worker errors) plus `safe-checkpoint` and `safe-rollback`.
+  - Expanded `dockpanel-cli` and STDIO MCP server from 16 to **24 tools** (`diagnose_request`, `safe_checkpoint`, `safe_rollback`, `tunnel_manage`, `blueprint_manage`, `xdebug_toggle`, `process_manage`, `cron_manage`) with updated `skills/dockpanel-cli/SKILL.md` v2 verified by automated drift guard.
+- **Automated Windows Release CI & Cross-Platform `platform/` Layer (Milestone 6):**
+  - Added `.github/workflows/desktop-release.yml` (`windows-latest` frontend build/tests, Rust tests/release build, Inno Setup packaging, optional Azure Trusted Signing hook, SHA-256 generation, and automatic Release asset upload on `v*` tags).
+  - Extracted OS-specific primitives into `desktop/dockpanel-app/src/platform/{mod,windows,unix}.rs` for clean macOS/Linux readiness.
+
 ## [2.260.11] - 2026-12-16
 
 ### Storage Efficiency & Lightweight Desktop
