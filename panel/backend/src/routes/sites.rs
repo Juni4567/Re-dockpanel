@@ -2800,10 +2800,19 @@ pub async fn health_check(
         format!("http://{domain}")
     };
 
+    if let Err(reason) = crate::helpers::validate_url_not_internal(&url).await {
+        return Ok(Json(serde_json::json!({
+            "healthy": false,
+            "status": 0,
+            "response_time_ms": 0,
+            "error": reason,
+            "url": url,
+        })));
+    }
+
     let start = std::time::Instant::now();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
-        .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default();
@@ -3341,12 +3350,53 @@ pub async fn set_env_vars(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// Allowlist of safe raster MIME types accepted from external thumbnail fetches.
+/// Deliberately excludes `image/svg+xml` so untrusted remote SVGs can never execute
+/// scripts in the panel origin.
+fn allowed_thumbnail_raster_ct(raw: &str) -> Option<&'static str> {
+    let media_type = raw.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    match media_type.as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+fn thumbnail_cache_dir() -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        let preferred = std::env::var("DOCKPANEL_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("/var/lib/dockpanel"))
+            .join("thumbnails");
+        if std::fs::create_dir_all(&preferred).is_ok() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&preferred, std::fs::Permissions::from_mode(0o700));
+            return preferred;
+        }
+    }
+    let fallback = std::env::temp_dir().join("dockpanel_thumbnails_private");
+    let _ = std::fs::create_dir_all(&fallback);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o700));
+    }
+    fallback
+}
+
 /// GET /api/sites/thumbnail?domain=...&refresh=0|1 — Fetch once & persistently cache a website thumbnail.
 pub async fn thumbnail(
     AuthUser(_claims): AuthUser,
     Query(params): Query<HashMap<String, String>>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+
+    const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+    const THUMB_CSP: &str = "default-src 'none'; sandbox";
 
     let raw_domain = params.get("domain").map(String::as_str).unwrap_or("").trim();
     if raw_domain.is_empty() || raw_domain.contains("..") {
@@ -3367,39 +3417,39 @@ pub async fn thumbnail(
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
-    let thumb_dir = std::env::temp_dir().join("dockpanel_thumbnails");
-    let _ = std::fs::create_dir_all(&thumb_dir);
+    let thumb_dir = thumbnail_cache_dir();
     let bin_path = thumb_dir.join(format!("{clean_key}.bin"));
     let ct_path = thumb_dir.join(format!("{clean_key}.ct"));
 
     if !force_refresh && bin_path.is_file() {
         if let Ok(bytes) = std::fs::read(&bin_path) {
-            if !bytes.is_empty() {
-                let ct = std::fs::read_to_string(&ct_path)
+            if !bytes.is_empty() && bytes.len() <= MAX_THUMBNAIL_BYTES {
+                if let Some(ct) = std::fs::read_to_string(&ct_path)
                     .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "image/png".to_string());
-                return (
-                    [
-                        (axum::http::header::CONTENT_TYPE, ct),
-                        (axum::http::header::CACHE_CONTROL, "public, max-age=604800".to_string()),
-                    ],
-                    bytes,
-                )
-                    .into_response();
+                    .and_then(|s| allowed_thumbnail_raster_ct(&s))
+                {
+                    return (
+                        [
+                            (axum::http::header::CONTENT_TYPE, ct.to_string()),
+                            (axum::http::header::CACHE_CONTROL, "public, max-age=604800".to_string()),
+                            (axum::http::header::CONTENT_SECURITY_POLICY, THUMB_CSP.to_string()),
+                            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                        ],
+                        bytes,
+                    )
+                        .into_response();
+                }
             }
         }
     }
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
-        .danger_accept_invalid_certs(true)
         .user_agent("DockPanel-ThumbnailFetcher/1.0")
         .build()
         .ok();
 
-    let mut fetched: Option<(Vec<u8>, String)> = None;
+    let mut fetched: Option<(Vec<u8>, &'static str)> = None;
     if let Some(ref c) = client {
         let candidates = [
             format!("https://api.microlink.io?url=https%3A%2F%2F{clean_key}&screenshot=true&meta=false&embed=screenshot.url"),
@@ -3410,15 +3460,20 @@ pub async fn thumbnail(
         for url in candidates {
             if let Ok(resp) = c.get(&url).send().await {
                 if resp.status().is_success() {
-                    let ct = resp
+                    if resp
+                        .content_length()
+                        .is_some_and(|len| len as usize > MAX_THUMBNAIL_BYTES)
+                    {
+                        continue;
+                    }
+                    let ct_opt = resp
                         .headers()
                         .get(reqwest::header::CONTENT_TYPE)
                         .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
-                    if ct.starts_with("image/") {
+                        .and_then(allowed_thumbnail_raster_ct);
+                    if let Some(ct) = ct_opt {
                         if let Ok(b) = resp.bytes().await {
-                            if b.len() > 256 {
+                            if b.len() > 256 && b.len() <= MAX_THUMBNAIL_BYTES {
                                 fetched = Some((b.to_vec(), ct));
                                 break;
                             }
@@ -3429,28 +3484,32 @@ pub async fn thumbnail(
         }
     }
 
-    let (bytes, ct) = fetched.unwrap_or_else(|| {
+    let (bytes, ct) = if let Some((b, ct)) = fetched {
+        let _ = std::fs::write(&bin_path, &b);
+        let _ = std::fs::write(&ct_path, ct);
+        (b, ct)
+    } else {
         let esc = |s: &str| {
             s.replace('&', "&amp;")
                 .replace('<', "&lt;")
                 .replace('>', "&gt;")
                 .replace('"', "&quot;")
+                .replace('\'', "&#39;")
         };
         let initial = esc(raw_domain.chars().next().map(|c| c.to_ascii_uppercase().to_string()).as_deref().unwrap_or("W"));
         let dom_esc = esc(raw_domain);
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="320" viewBox="0 0 600 320"><rect width="600" height="320" fill="#0f172a"/><rect x="34" y="64" width="62" height="62" rx="14" fill="#ea580c"/><text x="65" y="106" text-anchor="middle" font-family="sans-serif" font-size="30" font-weight="700" fill="#ffffff">{initial}</text><text x="114" y="102" font-family="sans-serif" font-size="22" font-weight="700" fill="#f8fafc">{dom_esc}</text></svg>"##
         );
-        (svg.into_bytes(), "image/svg+xml".to_string())
-    });
-
-    let _ = std::fs::write(&bin_path, &bytes);
-    let _ = std::fs::write(&ct_path, &ct);
+        (svg.into_bytes(), "image/svg+xml")
+    };
 
     (
         [
-            (axum::http::header::CONTENT_TYPE, ct),
+            (axum::http::header::CONTENT_TYPE, ct.to_string()),
             (axum::http::header::CACHE_CONTROL, "public, max-age=604800".to_string()),
+            (axum::http::header::CONTENT_SECURITY_POLICY, THUMB_CSP.to_string()),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         ],
         bytes,
     )

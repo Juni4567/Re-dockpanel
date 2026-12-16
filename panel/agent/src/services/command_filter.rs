@@ -164,18 +164,27 @@ const _SITE_SHELL_IS_NOT_A_SANDBOX: () = ();
 fn normalize_for_blocklist(cmd: &str) -> String {
     let mut out = String::with_capacity(cmd.len());
     let mut chars = cmd.chars();
+    let mut last_was_space = false;
     while let Some(c) = chars.next() {
-        match c {
-            '\'' | '"' => {} // quote-splitting: cu''rl / "cu"'rl' → curl
-            '\\' => {
+        let ch = match c {
+            '\'' | '"' => continue, // quote-splitting: cu''rl / "cu"'rl' → curl
+            '\\' => match chars.next() {
                 // Outside single quotes, bash drops the backslash and keeps
                 // the next character literally; mirror that for matching.
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
+                Some(next) => next,
                 // A trailing lone backslash has nothing to escape — drop it.
+                None => continue,
+            },
+            _ => c,
+        };
+        if ch.is_ascii_whitespace() {
+            if !last_was_space {
+                out.push(' ');
+                last_was_space = true;
             }
-            _ => out.push(c),
+        } else {
+            out.push(ch);
+            last_was_space = false;
         }
     }
     out
@@ -224,11 +233,6 @@ pub fn is_safe_cron_command(cmd: &str) -> bool {
     // `&&` is the legitimate operator; the same run-length scan used for `|`
     // above applies here, and for the identical reason it was needed there:
     // this codebase had no check on `&` at all until this fix.
-    // A bare `&` backgrounds a command and, mid-string, acts as a chain
-    // separator exactly like `;`/`|` — `id&whoami` runs both. Only a PAIRED
-    // `&&` is the legitimate operator; the same run-length scan used for `|`
-    // above applies here, and for the identical reason it was needed there:
-    // this codebase had no check on `&` at all until this fix.
     {
         let bytes = cmd.as_bytes();
         let mut i = 0;
@@ -247,6 +251,12 @@ pub fn is_safe_cron_command(cmd: &str) -> bool {
         }
     }
 
+    // Check hex/octal escape sequences on the raw command BEFORE backslash stripping.
+    let raw_lower = cmd.to_ascii_lowercase();
+    if raw_lower.contains("\\x") || raw_lower.contains("\\0") {
+        return false;
+    }
+
     let lower = normalize_for_blocklist(cmd).to_lowercase();
     !BLOCKED_PATTERNS.iter().any(|b| lower.contains(b))
 }
@@ -256,6 +266,11 @@ pub fn is_safe_cron_command(cmd: &str) -> bool {
 pub fn is_safe_terminal_command(cmd: &str) -> bool {
     if cmd.trim().is_empty() {
         return true; // empty input is fine (just pressing Enter)
+    }
+
+    let raw_lower = cmd.to_ascii_lowercase();
+    if raw_lower.contains("\\x") || raw_lower.contains("\\0") {
+        return false;
     }
 
     let lower = normalize_for_blocklist(cmd).to_lowercase();

@@ -35,11 +35,7 @@ export default function LiveSyncModal({
       ? localStorage.getItem("dockpanel-sync-url") || ""
       : "";
   });
-  const [apiToken, setApiToken] = useState(() => {
-    return typeof localStorage !== "undefined"
-      ? localStorage.getItem("dockpanel-sync-token") || ""
-      : "";
-  });
+  const [apiToken, setApiToken] = useState("");
   const [remoteSiteId, setRemoteSiteId] = useState<string | null>(null);
 
   const [syncDb, setSyncDb] = useState(true);
@@ -96,7 +92,7 @@ export default function LiveSyncModal({
 
       if (typeof localStorage !== "undefined") {
         localStorage.setItem("dockpanel-sync-url", remoteUrl.trim());
-        localStorage.setItem("dockpanel-sync-token", apiToken.trim());
+        localStorage.removeItem("dockpanel-sync-token");
       }
     } catch (err: any) {
       setPreflightStatus({
@@ -166,7 +162,7 @@ export default function LiveSyncModal({
 
       if (typeof localStorage !== "undefined") {
         localStorage.setItem("dockpanel-sync-url", remoteUrl.trim());
-        localStorage.setItem("dockpanel-sync-token", apiToken.trim());
+        localStorage.removeItem("dockpanel-sync-token");
       }
     } catch (err: any) {
       setError(err.message || "Synchronization request failed");

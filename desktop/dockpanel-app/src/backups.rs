@@ -104,13 +104,11 @@ pub fn create_archive_sync(site_dir: &Path, domain: &str) -> Result<BackupEntry,
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let src_glob = format!("{}\\*", site_dir.to_string_lossy().replace('\'', "''"));
-        let dst = archive_path.to_string_lossy().replace('\'', "''");
-        let ps = format!(
-            "Compress-Archive -Path '{src_glob}' -DestinationPath '{dst}' -Force"
-        );
+        const PS_COMPRESS: &str = "$items = Get-ChildItem -LiteralPath $env:DP_BACKUP_SRC -Force | Select-Object -ExpandProperty FullName; if (-not $items) { throw 'Site folder is empty' }; Compress-Archive -LiteralPath $items -DestinationPath $env:DP_BACKUP_DST -Force";
         let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_COMPRESS])
+            .env("DP_BACKUP_SRC", site_dir)
+            .env("DP_BACKUP_DST", &archive_path)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("Failed starting Compress-Archive: {e}"))?;
@@ -148,11 +146,11 @@ pub fn restore_archive_sync(site_dir: &Path, archive_path: &Path) -> Result<(), 
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let src = archive_path.to_string_lossy().replace('\'', "''");
-        let dst = site_dir.to_string_lossy().replace('\'', "''");
-        let ps = format!("Expand-Archive -Path '{src}' -DestinationPath '{dst}' -Force");
+        const PS_RESTORE: &str = "Expand-Archive -LiteralPath $env:DP_RESTORE_SRC -DestinationPath $env:DP_RESTORE_DST -Force";
         let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_RESTORE])
+            .env("DP_RESTORE_SRC", archive_path)
+            .env("DP_RESTORE_DST", site_dir)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("Failed starting Expand-Archive: {e}"))?;

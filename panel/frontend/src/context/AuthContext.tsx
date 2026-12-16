@@ -16,7 +16,7 @@ interface AuthContextType {
   user: User | null;
   login: (email: string, password: string) => Promise<TwoFaChallenge | null>;
   verify2fa: (tempToken: string, code: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   loading: boolean;
 }
 
@@ -69,18 +69,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(data.user);
   };
 
-  const logout = () => {
-    api.post("/auth/logout").catch((e) => logger.error("Logout error:", e));
-    // The selected server is per-BROWSER, not per-account, and the next account
-    // to sign in here may not own it — a client owns no `servers` row at all, so
-    // an inherited id makes `ServerScope` refuse every request with
-    // "Server not found or access denied". Clearing it here stops the leak at
-    // the source; `ServerContext` also self-heals a browser that is already dirty.
-    localStorage.removeItem("dp-active-server");
-    localStorage.removeItem("dockpanel-sync-token");
-    localStorage.removeItem("dockpanel-sync-url");
-    sessionStorage.removeItem("dp:passkey-return");
-    setUser(null);
+  const logout = async () => {
+    try {
+      await api.post("/auth/logout");
+    } catch (e) {
+      logger.error("Logout error:", e);
+    } finally {
+      // The selected server is per-BROWSER, not per-account, and the next account
+      // to sign in here may not own it — a client owns no `servers` row at all, so
+      // an inherited id makes `ServerScope` refuse every request with
+      // "Server not found or access denied". Clearing it here stops the leak at
+      // the source; `ServerContext` also self-heals a browser that is already dirty.
+      localStorage.removeItem("dp-active-server");
+      localStorage.removeItem("dockpanel-sync-token");
+      localStorage.removeItem("dockpanel-sync-url");
+      sessionStorage.removeItem("dp:passkey-return");
+      setUser(null);
+    }
   };
 
   return (

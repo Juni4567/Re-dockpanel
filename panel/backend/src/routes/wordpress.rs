@@ -289,7 +289,7 @@ pub async fn install(
 
     // Save DB and WP admin credentials to the site vault if one exists.
     if let Ok(Some((vault_id,))) = sqlx::query_as::<_, (Uuid,)>(
-        "SELECT id FROM secrets_vaults WHERE site_id = $1 LIMIT 1",
+        "SELECT id FROM secret_vaults WHERE site_id = $1 LIMIT 1",
     )
     .bind(id)
     .fetch_optional(&state.db)
@@ -1206,19 +1206,57 @@ pub async fn copy_data(
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
-    let dst_domain = body.get("dst_domain").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if dst_domain.is_empty() {
-        return Err(err(StatusCode::BAD_REQUEST, "Destination domain required"));
+    let dst_domain = body
+        .get("dst_domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if dst_domain.is_empty() || !crate::routes::is_valid_domain(&dst_domain) {
+        return Err(err(StatusCode::BAD_REQUEST, "Valid destination domain required"));
+    }
+
+    // Resolve the source site's server_id and verify that the caller also owns (or
+    // administers) the destination site on the SAME server before invoking the agent.
+    let src_server_id: (Uuid,) = sqlx::query_as("SELECT server_id FROM sites WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| internal_error("source site server lookup", e))?;
+
+    let dst_authorized: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT s.id FROM sites s WHERE LOWER(s.domain) = $1 AND s.server_id = $2 \
+         AND (s.user_id = $3 OR EXISTS (\
+             SELECT 1 FROM users u, servers sv WHERE u.id = $3 AND u.role = 'admin' \
+             AND sv.id = s.server_id AND (sv.is_local OR sv.user_id = u.id)))",
+    )
+    .bind(&dst_domain)
+    .bind(src_server_id.0)
+    .bind(claims.sub)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| internal_error("destination site authorization lookup", e))?;
+
+    if dst_authorized.is_none() {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Destination site not found on this server or access denied",
+        ));
+    }
+
+    let mut sanitized_body = body;
+    if let Some(obj) = sanitized_body.as_object_mut() {
+        obj.insert("dst_domain".to_string(), serde_json::Value::String(dst_domain.clone()));
     }
 
     let resp: serde_json::Value = agent
-        .post(&format!("/wordpress/{domain}/copy-data"), Some(body))
+        .post(&format!("/wordpress/{domain}/copy-data"), Some(sanitized_body))
         .await
         .map_err(|e| agent_error("WP copy data", e))?;
 
     activity::log_activity(
         &state.db, claims.sub, &claims.email,
-        "wordpress.copy_data", Some("site"), Some(&domain), None, None, claims.key_id,
+        "wordpress.copy_data", Some("site"), Some(&domain), Some(&dst_domain), None, claims.key_id,
     ).await;
 
     Ok(Json(resp))

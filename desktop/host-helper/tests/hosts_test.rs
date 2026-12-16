@@ -241,6 +241,27 @@ fn test_validation_rejects_domain_with_hash_comment() {
     assert!(!resp_remove.success);
 }
 
+#[test]
+fn test_validation_rejects_public_tlds() {
+    let mut temp = NamedTempFile::new().expect("create temp file");
+    temp.write_all(b"127.0.0.1 localhost\n").expect("write initial");
+    let temp_path = temp.path();
+
+    for domain in ["google.com", "github.com", "bank.org", "localhost"] {
+        let req = format!(r#"{{"action": "add", "domain": "{domain}", "ip": "127.0.0.1"}}"#);
+        let resp = server::process_request_str(&req, Some(temp_path));
+        assert!(!resp.success, "Public or bare domain '{domain}' must be rejected");
+        assert!(
+            resp.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("local development TLDs"),
+            "Unexpected error for '{domain}': {:?}",
+            resp.error
+        );
+    }
+}
+
 #[tokio::test]
 async fn test_mutex_concurrency_control() {
     let temp = NamedTempFile::new().expect("create temp file");

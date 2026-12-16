@@ -1309,25 +1309,32 @@ async fn password_protect(
     if !super::is_valid_domain(&body.domain) {
         return Err(api_err(StatusCode::BAD_REQUEST, "Invalid domain format"));
     }
+    if body.username.len() > 64
+        || !body
+            .username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "Invalid username: only alphanumeric, '.', '_', '-' (1-64 chars) allowed",
+        ));
+    }
 
     let htpasswd_dir = "/etc/nginx/htpasswd";
     std::fs::create_dir_all(htpasswd_dir).ok();
     let htpasswd_file = format!("{htpasswd_dir}/{}", body.domain);
 
-    // Generate htpasswd entry using openssl
-    let output = safe_command("openssl")
-        .args(["passwd", "-apr1", &body.password])
-        .output()
-        .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}")))?;
-
-    let hash = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if hash.is_empty() {
-        return Err(api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to generate password hash",
-        ));
-    }
+    // Hash in-process with SHA-512-crypt ($6$) so plaintext password never enters process argv.
+    let hash = {
+        use rand::Rng;
+        use sha_crypt::{PasswordHasher, ShaCrypt};
+        let salt: [u8; 12] = rand::rng().random();
+        ShaCrypt::default()
+            .hash_password_with_salt(body.password.as_bytes(), &salt)
+            .map(|h| h.as_str().to_string())
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Password hash failed: {e}")))?
+    };
     let entry = format!("{}:{}", body.username, hash);
 
     // Append or create htpasswd file, removing existing entry for this username
@@ -1339,6 +1346,15 @@ async fn password_protect(
     lines.push(&entry);
     std::fs::write(&htpasswd_file, lines.join("\n") + "\n")
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}")))?;
+    let chgrp_ok = safe_command("chgrp")
+        .args(["www-data", &htpasswd_file])
+        .output()
+        .await
+        .is_ok_and(|o| o.status.success());
+    if !chgrp_ok {
+        let _ = safe_command("chgrp").args(["nginx", &htpasswd_file]).output().await;
+    }
+    let _ = safe_command("chmod").args(["640", &htpasswd_file]).output().await;
 
     // Add auth_basic to nginx config via include
     let auth_conf_dir = "/etc/nginx/auth";

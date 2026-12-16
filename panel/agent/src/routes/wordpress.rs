@@ -516,7 +516,27 @@ async fn search_replace_route(
             Json(serde_json::json!({"error": "Search string cannot be empty"})),
         ));
     }
+    if body.search.starts_with('-') || body.replace.starts_with('-') {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Search and replace values cannot start with '-'"})),
+        ));
+    }
     let path = wordpress::site_path(&domain).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e})),
+        )
+    })?;
+    wordpress::ensure_cli().await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e})),
+        )
+    })?;
+
+    let mut cmd = crate::safe_cmd::safe_command("/usr/local/bin/wp");
+    let dropped = wordpress::apply_tenant_drop(&mut cmd, &path).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e})),
@@ -525,20 +545,32 @@ async fn search_replace_route(
 
     let mut args = vec![
         "search-replace".to_string(),
-        body.search.clone(),
-        body.replace.clone(),
         format!("--path={path}"),
-        "--allow-root".to_string(),
+        "--skip-plugins".to_string(),
+        "--skip-themes".to_string(),
         "--report-changed-only".to_string(),
     ];
+    if !dropped {
+        args.push("--allow-root".to_string());
+    }
     if body.dry_run {
         args.push("--dry-run".to_string());
     }
+    args.push("--".to_string());
+    args.push(body.search.clone());
+    args.push(body.replace.clone());
 
-    let output = crate::safe_cmd::safe_command("wp")
-        .args(&args)
-        .output()
-        .await;
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        cmd.args(&args).kill_on_drop(true).output(),
+    )
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(serde_json::json!({"error": "Search & replace timed out"})),
+        )
+    })?;
 
     match output {
         Ok(o) => {

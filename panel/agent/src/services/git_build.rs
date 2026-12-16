@@ -79,10 +79,21 @@ pub async fn clone_or_pull(
     };
 
     if std::path::Path::new(&git_dir).exists() {
-        // Fetch from remote
+        // Fetch from remote (disable HTTP redirects & local file:// protocol to prevent SSRF bypass)
         let mut cmd = safe_command("git");
-        cmd.args(["-C", &repo_dir, "fetch", "origin", branch])
-            .env("GIT_TERMINAL_PROMPT", "0");
+        cmd.args([
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "protocol.file.allow=never",
+            "-C",
+            &repo_dir,
+            "fetch",
+            "origin",
+            "--",
+            branch,
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0");
         if let Some(ref ssh) = env_ssh {
             cmd.env("GIT_SSH_COMMAND", ssh);
         }
@@ -127,8 +138,19 @@ pub async fn clone_or_pull(
 
         let mut cmd = safe_command("git");
         cmd.args([
-            "clone", "--branch", branch, "--single-branch", "--depth", "50",
-            repo_url, &repo_dir,
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "protocol.file.allow=never",
+            "clone",
+            "--branch",
+            branch,
+            "--single-branch",
+            "--depth",
+            "50",
+            "--",
+            repo_url,
+            &repo_dir,
         ])
         .env("GIT_TERMINAL_PROMPT", "0");
         if let Some(ref ssh) = env_ssh {
@@ -618,6 +640,9 @@ pub async fn deploy_or_update(
     //     check, which corrupts a single-writer database like SQLite silently.
     let mut host_config = bollard::service::HostConfig {
         port_bindings: Some(port_bindings),
+        cap_drop: Some(vec!["ALL".to_string()]),
+        security_opt: Some(vec!["no-new-privileges:true".to_string()]),
+        pids_limit: Some(256),
         restart_policy: Some(bollard::service::RestartPolicy {
             name: Some(bollard::service::RestartPolicyNameEnum::UNLESS_STOPPED),
             ..Default::default()

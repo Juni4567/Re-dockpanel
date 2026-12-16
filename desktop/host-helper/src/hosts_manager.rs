@@ -53,6 +53,23 @@ pub fn validate_domain(domain: &str) -> Result<&str, String> {
             return Err("Domain label cannot start or end with a hyphen".to_string());
         }
     }
+    // Restrict managed hosts entries to local development TLDs so no caller can
+    // hijack public domains (e.g., google.com, github.com, windowsupdate.com).
+    let lower = d.to_ascii_lowercase();
+    const ALLOWED_DEV_SUFFIXES: &[&str] = &[
+        ".test",
+        ".local",
+        ".localhost",
+        ".internal",
+        ".lan",
+        ".home.arpa",
+    ];
+    if !ALLOWED_DEV_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix)) {
+        return Err(
+            "Only local development TLDs (.test, .local, .localhost, .internal, .lan, .home.arpa) are permitted in hosts entries"
+                .to_string(),
+        );
+    }
     Ok(d)
 }
 

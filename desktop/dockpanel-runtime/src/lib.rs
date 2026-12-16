@@ -78,6 +78,70 @@ pub fn shims_dir_path(root_dir: &Path) -> PathBuf {
     root_dir.join("bin").join("shims")
 }
 
+/// Path to the per-session Desktop API bearer token file (`~/DockPanel/.api-token`).
+/// Stored separately from `runtime.json` so `dockpanel env` and MCP `get_runtime_env`
+/// never expose the live API session token.
+pub fn api_token_path(root_dir: &Path) -> PathBuf {
+    root_dir.join(".api-token")
+}
+
+/// Writes the active Desktop API bearer token so `dockpanel-cli` can authenticate
+/// local API calls (e.g., `dockpanel wp`).
+pub fn write_api_token(root_dir: &Path, token: &str) -> Result<(), String> {
+    fs::create_dir_all(root_dir)
+        .map_err(|e| format!("Failed creating runtime directory: {}", e))?;
+    let path = api_token_path(root_dir);
+    fs::write(&path, token.trim().as_bytes())
+        .map_err(|e| format!("Failed writing API token file: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Reads the active Desktop API bearer token from `DOCKPANEL_API_TOKEN` or `.api-token`.
+pub fn read_api_token(root_dir: &Path) -> Option<String> {
+    if let Ok(env_tok) = std::env::var("DOCKPANEL_API_TOKEN") {
+        let t = env_tok.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    fs::read_to_string(api_token_path(root_dir))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Removes the per-session Desktop API bearer token file on clean shutdown.
+pub fn remove_api_token(root_dir: &Path) {
+    let _ = fs::remove_file(api_token_path(root_dir));
+}
+
+impl RuntimeManifest {
+    /// Returns a copy safe to serialize to CLI/MCP output with secrets redacted.
+    pub fn redacted_for_output(&self) -> Self {
+        let mut copy = self.clone();
+        if !copy.mariadb.password.is_empty() {
+            copy.mariadb.password = "[REDACTED]".to_string();
+        }
+        copy
+    }
+}
+
+/// Rejects Windows batch (`cmd.exe`) metacharacters before interpolating values into `.cmd` shims.
+fn is_safe_cmd_value(val: &str) -> bool {
+    !val.is_empty()
+        && !val.contains(|c: char| {
+            matches!(
+                c,
+                '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '\r' | '\n' | '\0'
+            )
+        })
+}
+
 /// Atomically writes `runtime.json` so external tools/agents never read a partial write.
 pub fn write_manifest(path: &Path, manifest: &RuntimeManifest) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -360,6 +424,12 @@ pub fn sync_agent_shims(
             install_exe_shim(cli, &exe_path)?;
             desired_files.insert(format!("{}.exe", name).to_ascii_lowercase());
         } else {
+            if !is_safe_cmd_value(target_exe) {
+                return Err(format!(
+                    "Refusing to write .cmd shim '{}': unsafe characters in executable path",
+                    name
+                ));
+            }
             let cmd_path = shims_dir.join(format!("{}.cmd", name));
             let body = if matches!(name.as_str(), "mariadb" | "mysql" | "mariadb-dump" | "mysqldump") {
                 let host = if manifest.mariadb.host.is_empty() {
@@ -369,6 +439,12 @@ pub fn sync_agent_shims(
                 };
                 let port = if manifest.mariadb.port == 0 { 3306 } else { manifest.mariadb.port };
                 let user = if manifest.mariadb.user.is_empty() { "root" } else { manifest.mariadb.user.as_str() };
+                if !is_safe_cmd_value(host) || !is_safe_cmd_value(user) {
+                    return Err(format!(
+                        "Refusing to write .cmd shim '{}': unsafe characters in MariaDB host or user",
+                        name
+                    ));
+                }
                 format!(
                     "@echo off\r\n\"{}\" --host={} --port={} --user={} %*\r\n",
                     target_exe, host, port, user

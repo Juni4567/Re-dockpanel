@@ -261,37 +261,60 @@ pub fn rewrite_domains(sql: &str, source_domain: &str, target_domain: &str) -> S
     result
 }
 
+/// Validate a remote Live Sync panel base URL:
+/// 1. Must be HTTPS (prevents sending bearer API tokens over plaintext HTTP).
+/// 2. Must pass SSRF validation (`validate_url_not_internal`), blocking loopback,
+///    private RFC1918, link-local/metadata, CGNAT, and userinfo spoofing.
+async fn validate_remote_sync_url(raw_url: &str) -> Result<String, String> {
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Remote URL cannot be empty".to_string());
+    }
+    if !trimmed.starts_with("https://") {
+        return Err("Remote URL must use https://".to_string());
+    }
+    crate::helpers::validate_url_not_internal(trimmed).await?;
+    Ok(trimmed.to_string())
+}
+
+/// Parse and canonicalize a remote UUID identifier before interpolating it into URL paths.
+fn parse_remote_uuid(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    Uuid::parse_str(trimmed)
+        .map(|u| u.to_string())
+        .map_err(|_| format!("Invalid {label}: expected a UUID"))
+}
+
+/// Build an SSRF-hardened HTTP client for Live Sync (redirects disabled so a
+/// compromised remote endpoint cannot redirect a bearer token to an internal host).
+fn build_live_sync_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
+}
+
 /// Preflight connectivity check (validates remote panel API URL and API token).
 pub async fn check_preflight(
     req: &PreflightCheckRequest,
     local_domain: Option<&str>,
 ) -> PreflightCheckResponse {
-    let raw_url = req.remote_url.trim();
-    if raw_url.is_empty() {
-        return PreflightCheckResponse {
-            success: false,
-            message: "Remote URL cannot be empty".to_string(),
-            remote_site_found: false,
-            remote_version: None,
-            remote_domain: None,
-            remote_site_id: None,
-            can_push: false,
-            can_pull: false,
-        };
-    }
-
-    if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
-        return PreflightCheckResponse {
-            success: false,
-            message: "Remote URL must start with http:// or https://".to_string(),
-            remote_site_found: false,
-            remote_version: None,
-            remote_domain: None,
-            remote_site_id: None,
-            can_push: false,
-            can_pull: false,
-        };
-    }
+    let base_url = match validate_remote_sync_url(&req.remote_url).await {
+        Ok(u) => u,
+        Err(message) => {
+            return PreflightCheckResponse {
+                success: false,
+                message,
+                remote_site_found: false,
+                remote_version: None,
+                remote_domain: None,
+                remote_site_id: None,
+                can_push: false,
+                can_pull: false,
+            };
+        }
+    };
 
     let token = req.api_token.trim();
     if token.is_empty() {
@@ -307,12 +330,40 @@ pub async fn check_preflight(
         };
     }
 
-    let base_url = raw_url.trim_end_matches('/');
+    let validated_site_id = match req.remote_site_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_id) => match parse_remote_uuid(raw_id, "remote_site_id") {
+            Ok(id) => Some(id),
+            Err(message) => {
+                return PreflightCheckResponse {
+                    success: false,
+                    message,
+                    remote_site_found: false,
+                    remote_version: None,
+                    remote_domain: None,
+                    remote_site_id: None,
+                    can_push: false,
+                    can_pull: false,
+                };
+            }
+        },
+        None => None,
+    };
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap_or_default();
+    let client = match build_live_sync_client(10) {
+        Ok(c) => c,
+        Err(message) => {
+            return PreflightCheckResponse {
+                success: false,
+                message,
+                remote_site_found: false,
+                remote_version: None,
+                remote_domain: None,
+                remote_site_id: None,
+                can_push: false,
+                can_pull: false,
+            };
+        }
+    };
 
     // 1. Verify credentials via GET /api/auth/me
     let auth_res = match client
@@ -353,14 +404,14 @@ pub async fn check_preflight(
     }
 
     // 2. Query remote sites to identify matching site or remote site id
-    let sites_url = match &req.remote_site_id {
-        Some(id) if !id.trim().is_empty() => format!("{base_url}/api/sites/{id}"),
-        _ => format!("{base_url}/api/sites"),
+    let sites_url = match &validated_site_id {
+        Some(id) => format!("{base_url}/api/sites/{id}"),
+        None => format!("{base_url}/api/sites"),
     };
 
     let mut remote_site_found = false;
     let mut remote_domain = None;
-    let mut remote_site_id = req.remote_site_id.clone().filter(|s| !s.trim().is_empty());
+    let mut remote_site_id = validated_site_id.clone();
 
     if let Ok(sites_res) = client
         .get(&sites_url)
@@ -370,12 +421,14 @@ pub async fn check_preflight(
     {
         if sites_res.status().is_success() {
             if let Ok(body) = sites_res.json::<serde_json::Value>().await {
-                if req.remote_site_id.is_some() && !req.remote_site_id.as_deref().unwrap_or("").is_empty() {
+                if validated_site_id.is_some() {
                     if let Some(dom) = body.get("domain").and_then(|v| v.as_str()) {
                         remote_site_found = true;
                         remote_domain = Some(dom.to_string());
                         if let Some(id_str) = body.get("id").and_then(|v| v.as_str()) {
-                            remote_site_id = Some(id_str.to_string());
+                            if let Ok(valid_id) = parse_remote_uuid(id_str, "remote site id") {
+                                remote_site_id = Some(valid_id);
+                            }
                         }
                     }
                 } else if let Some(sites_arr) = body.as_array() {
@@ -521,11 +574,11 @@ pub async fn execute_pull(
         });
     }
 
-    let base_url = req.remote_url.trim().trim_end_matches('/');
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .unwrap_or_default();
+    let base_url = validate_remote_sync_url(&req.remote_url)
+        .await
+        .map_err(|m| crate::error::err(axum::http::StatusCode::BAD_REQUEST, &m))?;
+    let client = build_live_sync_client(60)
+        .map_err(|m| crate::error::err(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &m))?;
 
     let mut progress = vec![
         SyncProgress {
@@ -540,10 +593,13 @@ pub async fn execute_pull(
         let mut raw_db_dump = String::new();
 
         // 1. Trigger or query remote database export via remote DockPanel API
-        if let Some(r_site_id) = &resolved_remote_id {
+        if let Some(r_site_id_raw) = &resolved_remote_id {
+            let r_site_id = parse_remote_uuid(r_site_id_raw, "remote_site_id")
+                .map_err(|m| crate::error::err(axum::http::StatusCode::BAD_REQUEST, &m))?;
+            let encoded_domain = urlencoding::encode(&remote_domain);
             // Check remote databases for site
             if let Ok(dbs_res) = client
-                .get(format!("{base_url}/api/databases?search={remote_domain}"))
+                .get(format!("{base_url}/api/databases?search={encoded_domain}"))
                 .header("Authorization", format!("Bearer {}", req.api_token.trim()))
                 .send()
                 .await
@@ -551,13 +607,15 @@ pub async fn execute_pull(
                 if dbs_res.status().is_success() {
                     if let Ok(dbs_json) = dbs_res.json::<serde_json::Value>().await {
                         if let Some(first_db) = dbs_json.as_array().and_then(|a| a.first()) {
-                            if let Some(db_id) = first_db.get("id").and_then(|v| v.as_str()) {
-                                // Trigger export
-                                let _ = client
-                                    .post(format!("{base_url}/api/databases/{db_id}/export"))
-                                    .header("Authorization", format!("Bearer {}", req.api_token.trim()))
-                                    .send()
-                                    .await;
+                            if let Some(db_id_raw) = first_db.get("id").and_then(|v| v.as_str()) {
+                                if let Ok(db_id) = parse_remote_uuid(db_id_raw, "remote db_id") {
+                                    // Trigger export
+                                    let _ = client
+                                        .post(format!("{base_url}/api/databases/{db_id}/export"))
+                                        .header("Authorization", format!("Bearer {}", req.api_token.trim()))
+                                        .send()
+                                        .await;
+                                }
                             }
                         }
                     }
@@ -745,16 +803,17 @@ pub async fn execute_push(
         });
     }
 
-    let base_url = req.remote_url.trim().trim_end_matches('/');
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .unwrap_or_default();
+    let base_url = validate_remote_sync_url(&req.remote_url)
+        .await
+        .map_err(|m| crate::error::err(axum::http::StatusCode::BAD_REQUEST, &m))?;
+    let client = build_live_sync_client(60)
+        .map_err(|m| crate::error::err(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &m))?;
 
     // 1. Enforce Remote Pre-Flight Safety Backup:
-    // Abort push if remote site ID cannot be resolved or if safety snapshot fails!
+    // Abort push if remote site ID cannot be resolved or is not a valid UUID, or if safety snapshot fails!
     let remote_site_id_str = match resolved_remote_id.as_deref() {
-        Some(id) if !id.trim().is_empty() => id.trim(),
+        Some(id) if !id.trim().is_empty() => parse_remote_uuid(id, "remote_site_id")
+            .map_err(|m| crate::error::err(axum::http::StatusCode::BAD_REQUEST, &m))?,
         _ => {
             return Err(crate::error::err(
                 axum::http::StatusCode::BAD_REQUEST,
@@ -844,8 +903,9 @@ pub async fn execute_push(
         });
 
         // Resolve remote database if available
+        let encoded_domain = urlencoding::encode(&remote_domain);
         if let Ok(dbs_res) = client
-            .get(format!("{base_url}/api/databases?search={remote_domain}"))
+            .get(format!("{base_url}/api/databases?search={encoded_domain}"))
             .header("Authorization", format!("Bearer {}", req.api_token.trim()))
             .send()
             .await
@@ -853,13 +913,15 @@ pub async fn execute_push(
             if dbs_res.status().is_success() {
                 if let Ok(dbs_json) = dbs_res.json::<serde_json::Value>().await {
                     if let Some(first_db) = dbs_json.as_array().and_then(|a| a.first()) {
-                        if let Some(remote_db_id) = first_db.get("id").and_then(|v| v.as_str()) {
-                            let _ = client
-                                .post(format!("{base_url}/api/databases/{remote_db_id}/upload-dump"))
-                                .header("Authorization", format!("Bearer {}", req.api_token.trim()))
-                                .json(&upload_body)
-                                .send()
-                                .await;
+                        if let Some(remote_db_id_raw) = first_db.get("id").and_then(|v| v.as_str()) {
+                            if let Ok(remote_db_id) = parse_remote_uuid(remote_db_id_raw, "remote db_id") {
+                                let _ = client
+                                    .post(format!("{base_url}/api/databases/{remote_db_id}/upload-dump"))
+                                    .header("Authorization", format!("Bearer {}", req.api_token.trim()))
+                                    .json(&upload_body)
+                                    .send()
+                                    .await;
+                            }
                         }
                     }
                 }

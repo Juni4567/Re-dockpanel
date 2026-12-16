@@ -21,7 +21,8 @@
 //! the internal-address rule set changes.
 
 /// True if an IPv4 address is loopback / private / link-local / unspecified /
-/// broadcast / the metadata block (169.x) / CGNAT (100.64.0.0/10).
+/// broadcast / "this network" (0.0.0.0/8) / benchmark (198.18.0.0/15) /
+/// multicast / reserved (240.0.0.0/4) / metadata block (169.x) / CGNAT (100.64.0.0/10).
 fn v4_is_internal(v4: std::net::Ipv4Addr) -> bool {
     let o = v4.octets();
     v4.is_loopback()
@@ -29,8 +30,12 @@ fn v4_is_internal(v4: std::net::Ipv4Addr) -> bool {
         || v4.is_link_local()
         || v4.is_unspecified()
         || v4.is_broadcast()
+        || v4.is_multicast()
+        || o[0] == 0 // 0.0.0.0/8 "this host on this network"
         || o[0] == 169 // link-local/metadata block (broad; matches the original guard)
         || (o[0] == 100 && (o[1] & 0xC0) == 0x40) // CGNAT 100.64.0.0/10
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // 198.18.0.0/15 benchmark
+        || o[0] >= 240 // 240.0.0.0/4 reserved / future use
 }
 
 /// True if an IPv6 address is loopback / unspecified / ULA (fc00::/7) /
@@ -153,6 +158,22 @@ fn repo_url_authority(url: &str) -> Result<(String, u16), String> {
 pub async fn validate_repo_url_not_internal(url: &str) -> Result<(), String> {
     let (host, port) = repo_url_authority(url)?;
     validate_host_not_internal(&host, port).await
+}
+
+/// SSRF guard for an arbitrary HTTP(S) URL (e.g., OCI registry manifest probes).
+pub async fn validate_url_not_internal(raw_url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(raw_url.trim()).map_err(|_| "Invalid URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("URL must use http or https".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL must not contain embedded credentials".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL has no hostname".to_string())?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    validate_host_not_internal(host, port).await
 }
 
 #[cfg(test)]

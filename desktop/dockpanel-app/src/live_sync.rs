@@ -486,27 +486,51 @@ fn preflight_error(msg: impl Into<String>) -> PreflightCheckResponse {
 fn build_http_client(timeout_secs: u64) -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default()
+}
+
+fn is_loopback_http_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "::1" | "localhost")
+}
+
+fn validate_desktop_remote_url(raw_url: &str) -> Result<String, String> {
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Remote URL cannot be empty".to_string());
+    }
+    if trimmed.starts_with("https://") || is_loopback_http_url(trimmed) {
+        Ok(trimmed.to_string())
+    } else if trimmed.starts_with("http://") {
+        Err("Remote URL must use https:// (plaintext http:// is only permitted for localhost/127.0.0.1)".to_string())
+    } else {
+        Err("Remote URL must start with https://".to_string())
+    }
 }
 
 pub async fn check_preflight(
     req: &PreflightCheckRequest,
     local_domain: Option<&str>,
 ) -> PreflightCheckResponse {
-    let raw_url = req.remote_url.trim();
-    if raw_url.is_empty() {
-        return preflight_error("Remote URL cannot be empty");
-    }
-    if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
-        return preflight_error("Remote URL must start with http:// or https://");
-    }
+    let base_url = match validate_desktop_remote_url(&req.remote_url) {
+        Ok(u) => u,
+        Err(msg) => return preflight_error(msg),
+    };
     let token = req.api_token.trim();
     if token.is_empty() {
         return preflight_error("API token cannot be empty");
     }
 
-    let base_url = raw_url.trim_end_matches('/');
     let client = build_http_client(15);
 
     let auth_res = match client

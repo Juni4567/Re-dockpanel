@@ -19,13 +19,28 @@ fn dockpanel_bin_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Strictly validate a requested PHP major.minor version string (e.g. "8.3").
+pub fn validate_php_version(version: &str) -> Result<String, String> {
+    let clean = version.trim();
+    const ALLOWED_VERSIONS: &[&str] = &["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"];
+    if ALLOWED_VERSIONS.contains(&clean) {
+        Ok(clean.to_string())
+    } else {
+        Err(format!(
+            "Unsupported PHP version '{}'. Supported versions: {}",
+            clean,
+            ALLOWED_VERSIONS.join(", ")
+        ))
+    }
+}
+
 /// Ensures the requested PHP major.minor version (e.g. "8.3") is installed locally,
 /// downloading it from windows.php.net if missing.
 pub async fn ensure_php_version_installed<F>(version: &str, mut on_progress: F) -> Result<PathBuf, String>
 where
     F: FnMut(&str, &str, &str, Option<u8>),
 {
-    let clean_ver = version.trim().to_string();
+    let clean_ver = validate_php_version(version)?;
     if let Some(existing) = state::find_php_binary_exact(&clean_ver) {
         on_progress(
             "php",
@@ -47,71 +62,69 @@ where
         Some(20),
     );
 
-    let target_str = target_dir.to_string_lossy().replace('\'', "''");
-    let ver_escaped = clean_ver.replace('\'', "''");
-    let ps_script = format!(
-        r#"
+    const PS_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$ver = '{ver}'
-$dest = '{dest}'
+$ver = $env:DP_PHP_VER
+$dest = $env:DP_PHP_DEST
 $zipPath = Join-Path $env:TEMP "dockpanel_php_$ver.zip"
 
 $downloadUrl = $null
-try {{
+try {
     $releases = Invoke-RestMethod -Uri 'https://windows.php.net/downloads/releases/releases.json' -TimeoutSec 20
     $entry = $releases.$ver
-    if ($entry) {{
-        $buildProp = $entry.PSObject.Properties | Where-Object {{ $_.Name -match '^(nts|ts)-vs\d+-x64$' }} | Sort-Object Name | Select-Object -First 1
-        if ($buildProp -and $buildProp.Value.zip.path) {{
+    if ($entry) {
+        $buildProp = $entry.PSObject.Properties | Where-Object { $_.Name -match '^(nts|ts)-vs\d+-x64$' } | Sort-Object Name | Select-Object -First 1
+        if ($buildProp -and $buildProp.Value.zip.path) {
             $downloadUrl = 'https://windows.php.net/downloads/releases/' + $buildProp.Value.zip.path
-        }}
-    }}
-}} catch {{}}
+        }
+    }
+} catch {}
 
-if (-not $downloadUrl) {{
+if (-not $downloadUrl) {
     $archHtml = (Invoke-WebRequest -Uri 'https://windows.php.net/downloads/releases/archives/' -TimeoutSec 20 -UseBasicParsing).Content
     $escapedVer = [regex]::Escape($ver)
-    $matches = [regex]::Matches($archHtml, "php-$escapedVer\.\d+(?:-nts)?-Win32-v[sc]\d+-x64\.zip") | ForEach-Object {{ $_.Value }} | Sort-Object -Descending -Unique
+    $matches = [regex]::Matches($archHtml, "php-$escapedVer\.\d+(?:-nts)?-Win32-v[sc]\d+-x64\.zip") | ForEach-Object { $_.Value } | Sort-Object -Descending -Unique
     $picked = $matches | Select-Object -First 1
-    if ($picked) {{
+    if ($picked) {
         $downloadUrl = 'https://windows.php.net/downloads/releases/archives/' + $picked
-    }}
-}}
+    }
+}
 
-if (-not $downloadUrl) {{
+if (-not $downloadUrl) {
     throw "Could not find an official Windows x64 release package for PHP $ver on windows.php.net."
-}}
+}
 
 Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -TimeoutSec 180 -UseBasicParsing
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Expand-Archive -Path $zipPath -DestinationPath $dest -Force
-Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+Expand-Archive -LiteralPath $zipPath -DestinationPath $dest -Force
+Remove-Item -Force -LiteralPath $zipPath -ErrorAction SilentlyContinue
 
 $devIni = Join-Path $dest 'php.ini-development'
 $targetIni = Join-Path $dest 'php.ini'
-if ((Test-Path $devIni) -and -not (Test-Path $targetIni)) {{
-    $ini = Get-Content -Raw $devIni
+if ((Test-Path -LiteralPath $devIni) -and -not (Test-Path -LiteralPath $targetIni)) {
+    $ini = Get-Content -Raw -LiteralPath $devIni
     $ini = $ini -replace ';extension_dir = "ext"', 'extension_dir = "ext"'
-    foreach ($ext in @('curl','fileinfo','gd','mbstring','mysqli','openssl','pdo_mysql','pdo_sqlite','sqlite3','zip')) {{
+    foreach ($ext in @('curl','fileinfo','gd','mbstring','mysqli','openssl','pdo_mysql','pdo_sqlite','sqlite3','zip')) {
         $ini = $ini -replace ";extension=$ext", "extension=$ext"
-    }}
-    Set-Content -Path $targetIni -Value $ini -Encoding ASCII
-}}
+    }
+    Set-Content -LiteralPath $targetIni -Value $ini -Encoding ASCII
+}
 
 $phpExe = Join-Path $dest 'php.exe'
-if (-not (Test-Path $phpExe)) {{
+if (-not (Test-Path -LiteralPath $phpExe)) {
     throw "php.exe was not found after extraction in $dest"
-}}
+}
 Write-Output $phpExe
-"#,
-        ver = ver_escaped,
-        dest = target_str
-    );
+"#;
 
+    let env_ver = clean_ver.clone();
+    let env_dest = target_dir.clone();
     let out = tokio::task::spawn_blocking(move || {
         let mut cmd = std::process::Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script]);
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_SCRIPT])
+            .env("DP_PHP_VER", &env_ver)
+            .env("DP_PHP_DEST", &env_dest);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd.output()

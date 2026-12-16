@@ -630,6 +630,175 @@ pub struct CloneSitePreview {
     pub suggested_db_name: Option<String>,
 }
 
+/// Constant-time byte slice equality check.
+pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn hash_site_password_salted(password: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let salt_hex = uuid::Uuid::new_v4().simple().to_string();
+    let mut digest = Sha256::digest(format!("{salt_hex}:{password}").as_bytes());
+    for _ in 0..50_000 {
+        let mut h = Sha256::new();
+        h.update(salt_hex.as_bytes());
+        h.update(&digest);
+        digest = h.finalize();
+    }
+    format!("salted-sha256${salt_hex}${}", hex::encode(digest))
+}
+
+/// Verify a site Basic Auth password against either the new iterated salted hash
+/// (`salted-sha256$<salt>$<hex>`) or a legacy unsalted SHA-256 hex digest, always in
+/// constant time.
+pub fn verify_site_password(password: &str, stored_hash: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    if let Some(rest) = stored_hash.strip_prefix("salted-sha256$") {
+        let Some((salt_hex, expected_hex)) = rest.split_once('$') else {
+            return false;
+        };
+        let mut digest = Sha256::digest(format!("{salt_hex}:{password}").as_bytes());
+        for _ in 0..50_000 {
+            let mut h = Sha256::new();
+            h.update(salt_hex.as_bytes());
+            h.update(&digest);
+            digest = h.finalize();
+        }
+        let actual_hex = hex::encode(digest);
+        return constant_time_eq_bytes(actual_hex.as_bytes(), expected_hex.as_bytes());
+    }
+    let legacy = crate::downloads::sha256_hex(password);
+    constant_time_eq_bytes(legacy.as_bytes(), stored_hash.as_bytes())
+}
+
+/// Validate a Node.js startup command against shell metacharacter injection and restrict
+/// the executable to known Node/JS ecosystem runners.
+pub fn validate_node_app_command(raw: &str) -> Result<Vec<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("App command cannot be empty".to_string());
+    }
+    if trimmed.len() > 512 {
+        return Err("App command is too long (max 512 characters)".to_string());
+    }
+    if trimmed.contains(|c: char| {
+        matches!(
+            c,
+            '&' | '|' | ';' | '>' | '<' | '`' | '$' | '\r' | '\n' | '\0' | '^' | '%' | '!'
+        )
+    }) {
+        return Err(
+            "App command contains prohibited shell metacharacters (& | ; > < ` $ ^ % ! or newlines)"
+                .to_string(),
+        );
+    }
+
+    let tokens: Vec<String> = trimmed
+        .split_whitespace()
+        .map(|s| s.trim_matches('"').trim_matches('\'').to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Err("App command cannot be empty".to_string());
+    }
+
+    let runner = Path::new(&tokens[0])
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&tokens[0])
+        .to_ascii_lowercase();
+    let runner_stem = runner
+        .strip_suffix(".exe")
+        .or_else(|| runner.strip_suffix(".cmd"))
+        .or_else(|| runner.strip_suffix(".bat"))
+        .unwrap_or(&runner);
+
+    const ALLOWED_RUNNERS: &[&str] = &[
+        "node", "npm", "npx", "pnpm", "yarn", "bun", "tsx", "ts-node", "next", "vite", "nuxt",
+        "astro", "nodemon",
+    ];
+    if !ALLOWED_RUNNERS.contains(&runner_stem) {
+        return Err(format!(
+            "Unsupported Node.js runner '{}'. Allowed commands: {}",
+            tokens[0],
+            ALLOWED_RUNNERS.join(", ")
+        ));
+    }
+
+    Ok(tokens)
+}
+
+/// Validate a user-specified custom document root path, rejecting UNC/extended device paths,
+/// parent traversal, drive roots, and Windows system or exact profile/AppData roots.
+pub fn validate_custom_site_root(raw_root: &str) -> Result<PathBuf, String> {
+    let trimmed = raw_root.trim();
+    if trimmed.is_empty() {
+        return Err("Custom site path cannot be empty".to_string());
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err("UNC and extended device paths are not allowed for website roots".to_string());
+    }
+    let candidate = PathBuf::from(trimmed);
+    if !candidate.is_absolute() || candidate.parent().is_none() {
+        return Err("Custom site path must be a valid absolute non-root folder path".to_string());
+    }
+    for comp in candidate.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err("Custom site path must not contain '..' traversal segments".to_string());
+        }
+    }
+
+    let norm = trimmed.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+    let blocked_prefixes: Vec<String> = [
+        std::env::var("WINDIR").ok(),
+        std::env::var("SystemRoot").ok(),
+        std::env::var("ProgramFiles").ok(),
+        std::env::var("ProgramFiles(x86)").ok(),
+        std::env::var("ProgramData").ok(),
+        Some(r"c:\windows".to_string()),
+        Some(r"c:\program files".to_string()),
+        Some(r"c:\program files (x86)".to_string()),
+        Some(r"c:\programdata".to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|p| p.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase())
+    .filter(|p| !p.is_empty())
+    .collect();
+
+    for prefix in &blocked_prefixes {
+        if norm == *prefix || norm.starts_with(&format!("{prefix}\\")) {
+            return Err("Cannot place website files inside a system directory".to_string());
+        }
+    }
+
+    let blocked_exact: Vec<String> = [
+        std::env::var("USERPROFILE").ok(),
+        std::env::var("APPDATA").ok(),
+        std::env::var("LOCALAPPDATA").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|p| p.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase())
+    .filter(|p| !p.is_empty())
+    .collect();
+
+    for exact in &blocked_exact {
+        if norm == *exact {
+            return Err("Cannot use your user profile or AppData root directly as a website folder".to_string());
+        }
+    }
+
+    Ok(candidate)
+}
+
 impl AppState {
     pub fn new() -> Self {
         let app_data = std::env::var("APPDATA")
@@ -1272,7 +1441,7 @@ impl AppState {
             current["user"] = serde_json::json!("admin");
         }
         if let Some(p) = password.filter(|s| !s.is_empty()) {
-            current["password_hash"] = serde_json::json!(crate::downloads::sha256_hex(p));
+            current["password_hash"] = serde_json::json!(hash_site_password_salted(p));
         } else if enabled && current.get("password_hash").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
             return Err("A password is required to enable Password Protection".to_string());
         }
@@ -2300,6 +2469,7 @@ impl AppState {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("npm start")
                 .to_string();
+            validate_node_app_command(&cmd)?;
             Some(cmd)
         } else {
             None
@@ -2307,15 +2477,7 @@ impl AppState {
 
         let base_dir = self.get_default_sites_dir();
         let site_dir = if let Some(raw_root) = custom_root.map(str::trim).filter(|s| !s.is_empty()) {
-            let candidate = PathBuf::from(raw_root);
-            if !candidate.is_absolute() || candidate.parent().is_none() {
-                return Err("Custom site path must be a valid absolute non-root folder path".to_string());
-            }
-            let lower = raw_root.replace('/', "\\").to_lowercase();
-            if lower.starts_with(r"c:\windows") || lower == r"c:\program files" {
-                return Err("Cannot place website files inside a system directory".to_string());
-            }
-            candidate
+            validate_custom_site_root(raw_root)?
         } else {
             let d = base_dir.join(&clean_domain);
             if d.parent() != Some(base_dir.as_path()) {
@@ -2918,6 +3080,22 @@ $filePath = $docRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATO
 if ($uri !== '/' && $rel !== '' && is_file($filePath)) {
     return false;
 }
+if ($rel !== '' && is_dir($filePath)) {
+    $dirTrimmed = rtrim($filePath, "/\\");
+    $dirIndex = $dirTrimmed . DIRECTORY_SEPARATOR . 'index.php';
+    if (is_file($dirIndex)) {
+        $scriptPath = '/' . trim(str_replace('\\', '/', $rel), '/') . '/index.php';
+        $_SERVER['SCRIPT_FILENAME'] = $dirIndex;
+        $_SERVER['SCRIPT_NAME'] = $scriptPath;
+        $_SERVER['PHP_SELF'] = $scriptPath;
+        chdir($dirTrimmed);
+        require $dirIndex;
+        return true;
+    }
+    if (is_file($dirTrimmed . DIRECTORY_SEPARATOR . 'index.html')) {
+        return false;
+    }
+}
 $indexFile = $docRoot . DIRECTORY_SEPARATOR . 'index.php';
 if (is_file($indexFile)) {
     $_SERVER['SCRIPT_FILENAME'] = $indexFile;
@@ -2987,6 +3165,14 @@ return false;
             .filter(|s| !s.is_empty())
             .unwrap_or("npm start");
 
+        let tokens = match validate_node_app_command(command_line) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Refusing to spawn Node.js worker for '{}': {}", clean, e);
+                return None;
+            }
+        };
+
         let log_path = self.app_log_path(&clean);
         if let Some(parent) = log_path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -3002,8 +3188,23 @@ return false;
         let mut cmd = {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let mut c = std::process::Command::new("cmd.exe");
-            c.args(["/C", command_line]);
+            let prog_lower = tokens[0].to_ascii_lowercase();
+            let resolved_prog: PathBuf = if prog_lower == "node" || prog_lower == "node.exe" {
+                find_node_binary().unwrap_or_else(|| PathBuf::from("node.exe"))
+            } else if matches!(
+                prog_lower.as_str(),
+                "npm" | "npx" | "pnpm" | "yarn" | "tsx" | "ts-node" | "next" | "vite" | "nuxt" | "astro" | "nodemon"
+            ) {
+                let candidate = format!("{}.cmd", tokens[0]);
+                find_node_binary()
+                    .and_then(|n| n.parent().map(|d| d.join(&candidate)))
+                    .filter(|p| p.is_file())
+                    .unwrap_or_else(|| PathBuf::from(candidate))
+            } else {
+                PathBuf::from(&tokens[0])
+            };
+            let mut c = std::process::Command::new(&resolved_prog);
+            c.args(&tokens[1..]);
             c.creation_flags(CREATE_NO_WINDOW);
             if let Some(node_exe) = find_node_binary() {
                 if let Some(node_dir) = node_exe.parent() {
@@ -3015,8 +3216,8 @@ return false;
         };
         #[cfg(not(windows))]
         let mut cmd = {
-            let mut c = std::process::Command::new("sh");
-            c.args(["-c", command_line]);
+            let mut c = std::process::Command::new(&tokens[0]);
+            c.args(&tokens[1..]);
             c
         };
 
@@ -3055,9 +3256,32 @@ return false;
                 self.set_site_worker_port(&clean, worker_port);
                 self.touch_site_activity(&clean);
 
-                // Briefly wait up to 1.5s for Node.js to bind its port so immediate requests succeed
-                for _ in 0..30 {
-                    if std::net::TcpStream::connect(("127.0.0.1", worker_port)).is_ok() {
+                // Briefly wait up to 1.5s for Node.js to bind its port so immediate requests succeed.
+                // Use connect_timeout + wall-clock deadline so Windows' ~2s SYN-retry on refused
+                // loopback ports never turns 30 retries into a 60-second stall.
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], worker_port));
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+                while std::time::Instant::now() < deadline {
+                    if std::net::TcpStream::connect_timeout(
+                        &addr,
+                        std::time::Duration::from_millis(100),
+                    )
+                    .is_ok()
+                    {
+                        break;
+                    }
+                    let exited = self
+                        .worker_processes
+                        .lock()
+                        .ok()
+                        .and_then(|mut m| {
+                            m.get_mut(&clean).map(|kids| {
+                                kids.iter_mut()
+                                    .all(|c| !matches!(c.try_wait(), Ok(None)))
+                            })
+                        })
+                        .unwrap_or(false);
+                    if exited {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -3819,13 +4043,10 @@ return false;
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let sites_str = self.sites_dir.to_string_lossy().replace('\'', "''");
-            let ps = format!(
-                "Get-CimInstance Win32_Process -Filter \"Name='php.exe'\" -ErrorAction SilentlyContinue | Where-Object {{ $_.CommandLine -like '*{}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
-                sites_str
-            );
+            const PS_SCRIPT: &str = "Get-CimInstance Win32_Process -Filter \"Name='php.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:DP_SITES_DIR, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
             let _ = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_SCRIPT])
+                .env("DP_SITES_DIR", &self.sites_dir)
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }

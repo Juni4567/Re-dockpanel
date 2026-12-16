@@ -963,10 +963,76 @@ fn build_svg_site_preview(domain: &str, title: Option<&str>, badge: &str, runnin
     svg.into_bytes()
 }
 
+fn allowed_desktop_thumbnail_raster_ct(raw: &str) -> Option<&'static str> {
+    let media = raw.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    match media.as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+fn is_safe_external_thumbnail_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = if authority.starts_with('[') {
+        authority.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return false;
+    }
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                !(v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+                    || o[0] == 0
+                    || o[0] == 169
+                    || (o[0] == 100 && (o[1] & 0xC0) == 0x40)
+                    || o[0] >= 240)
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg = v6.segments();
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (seg[0] & 0xfe00) == 0xfc00
+                    || (seg[0] & 0xffc0) == 0xfe80)
+            }
+        };
+    }
+    true
+}
+
 async fn site_thumbnail_handler(
     State(state): State<Arc<AppState>>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
+    const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+    const THUMB_CSP: &str = "default-src 'none'; sandbox";
+
     let raw_domain = params.get("domain").map(String::as_str).unwrap_or("").trim();
     if raw_domain.is_empty() || raw_domain.contains("..") {
         return (StatusCode::BAD_REQUEST, "Invalid domain").into_response();
@@ -985,23 +1051,31 @@ async fn site_thumbnail_handler(
     // Serve from persistent local cache immediately unless manually refreshed
     if !force_refresh && bin_path.is_file() {
         if let Ok(bytes) = std::fs::read(&bin_path) {
-            if !bytes.is_empty() {
-                let ct = std::fs::read_to_string(&ct_path)
+            if !bytes.is_empty() && bytes.len() <= MAX_THUMBNAIL_BYTES {
+                if let Some(ct) = std::fs::read_to_string(&ct_path)
                     .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "image/png".to_string());
-                return (
-                    [
-                        (axum::http::header::CONTENT_TYPE, ct),
-                        (
-                            axum::http::header::CACHE_CONTROL,
-                            "public, max-age=604800".to_string(),
-                        ),
-                    ],
-                    bytes,
-                )
-                    .into_response();
+                    .and_then(|s| allowed_desktop_thumbnail_raster_ct(&s))
+                {
+                    return (
+                        [
+                            (axum::http::header::CONTENT_TYPE, ct.to_string()),
+                            (
+                                axum::http::header::CACHE_CONTROL,
+                                "public, max-age=604800".to_string(),
+                            ),
+                            (
+                                axum::http::header::CONTENT_SECURITY_POLICY,
+                                THUMB_CSP.to_string(),
+                            ),
+                            (
+                                axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                                "nosniff".to_string(),
+                            ),
+                        ],
+                        bytes,
+                    )
+                        .into_response();
+                }
             }
         }
     }
@@ -1011,55 +1085,69 @@ async fn site_thumbnail_handler(
         .into_iter()
         .find(|s| s.domain.eq_ignore_ascii_case(raw_domain) || s.domain.eq_ignore_ascii_case(&clean_key));
 
-    let client = reqwest::Client::builder()
+    let local_client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(6))
-        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("DockPanel-ThumbnailFetcher/1.0")
+        .build()
+        .ok();
+    let external_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
         .user_agent("DockPanel-ThumbnailFetcher/1.0")
         .build()
         .ok();
 
-    let mut fetched: Option<(Vec<u8>, String)> = None;
+    let mut fetched: Option<(Vec<u8>, &'static str)> = None;
     let mut detected_title: Option<String> = None;
 
-    if let Some(ref c) = client {
-        let local_port = state.get_router_config().active_port;
-        let is_local = is_local_thumbnail_domain(raw_domain) || site_opt.is_some();
+    let local_port = state.get_router_config().active_port;
+    let is_local = is_local_thumbnail_domain(raw_domain) || site_opt.is_some();
 
-        if is_local {
+    if is_local {
+        if let Some(ref c) = local_client {
             // Probe local site directly via router to grab <title> and og:image / favicon
             let probe_url = format!("http://127.0.0.1:{}/", local_port);
+            let local_origin_prefix = format!("http://127.0.0.1:{}/", local_port);
             if let Ok(resp) = c.get(&probe_url).header("Host", raw_domain).send().await {
                 if let Ok(html) = resp.text().await {
                     if let Some((t, img_rel)) = extract_html_icon_or_og_url(&html) {
                         detected_title = t;
                         if let Some(rel) = img_rel {
-                            let img_url = if rel.starts_with("http://") || rel.starts_with("https://") {
+                            let img_url = if rel.starts_with("https://") {
                                 Some(rel)
                             } else if rel.starts_with("//") {
-                                Some(format!("http:{}", rel))
+                                Some(format!("https:{}", rel))
                             } else if rel.starts_with('/') {
                                 Some(format!("http://127.0.0.1:{}{}", local_port, rel))
-                            } else {
+                            } else if !rel.starts_with("http://") {
                                 Some(format!("http://127.0.0.1:{}/{}", local_port, rel))
+                            } else {
+                                None
                             };
                             if let Some(u) = img_url {
-                                let req_b = if u.starts_with("http://127.0.0.1") {
-                                    c.get(&u).header("Host", raw_domain)
-                                } else {
-                                    c.get(&u)
-                                };
-                                if let Ok(r2) = req_b.send().await {
-                                    if r2.status().is_success() {
-                                        let ct = r2
-                                            .headers()
-                                            .get(reqwest::header::CONTENT_TYPE)
-                                            .and_then(|v| v.to_str().ok())
-                                            .unwrap_or("")
-                                            .to_string();
-                                        if ct.starts_with("image/") {
-                                            if let Ok(b) = r2.bytes().await {
-                                                if b.len() > 256 {
-                                                    fetched = Some((b.to_vec(), ct));
+                                let is_own_router = u.starts_with(&local_origin_prefix);
+                                if is_own_router || is_safe_external_thumbnail_url(&u) {
+                                    let req_b = if is_own_router {
+                                        c.get(&u).header("Host", raw_domain)
+                                    } else {
+                                        c.get(&u)
+                                    };
+                                    if let Ok(r2) = req_b.send().await {
+                                        if r2.status().is_success()
+                                            && !r2
+                                                .content_length()
+                                                .is_some_and(|l| l as usize > MAX_THUMBNAIL_BYTES)
+                                        {
+                                            let ct_opt = r2
+                                                .headers()
+                                                .get(reqwest::header::CONTENT_TYPE)
+                                                .and_then(|v| v.to_str().ok())
+                                                .and_then(allowed_desktop_thumbnail_raster_ct);
+                                            if let Some(ct) = ct_opt {
+                                                if let Ok(b) = r2.bytes().await {
+                                                    if b.len() > 256 && b.len() <= MAX_THUMBNAIL_BYTES {
+                                                        fetched = Some((b.to_vec(), ct));
+                                                    }
                                                 }
                                             }
                                         }
@@ -1071,8 +1159,10 @@ async fn site_thumbnail_handler(
                 }
             }
         }
+    }
 
-        if fetched.is_none() && !is_local_thumbnail_domain(raw_domain) {
+    if fetched.is_none() && !is_local_thumbnail_domain(raw_domain) {
+        if let Some(ref c) = external_client {
             let candidates = [
                 format!("https://api.microlink.io?url=https%3A%2F%2F{}&screenshot=true&meta=false&embed=screenshot.url", clean_key),
                 format!("https://image.thum.io/get/width/600/crop/400/noanimate/https://{}", clean_key),
@@ -1081,16 +1171,19 @@ async fn site_thumbnail_handler(
             ];
             for url in candidates {
                 if let Ok(resp) = c.get(&url).send().await {
-                    if resp.status().is_success() {
-                        let ct = resp
+                    if resp.status().is_success()
+                        && !resp
+                            .content_length()
+                            .is_some_and(|l| l as usize > MAX_THUMBNAIL_BYTES)
+                    {
+                        let ct_opt = resp
                             .headers()
                             .get(reqwest::header::CONTENT_TYPE)
                             .and_then(|v| v.to_str().ok())
-                            .unwrap_or("")
-                            .to_string();
-                        if ct.starts_with("image/") {
+                            .and_then(allowed_desktop_thumbnail_raster_ct);
+                        if let Some(ct) = ct_opt {
                             if let Ok(b) = resp.bytes().await {
-                                if b.len() > 256 {
+                                if b.len() > 256 && b.len() <= MAX_THUMBNAIL_BYTES {
                                     fetched = Some((b.to_vec(), ct));
                                     break;
                                 }
@@ -1102,7 +1195,11 @@ async fn site_thumbnail_handler(
         }
     }
 
-    let (bytes, ct) = fetched.unwrap_or_else(|| {
+    let (bytes, ct) = if let Some((b, ct)) = fetched {
+        let _ = std::fs::write(&bin_path, &b);
+        let _ = std::fs::write(&ct_path, ct);
+        (b, ct)
+    } else {
         let badge = site_opt
             .as_ref()
             .map(|s| {
@@ -1116,19 +1213,24 @@ async fn site_thumbnail_handler(
         let running = site_opt.as_ref().map(|s| s.status == "active").unwrap_or(false);
         (
             build_svg_site_preview(raw_domain, detected_title.as_deref(), &badge, running),
-            "image/svg+xml".to_string(),
+            "image/svg+xml",
         )
-    });
-
-    let _ = std::fs::write(&bin_path, &bytes);
-    let _ = std::fs::write(&ct_path, &ct);
+    };
 
     (
         [
-            (axum::http::header::CONTENT_TYPE, ct),
+            (axum::http::header::CONTENT_TYPE, ct.to_string()),
             (
                 axum::http::header::CACHE_CONTROL,
                 "public, max-age=604800".to_string(),
+            ),
+            (
+                axum::http::header::CONTENT_SECURITY_POLICY,
+                THUMB_CSP.to_string(),
+            ),
+            (
+                axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                "nosniff".to_string(),
             ),
         ],
         bytes,
@@ -1984,68 +2086,64 @@ async fn php_install_handler(
             false,
         );
 
-        let target_str = target_dir.to_string_lossy().replace('\'', "''");
-        let ver_escaped = bg_ver.replace('\'', "''");
-        let ps_script = format!(
-            r#"
+        const PS_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$ver = '{ver}'
-$dest = '{dest}'
+$ver = $env:DP_PHP_VER
+$dest = $env:DP_PHP_DEST
 $zipPath = Join-Path $env:TEMP "dockpanel_php_$ver.zip"
 
 $downloadUrl = $null
-try {{
+try {
     $releases = Invoke-RestMethod -Uri 'https://windows.php.net/downloads/releases/releases.json' -TimeoutSec 20
     $entry = $releases.$ver
-    if ($entry) {{
-        $buildProp = $entry.PSObject.Properties | Where-Object {{ $_.Name -match '^(nts|ts)-vs\d+-x64$' }} | Sort-Object Name | Select-Object -First 1
-        if ($buildProp -and $buildProp.Value.zip.path) {{
+    if ($entry) {
+        $buildProp = $entry.PSObject.Properties | Where-Object { $_.Name -match '^(nts|ts)-vs\d+-x64$' } | Sort-Object Name | Select-Object -First 1
+        if ($buildProp -and $buildProp.Value.zip.path) {
             $downloadUrl = 'https://windows.php.net/downloads/releases/' + $buildProp.Value.zip.path
-        }}
-    }}
-}} catch {{}}
+        }
+    }
+} catch {}
 
-if (-not $downloadUrl) {{
+if (-not $downloadUrl) {
     $archHtml = (Invoke-WebRequest -Uri 'https://windows.php.net/downloads/releases/archives/' -TimeoutSec 20 -UseBasicParsing).Content
     $escapedVer = [regex]::Escape($ver)
-    $matches = [regex]::Matches($archHtml, "php-$escapedVer\.\d+(?:-nts)?-Win32-v[sc]\d+-x64\.zip") | ForEach-Object {{ $_.Value }} | Sort-Object -Descending -Unique
+    $matches = [regex]::Matches($archHtml, "php-$escapedVer\.\d+(?:-nts)?-Win32-v[sc]\d+-x64\.zip") | ForEach-Object { $_.Value } | Sort-Object -Descending -Unique
     $picked = $matches | Select-Object -First 1
-    if ($picked) {{
+    if ($picked) {
         $downloadUrl = 'https://windows.php.net/downloads/releases/archives/' + $picked
-    }}
-}}
+    }
+}
 
-if (-not $downloadUrl) {{
+if (-not $downloadUrl) {
     throw "Could not find an official Windows x64 release package for PHP $ver on windows.php.net."
-}}
+}
 
 Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -TimeoutSec 180 -UseBasicParsing
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Expand-Archive -Path $zipPath -DestinationPath $dest -Force
-Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+Expand-Archive -LiteralPath $zipPath -DestinationPath $dest -Force
+Remove-Item -Force -LiteralPath $zipPath -ErrorAction SilentlyContinue
 
 $devIni = Join-Path $dest 'php.ini-development'
 $targetIni = Join-Path $dest 'php.ini'
-if ((Test-Path $devIni) -and -not (Test-Path $targetIni)) {{
-    $ini = Get-Content -Raw $devIni
+if ((Test-Path -LiteralPath $devIni) -and -not (Test-Path -LiteralPath $targetIni)) {
+    $ini = Get-Content -Raw -LiteralPath $devIni
     $ini = $ini -replace ';extension_dir = "ext"', 'extension_dir = "ext"'
-    foreach ($ext in @('curl','fileinfo','gd','mbstring','mysqli','openssl','pdo_mysql','pdo_sqlite','sqlite3','zip')) {{
+    foreach ($ext in @('curl','fileinfo','gd','mbstring','mysqli','openssl','pdo_mysql','pdo_sqlite','sqlite3','zip')) {
         $ini = $ini -replace ";extension=$ext", "extension=$ext"
-    }}
-    Set-Content -Path $targetIni -Value $ini -Encoding ASCII
-}}
+    }
+    Set-Content -LiteralPath $targetIni -Value $ini -Encoding ASCII
+}
 
 $phpExe = Join-Path $dest 'php.exe'
-if (-not (Test-Path $phpExe)) {{
+if (-not (Test-Path -LiteralPath $phpExe)) {
     throw "php.exe was not found after extraction in $dest"
-}}
+}
 Write-Output $phpExe
-"#,
-            ver = ver_escaped,
-            dest = target_str
-        );
+"#;
 
+        let env_ver = bg_ver.clone();
+        let env_dest = target_dir.clone();
         let result = tokio::task::spawn_blocking(move || {
             #[cfg(windows)]
             use std::os::windows::process::CommandExt;
@@ -2053,7 +2151,9 @@ Write-Output $phpExe
             const CREATE_NO_WINDOW: u32 = 0x08000000;
 
             let mut cmd = std::process::Command::new("powershell.exe");
-            cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script]);
+            cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_SCRIPT])
+                .env("DP_PHP_VER", &env_ver)
+                .env("DP_PHP_DEST", &env_dest);
             #[cfg(windows)]
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd.output()
@@ -3177,10 +3277,19 @@ async fn files_download_handler(
     };
     match std::fs::read(&target) {
         Ok(bytes) => {
-            let filename = target
+            let raw_filename = target
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("download.bin");
+            let safe_filename: String = raw_filename
+                .chars()
+                .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | ';'))
+                .collect();
+            let filename = if safe_filename.trim().is_empty() {
+                "download.bin".to_string()
+            } else {
+                safe_filename
+            };
             (
                 StatusCode::OK,
                 [
@@ -3189,6 +3298,7 @@ async fn files_download_handler(
                         header::CONTENT_DISPOSITION,
                         format!("attachment; filename=\"{}\"", filename),
                     ),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                 ],
                 bytes,
             )
@@ -3829,6 +3939,56 @@ async fn desktop_open_folder_handler(
     .into_response()
 }
 
+/// Locate `Code.exe` (or `code.cmd`) directly so we never spawn `cmd.exe /c code <path>`.
+fn resolve_vscode_binary() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let candidates: Vec<PathBuf> = [
+            std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join(r"Programs\Microsoft VS Code\Code.exe")),
+            std::env::var_os("ProgramFiles").map(|b| PathBuf::from(b).join(r"Microsoft VS Code\Code.exe")),
+            std::env::var_os("ProgramFiles(x86)").map(|b| PathBuf::from(b).join(r"Microsoft VS Code\Code.exe")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        for c in candidates {
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+        if let Ok(out) = std::process::Command::new("where.exe")
+            .arg("code")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let p = PathBuf::from(line.trim());
+                    if p.is_file() {
+                        // Prefer sibling ..\Code.exe over bin\code.cmd to bypass cmd.exe completely.
+                        if let Some(parent_exe) = p.parent().and_then(|d| d.parent()).map(|d| d.join("Code.exe")) {
+                            if parent_exe.is_file() {
+                                return Some(parent_exe);
+                            }
+                        }
+                        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        Some(PathBuf::from("code"))
+    }
+}
+
 async fn desktop_open_vscode_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<serde_json::Value>,
@@ -3856,23 +4016,17 @@ async fn desktop_open_vscode_handler(
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let found = std::process::Command::new("where.exe")
-            .arg("code")
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if !found {
+        let Some(code_exe) = resolve_vscode_binary() else {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
-                    "error": "VS Code CLI ('code') was not found on PATH. Open VS Code and enable 'Add to PATH'."
+                    "error": "VS Code executable ('Code.exe' / 'code') was not found. Install VS Code or enable 'Add to PATH'."
                 })),
             )
                 .into_response();
-        }
-        if let Err(e) = std::process::Command::new("cmd.exe")
-            .args(["/c", "code", &site_dir.to_string_lossy()])
+        };
+        if let Err(e) = std::process::Command::new(&code_exe)
+            .arg(&site_dir)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
         {
@@ -4071,10 +4225,7 @@ async fn pick_windows_folder_blocking(
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let escaped = initial_dir.replace('\'', "''");
-            let escaped_desc = description.replace('\'', "''");
-            let ps = format!(
-                r#"
+            const PS_PICK_FOLDER: &str = r#"
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $owner = New-Object System.Windows.Forms.Form
@@ -4086,24 +4237,25 @@ $owner.Location = New-Object System.Drawing.Point(-32000, -32000)
 $owner.Size = New-Object System.Drawing.Size(1, 1)
 $owner.Show()
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = '{escaped_desc}'
+$dlg.Description = $env:DP_DIALOG_DESC
 $dlg.UseDescriptionForTitle = $true
 $dlg.ShowNewFolderButton = $true
-$init = '{escaped}'
-if ($init -and (Test-Path -LiteralPath $init)) {{
+$init = $env:DP_INIT_DIR
+if ($init -and (Test-Path -LiteralPath $init)) {
     $dlg.SelectedPath = $init
-}}
+}
 $res = $dlg.ShowDialog($owner)
 $owner.Close()
 $owner.Dispose()
-if ($res -eq [System.Windows.Forms.DialogResult]::OK) {{
+if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     Write-Output $dlg.SelectedPath
-}}
-"#
-            );
+}
+"#;
             let out = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+                .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", PS_PICK_FOLDER])
+                .env("DP_INIT_DIR", &initial_dir)
+                .env("DP_DIALOG_DESC", &description)
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .map_err(|e| format!("Failed opening Windows folder dialog: {}", e))?;
@@ -4627,6 +4779,22 @@ async fn desktop_discover_folders_handler(State(state): State<Arc<AppState>>) ->
     .into_response()
 }
 
+fn is_within_owned_site_or_default_root(state: &AppState, dir: &std::path::Path) -> bool {
+    let Ok(canon_dir) = std::fs::canonicalize(dir) else {
+        return false;
+    };
+    if let Ok(canon_default) = std::fs::canonicalize(state.get_default_sites_dir()) {
+        if canon_dir.starts_with(&canon_default) {
+            return true;
+        }
+    }
+    state.list_sites().into_iter().any(|s| {
+        std::fs::canonicalize(state.site_dir(&s))
+            .map(|site_canon| canon_dir.starts_with(&site_canon))
+            .unwrap_or(false)
+    })
+}
+
 async fn desktop_inspect_folder_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<serde_json::Value>,
@@ -4647,7 +4815,11 @@ async fn desktop_inspect_folder_handler(
     let st_clone = state.clone();
     let result = tokio::task::spawn_blocking(move || {
         let target = std::path::PathBuf::from(&raw);
-        st_clone.approve_db_scan_dir(&target);
+        // Only auto-approve directories already inside the user's default sites root or a registered site;
+        // arbitrary unpicked filesystem paths must go through the OS folder picker (`pick: true`).
+        if is_within_owned_site_or_default_root(&st_clone, &target) {
+            st_clone.approve_db_scan_dir(&target);
+        }
         let inspection = wordpress::inspect_site_folder(&target);
         let name_hint = target
             .file_name()
@@ -4759,7 +4931,11 @@ async fn desktop_scan_db_files_handler(
 
     let st_clone = state.clone();
     let res = tokio::task::spawn_blocking(move || {
-        st_clone.approve_db_scan_dir(&target_dir);
+        // Approve DB scan directory ONLY when chosen interactively via the OS picker
+        // or when it already lives inside the default sites root / a registered site root.
+        if pick || is_within_owned_site_or_default_root(&st_clone, &target_dir) {
+            st_clone.approve_db_scan_dir(&target_dir);
+        }
         let root_dir = st_clone.get_default_sites_dir();
         st_clone.approve_db_scan_dir(&root_dir);
 
@@ -10575,11 +10751,83 @@ fn main() {
     }
 }
 
+#[cfg(windows)]
+struct SingleInstanceGuard(isize);
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn CloseHandle(h: isize) -> i32;
+            }
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn acquire_single_instance_lock(mutex_name: &str) -> Option<SingleInstanceGuard> {
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *mut std::ffi::c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> isize;
+        fn GetLastError() -> u32;
+        fn CloseHandle(h: isize) -> i32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(h_wnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+    }
+
+    let wide_name: Vec<u16> = mutex_name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null_mut(), 0, wide_name.as_ptr());
+        if handle == 0 {
+            return None;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            let title: Vec<u16> = "DockPanel Desktop\0".encode_utf16().collect();
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+            if hwnd != 0 {
+                ShowWindow(hwnd, SW_SHOW);
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
 fn run_app() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let Some(_instance_guard) = acquire_single_instance_lock("Local\\ReDockPanelDesktopSingleInstance") else {
+        return Ok(());
+    };
+
     let state = Arc::new(AppState::new());
 
     // Start in-memory embedded HTTP server
     let (port, session_token) = start_embedded_server(state.clone());
+    let _ = dockpanel_runtime::write_api_token(&state.agent_runtime_root(), &session_token);
 
     // Ensure the embedded server is actively accepting connections before creating the webview
     let test_addr = format!("127.0.0.1:{}", port);
@@ -10598,13 +10846,21 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         .with_min_inner_size(LogicalSize::new(1024.0, 600.0))
         .build(&event_loop)?;
 
+    let expected_origin = format!("http://127.0.0.1:{}", port);
+    let expected_ipc_prefix = format!("{}/", expected_origin);
+
     // JavaScript shim injecting window.__DOCKPANEL__, per-session token, and window.__TAURI__
+    // ONLY when running on the trusted loopback panel origin.
     let init_script = format!(
         r#"
-        window.__DOCKPANEL__ = true;
-        window.__DOCKPANEL_TOKEN__ = "{token}";"#,
+        if (window.location.origin === "{origin}") {{
+            window.__DOCKPANEL__ = true;
+            window.__DOCKPANEL_TOKEN__ = "{token}";
+        }}"#,
+        origin = expected_origin,
         token = session_token
     ) + r#"
+        if (window.__DOCKPANEL__) {
         window.__TAURI__ = {
             invoke: function(cmd, args) {
                 return new Promise(function(resolve, reject) {
@@ -10662,6 +10918,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         console.log("DockPanel Desktop (Pure Rust Edition) connected to embedded engine.");
+        }
     "#;
     let init_script = &init_script;
 
@@ -10675,13 +10932,17 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     let mut web_context = wry::WebContext::new(Some(data_dir));
 
     let _webview = WebViewBuilder::with_web_context(&mut web_context)
-        .with_devtools(true)
+        .with_devtools(cfg!(debug_assertions))
         .with_initialization_script(init_script)
         .with_new_window_req_handler(|uri| {
             open_external_url(&uri);
             false
         })
         .with_ipc_handler(move |request| {
+            let req_uri = request.uri().to_string();
+            if !req_uri.starts_with(&expected_ipc_prefix) && req_uri != expected_origin {
+                return;
+            }
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&request.body()) {
                 let cmd = val.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
                 let args = val.get("args");
@@ -10711,7 +10972,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     "open_vscode" => {
                         if let Some(path) = args.and_then(|a| a.get("path")).and_then(|p| p.as_str()) {
                             let resolved = resolve_desktop_path(path);
-                            let _ = std::process::Command::new("cmd.exe").args(["/c", "code", &resolved]).spawn();
+                            if let Some(code_exe) = resolve_vscode_binary() {
+                                let _ = std::process::Command::new(&code_exe).arg(&resolved).spawn();
+                            }
                         }
                     }
                     _ => {}
@@ -10738,6 +11001,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 if minimize && tray_handle.is_some() {
                     window.set_visible(false);
                 } else {
+                    dockpanel_runtime::remove_api_token(&state_exit.agent_runtime_root());
                     state_exit.set_api_port(None);
                     state_exit.stop_all_workers();
                     if let Some(ref th) = tray_handle {
@@ -10758,6 +11022,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
                 }
                 tray::TrayAction::QuitApp => {
+                    dockpanel_runtime::remove_api_token(&state_exit.agent_runtime_root());
                     state_exit.set_api_port(None);
                     state_exit.stop_all_workers();
                     if let Some(ref th) = tray_handle {
@@ -10774,6 +11039,19 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn test_single_instance_guard_prevents_second_acquire() {
+        let name = format!("Local\\DockPanelTestMutex_{}", uuid::Uuid::new_v4());
+        let first = acquire_single_instance_lock(&name);
+        assert!(first.is_some(), "First instance must acquire the named mutex");
+        let second = acquire_single_instance_lock(&name);
+        assert!(second.is_none(), "Second instance must be blocked while first is alive");
+        drop(first);
+        let third = acquire_single_instance_lock(&name);
+        assert!(third.is_some(), "Lock must be acquirable again after first instance drops");
+    }
 
     #[test]
     fn test_open_external_url_validation() {
@@ -12531,7 +12809,8 @@ mod tests {
             .iter()
             .any(|d| d["name"] == "furniture_alt.sql" && d["matches_site"] == true));
 
-        // 3. Scanning an external directory via /desktop/scan-db-files finds nested dumps & approves dir
+        // 3. Scanning an unpicked external directory via /desktop/scan-db-files finds nested dumps
+        //    but MUST NOT auto-approve arbitrary unpicked paths for /database/import.
         let scan: serde_json::Value = c
             .post(format!("{}/desktop/scan-db-files", base))
             .json(&serde_json::json!({
@@ -12548,7 +12827,8 @@ mod tests {
         assert_eq!(ext_files.len(), 1);
         assert_eq!(ext_files[0]["relative_path"], "client_archives/chosen_from_dir.sqlite");
 
-        // 4. Site can import the database file selected from that scanned external directory using local_path
+        // 4. Site cannot import from an unpicked external directory until explicitly approved
+        //    (e.g. via OS folder picker `pick: true` -> `approve_db_scan_dir`).
         let created: serde_json::Value = c
             .post(format!("{}/sites", base))
             .json(&serde_json::json!({
@@ -12563,6 +12843,22 @@ mod tests {
             .json()
             .await
             .unwrap();
+        let unapproved_resp = c
+            .post(format!("{}/sites/{}/database/import", base, created["id"].as_str().unwrap()))
+            .json(&serde_json::json!({
+                "filename": "chosen_from_dir.sqlite",
+                "local_path": ext_files[0]["path"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            !unapproved_resp.status().is_success(),
+            "Unpicked external directory must not be auto-approved for local_path DB import"
+        );
+
+        // Simulate interactive OS picker approval (`pick: true`)
+        state.approve_db_scan_dir(&external_dir);
         let imp: serde_json::Value = c
             .post(format!("{}/sites/{}/database/import", base, created["id"].as_str().unwrap()))
             .json(&serde_json::json!({
@@ -12680,29 +12976,49 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", port);
         let c = reqwest::Client::new();
 
-        // First fetch builds and caches the SVG preview on disk
+        // First fetch builds the locally-generated fallback SVG with strict sandbox CSP & nosniff
         let r1 = c
             .get(format!("{}/sites/thumbnail?domain=thumbcache.local", base))
             .send()
             .await
             .unwrap();
         assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(
+            r1.headers().get("content-security-policy").and_then(|v| v.to_str().ok()),
+            Some("default-src 'none'; sandbox")
+        );
+        assert_eq!(
+            r1.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
         let body1 = r1.text().await.unwrap();
         assert!(body1.contains("thumbcache.local"));
 
-        // Overwrite cached file on disk to prove subsequent non-refresh request reads disk cache
+        // Cached raster thumbnails (e.g. image/png) are served from disk cache; cached SVGs are rejected
         let bin_path = config_dir.join("thumbnails").join("thumbcache.local.bin");
-        assert!(bin_path.is_file());
-        std::fs::write(&bin_path, b"<svg>CACHED_VERSION</svg>").unwrap();
+        let ct_path = config_dir.join("thumbnails").join("thumbcache.local.ct");
+        std::fs::write(&bin_path, b"<svg onload=alert(1)>POISON</svg>").unwrap();
+        std::fs::write(&ct_path, "image/svg+xml").unwrap();
+        let r_svg_rejected = c
+            .get(format!("{}/sites/thumbnail?domain=thumbcache.local", base))
+            .send()
+            .await
+            .unwrap();
+        assert_ne!(r_svg_rejected.text().await.unwrap(), "<svg onload=alert(1)>POISON</svg>");
+
+        let fake_png = b"\x89PNG\r\n\x1a\nCACHED_PNG_BYTES";
+        std::fs::write(&bin_path, fake_png).unwrap();
+        std::fs::write(&ct_path, "image/png").unwrap();
 
         let r2 = c
             .get(format!("{}/sites/thumbnail?domain=thumbcache.local", base))
             .send()
             .await
             .unwrap();
-        assert_eq!(r2.text().await.unwrap(), "<svg>CACHED_VERSION</svg>");
+        assert_eq!(r2.headers().get("content-type").and_then(|v| v.to_str().ok()), Some("image/png"));
+        assert_eq!(r2.bytes().await.unwrap().as_ref(), fake_png);
 
-        // Manual refresh=1 regenerates and overwrites cache
+        // Manual refresh=1 bypasses cached PNG and returns fresh fallback preview
         let r3 = c
             .get(format!("{}/sites/thumbnail?domain=thumbcache.local&refresh=1", base))
             .send()
@@ -12711,7 +13027,6 @@ mod tests {
         assert_eq!(r3.status(), StatusCode::OK);
         let body3 = r3.text().await.unwrap();
         assert!(body3.contains("thumbcache.local"));
-        assert_ne!(body3, "<svg>CACHED_VERSION</svg>");
 
         // Deleting site with keep_files=true removes registration & thumb cache, keeps folder & marker.txt
         let del: serde_json::Value = c

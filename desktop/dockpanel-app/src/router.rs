@@ -355,12 +355,30 @@ async fn proxy_websocket_upgrade(
 ) -> Response {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    // RFC 6455: WebSocket upgrade handshakes MUST use GET.
+    if req.method() != axum::http::Method::GET {
+        return render_error_page(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "405 Method Not Allowed",
+            "WebSocket upgrade requests must use GET.",
+        );
+    }
+    if target_path_and_query.contains('\r')
+        || target_path_and_query.contains('\n')
+        || target_path_and_query.contains('\0')
+    {
+        return render_error_page(
+            StatusCode::BAD_REQUEST,
+            "400 Bad Request",
+            "Invalid request target.",
+        );
+    }
+
     let proto = req
         .extensions()
         .get::<IsHttps>()
         .map(|h| h.0)
         .unwrap_or(false);
-    let method = req.method().as_str().to_string();
     let headers_snapshot = req.headers().clone();
     let on_upgrade = hyper::upgrade::on(&mut req);
 
@@ -387,10 +405,11 @@ async fn proxy_websocket_upgrade(
         }
     };
 
-    let mut raw_req = format!("{} {} HTTP/1.1\r\n", method, target_path_and_query);
+    let mut raw_req = format!("GET {} HTTP/1.1\r\n", target_path_and_query);
     let original_host = headers_snapshot
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.contains('\r') && !s.contains('\n') && !s.contains('\0'))
         .map(|s| s.to_string());
     if let Some(ref host_str) = original_host {
         raw_req.push_str(&format!("Host: {}\r\n", host_str));
@@ -407,11 +426,26 @@ async fn proxy_websocket_upgrade(
         let lower = name.as_str().to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "host" | "x-forwarded-host" | "x-forwarded-proto" | "x-forwarded-for" | "content-length"
+            "host"
+                | "x-forwarded-host"
+                | "x-forwarded-proto"
+                | "x-forwarded-for"
+                | "content-length"
+                | "transfer-encoding"
         ) {
             continue;
         }
+        if name.as_str().contains('\r') || name.as_str().contains('\n') || name.as_str().contains('\0') {
+            continue;
+        }
         if let Ok(v_str) = val.to_str() {
+            if v_str.contains('\r') || v_str.contains('\n') || v_str.contains('\0') {
+                return render_error_page(
+                    StatusCode::BAD_REQUEST,
+                    "400 Bad Request",
+                    "Invalid header value in WebSocket upgrade.",
+                );
+            }
             raw_req.push_str(&format!("{}: {}\r\n", name.as_str(), v_str));
         }
     }
@@ -742,6 +776,37 @@ async fn ensure_worker_port_on_demand(
     port
 }
 
+/// Returns true if a static request targets a dotfile/hidden directory (other than
+/// `/.well-known/`) or a sensitive backup/database file extension that should never be
+/// served publicly by the local HTTP router.
+fn is_sensitive_static_request(uri_path: &str, target_path: &std::path::Path) -> bool {
+    for seg in uri_path.split(['/', '\\']) {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg.starts_with('.') && !seg.eq_ignore_ascii_case(".well-known") {
+            return true;
+        }
+    }
+    for comp in target_path.components() {
+        if let std::path::Component::Normal(os) = comp {
+            let s = os.to_string_lossy();
+            if s.starts_with('.') && !s.eq_ignore_ascii_case(".well-known") {
+                return true;
+            }
+        }
+    }
+    if let Some(ext) = target_path.extension().and_then(|e| e.to_str()) {
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "sql" | "bak" | "sqlite" | "sqlite3" | "old" | "swp" | "orig"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 async fn route_matched_site_request(
     req: axum::extract::Request,
     state: &Arc<AppState>,
@@ -765,7 +830,10 @@ async fn route_matched_site_request(
             .and_then(|raw| String::from_utf8(raw).ok())
             .and_then(|pair| {
                 let (u, p) = pair.split_once(':')?;
-                Some(u == expected_user && crate::downloads::sha256_hex(p) == expected_hash)
+                Some(
+                    crate::state::constant_time_eq_bytes(u.as_bytes(), expected_user.as_bytes())
+                        && crate::state::verify_site_password(p, &expected_hash),
+                )
             })
             .unwrap_or(false);
 
@@ -834,6 +902,16 @@ async fn route_matched_site_request(
                 ),
             );
         }
+    }
+
+    // Block direct access to dotfiles (.env, .git, .htaccess, .ht.sqlite, etc. except /.well-known/)
+    // and sensitive dump/backup file extensions (.sql, .bak, .sqlite, .old, .swp).
+    if is_sensitive_static_request(&uri_path, &target_path) {
+        return render_error_page(
+            StatusCode::FORBIDDEN,
+            "403 Forbidden",
+            "Access to hidden or sensitive files is not permitted.",
+        );
     }
 
     // If path points to an existing file in site.document_root
@@ -1381,6 +1459,67 @@ Active Connections
     }
 
     #[tokio::test]
+    async fn test_real_php_worker_serves_directory_index_without_redirect_loop() {
+        use std::sync::Arc;
+
+        if crate::state::find_php_binary(None).is_none() {
+            return;
+        }
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "dockpanel_real_php_wp_admin_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = temp_dir.join("config");
+        let sites_dir = temp_dir.join("sites");
+        let state = Arc::new(crate::state::AppState::new_with_dirs(config_dir, sites_dir));
+        let site = state.create_site("wp-admin-dir.test", Some("8.3")).unwrap();
+        state.update_site_preset(&site.id, "wordpress");
+        let site = state.get_site(&site.id).unwrap();
+
+        let base_dir = Path::new(&site.document_root);
+        let wp_admin_dir = base_dir.join("wp-admin");
+        std::fs::create_dir_all(&wp_admin_dir).unwrap();
+        std::fs::write(base_dir.join("index.php"), "<?php echo 'ROOT_INDEX'; ?>").unwrap();
+        std::fs::write(
+            wp_admin_dir.join("index.php"),
+            "<?php echo 'WP_ADMIN_INDEX|SCRIPT=' . ($_SERVER['SCRIPT_NAME'] ?? ''); ?>",
+        )
+        .unwrap();
+
+        state.spawn_site_worker(&site);
+
+        let worker_port = state.get_site_worker_port("wp-admin-dir.test").expect("worker port");
+        for _ in 0..30 {
+            if tokio::net::TcpStream::connect(("127.0.0.1", worker_port)).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        for req_uri in ["/wp-admin/", "/wp-admin"] {
+            let r = handle_router_request(
+                axum::http::Request::builder()
+                    .header("host", "wp-admin-dir.test")
+                    .uri(req_uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+                state.clone(),
+            )
+            .await;
+            assert_eq!(r.status(), axum::http::StatusCode::OK);
+            let b = axum::body::to_bytes(r.into_body(), 16 * 1024).await.unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&b),
+                "WP_ADMIN_INDEX|SCRIPT=/wp-admin/index.php"
+            );
+        }
+
+        state.stop_domain_workers("wp-admin-dir.test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
     async fn test_active_site_worker_not_running_returns_502() {
         use std::sync::Arc;
         let temp_dir = std::env::temp_dir().join(format!("dockpanel_router_502_{}", uuid::Uuid::new_v4()));
@@ -1869,5 +2008,57 @@ Active Connections
 
         let _ = state.stop_site(&site.id);
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_router_blocks_dotfiles_and_sensitive_files() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_dotfiles_{}", uuid::Uuid::new_v4()));
+        let state = Arc::new(AppState::new_with_dirs(temp_dir.join("config"), temp_dir.join("sites")));
+        let site = state.create_site("secret-guard.test", Some("8.3")).unwrap();
+        let root = Path::new(&site.document_root);
+        std::fs::write(root.join(".env"), "APP_KEY=supersecret").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git").join("config"), "[core]\n").unwrap();
+        std::fs::write(root.join("dump.sql"), "SELECT 1;").unwrap();
+        std::fs::write(root.join("backup.bak"), "old").unwrap();
+        std::fs::create_dir_all(root.join(".well-known")).unwrap();
+        std::fs::write(root.join(".well-known").join("health.txt"), "ok").unwrap();
+
+        for blocked_uri in ["/.env", "/.git/config", "/dump.sql", "/backup.bak"] {
+            let req = axum::http::Request::builder()
+                .header("host", "secret-guard.test")
+                .uri(blocked_uri)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let resp = handle_router_request(req, state.clone()).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "Expected 403 Forbidden for sensitive path {}",
+                blocked_uri
+            );
+        }
+
+        // /.well-known/ must remain accessible
+        let wk_req = axum::http::Request::builder()
+            .header("host", "secret-guard.test")
+            .uri("/.well-known/health.txt")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let wk_resp = handle_router_request(wk_req, state.clone()).await;
+        assert_eq!(wk_resp.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_salted_site_password_and_node_command_validation() {
+        assert!(crate::state::validate_node_app_command("npm start").is_ok());
+        assert!(crate::state::validate_node_app_command("node server.js").is_ok());
+        assert!(crate::state::validate_node_app_command("npm start && calc.exe").is_err());
+        assert!(crate::state::validate_node_app_command("powershell -c whoami").is_err());
+        assert!(crate::state::validate_custom_site_root(r"\\evil\share\site").is_err());
+        assert!(crate::state::validate_custom_site_root(r"C:\Windows\System32\site").is_err());
+        assert!(crate::state::validate_custom_site_root(r"C:\Users\dev\..\Windows").is_err());
     }
 }

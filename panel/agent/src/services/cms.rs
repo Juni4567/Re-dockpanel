@@ -608,7 +608,11 @@ pub async fn install_codeigniter(
 /// require vlucas/phpdotenv`, round-tripping `#`, space, `"`, `'`, `\`, `$`,
 /// and all of them combined in one value).
 fn quote_laravel_env_value(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
+    let clean: String = value
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .collect();
+    let escaped = clean.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
     format!("\"{escaped}\"")
 }
 
@@ -660,7 +664,11 @@ fn replace_env_line(content: &str, key: &str, value: &str) -> String {
 /// (`sanitizeValue`/`resolveNestedVariables`, pulled from CodeIgniter4's own
 /// source) round-tripping `#`, space, `"`, `'`, `\`, and `$`.
 fn quote_ci4_env_value(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    let clean: String = value
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .collect();
+    let escaped = clean.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
 }
 

@@ -7,7 +7,7 @@ use dockpanel_api::auth::Claims;
 use dockpanel_api::config::Config;
 use dockpanel_api::models::User;
 use dockpanel_api::routes::auth::{
-    extract_bootstrap_client_ip, is_loopback_ip, issue_session_pub, verify_desktop_bootstrap_guards,
+    is_loopback_ip, issue_session_pub, verify_desktop_bootstrap_guards,
 };
 use dockpanel_api::AppState;
 
@@ -101,12 +101,16 @@ fn create_mock_admin_user() -> User {
 #[test]
 fn test_desktop_bootstrap_rejected_when_desktop_mode_unset() {
     let _guard = env_lock();
-    unsafe { std::env::remove_var("DESKTOP_MODE"); }
+    unsafe {
+        std::env::remove_var("DESKTOP_MODE");
+        std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "integration-secret");
+    }
 
     let mut headers = HeaderMap::new();
-    headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
+    headers.insert("x-desktop-bootstrap-secret", "integration-secret".parse().unwrap());
 
-    let result = verify_desktop_bootstrap_guards(&headers);
+    let result = verify_desktop_bootstrap_guards(Some("127.0.0.1".parse().unwrap()), &headers);
+    unsafe { std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET"); }
     assert!(result.is_err(), "Must be rejected when DESKTOP_MODE is unset");
 
     let err = result.unwrap_err();
@@ -120,13 +124,19 @@ fn test_desktop_bootstrap_rejected_when_desktop_mode_unset() {
 #[test]
 fn test_desktop_bootstrap_rejected_when_desktop_mode_false() {
     let _guard = env_lock();
-    unsafe { std::env::set_var("DESKTOP_MODE", "false"); }
+    unsafe {
+        std::env::set_var("DESKTOP_MODE", "false");
+        std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "integration-secret");
+    }
 
     let mut headers = HeaderMap::new();
-    headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
+    headers.insert("x-desktop-bootstrap-secret", "integration-secret".parse().unwrap());
 
-    let result = verify_desktop_bootstrap_guards(&headers);
-    unsafe { std::env::remove_var("DESKTOP_MODE"); }
+    let result = verify_desktop_bootstrap_guards(Some("127.0.0.1".parse().unwrap()), &headers);
+    unsafe {
+        std::env::remove_var("DESKTOP_MODE");
+        std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+    }
 
     assert!(result.is_err(), "Must be rejected when DESKTOP_MODE=false");
     let err = result.unwrap_err();
@@ -138,22 +148,28 @@ fn test_desktop_bootstrap_rejected_when_desktop_mode_false() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Security Constraint 2: Loopback IP Gate Tests
+// Security Constraint 2: Authoritative Loopback Peer IP Gate Tests
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn test_desktop_bootstrap_rejected_when_ip_is_external() {
     let _guard = env_lock();
-    unsafe { std::env::set_var("DESKTOP_MODE", "true"); }
+    unsafe {
+        std::env::set_var("DESKTOP_MODE", "true");
+        std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "integration-secret");
+    }
 
     for external_ip in &["192.168.1.100", "10.0.0.1", "172.16.0.5", "8.8.8.8", "203.0.113.1"] {
+        // Even with spoofed loopback headers, external peer IP must be rejected.
         let mut headers = HeaderMap::new();
-        headers.insert("x-real-ip", external_ip.parse().unwrap());
+        headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
+        headers.insert("x-forwarded-for", "127.0.0.1".parse().unwrap());
+        headers.insert("x-desktop-bootstrap-secret", "integration-secret".parse().unwrap());
 
-        let result = verify_desktop_bootstrap_guards(&headers);
+        let result = verify_desktop_bootstrap_guards(Some(external_ip.parse().unwrap()), &headers);
         assert!(
             result.is_err(),
-            "Must reject external IP {external_ip} even when DESKTOP_MODE=true"
+            "Must reject external IP {external_ip} even when DESKTOP_MODE=true and proxy headers are spoofed"
         );
         let err = result.unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
@@ -163,19 +179,30 @@ fn test_desktop_bootstrap_rejected_when_ip_is_external() {
         );
     }
 
-    unsafe { std::env::remove_var("DESKTOP_MODE"); }
+    unsafe {
+        std::env::remove_var("DESKTOP_MODE");
+        std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+    }
 }
 
 #[test]
-fn test_desktop_bootstrap_rejected_when_no_ip_header_provided() {
+fn test_desktop_bootstrap_rejected_when_peer_ip_missing() {
     let _guard = env_lock();
-    unsafe { std::env::set_var("DESKTOP_MODE", "true"); }
+    unsafe {
+        std::env::set_var("DESKTOP_MODE", "true");
+        std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "integration-secret");
+    }
 
-    let headers = HeaderMap::new();
-    let result = verify_desktop_bootstrap_guards(&headers);
-    unsafe { std::env::remove_var("DESKTOP_MODE"); }
+    let mut headers = HeaderMap::new();
+    headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
+    headers.insert("x-desktop-bootstrap-secret", "integration-secret".parse().unwrap());
+    let result = verify_desktop_bootstrap_guards(None, &headers);
+    unsafe {
+        std::env::remove_var("DESKTOP_MODE");
+        std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+    }
 
-    assert!(result.is_err(), "Must reject request with missing IP header");
+    assert!(result.is_err(), "Must reject request when ConnectInfo peer IP is missing");
     let err = result.unwrap_err();
     assert_eq!(err.0, StatusCode::FORBIDDEN);
     assert_eq!(
@@ -185,7 +212,7 @@ fn test_desktop_bootstrap_rejected_when_no_ip_header_provided() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Security Constraint 3: Loopback Extraction & Parsing Helpers
+// Security Constraint 3: Loopback Parsing & Bootstrap Secret Guard
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -204,40 +231,54 @@ fn test_is_loopback_ip_helper() {
 }
 
 #[test]
-fn test_extract_bootstrap_client_ip_headers() {
-    let mut headers = HeaderMap::new();
-    headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
-    assert_eq!(extract_bootstrap_client_ip(&headers), Some("127.0.0.1".to_string()));
+fn test_desktop_bootstrap_rejected_without_valid_secret() {
+    let _guard = env_lock();
+    unsafe {
+        std::env::set_var("DESKTOP_MODE", "true");
+        std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "integration-secret");
+    }
 
-    let mut headers = HeaderMap::new();
-    headers.insert("x-forwarded-for", "::1, 10.0.0.1".parse().unwrap());
-    assert_eq!(extract_bootstrap_client_ip(&headers), Some("::1".to_string()));
+    let mut bad_headers = HeaderMap::new();
+    bad_headers.insert("x-desktop-bootstrap-secret", "wrong-secret".parse().unwrap());
+    let result = verify_desktop_bootstrap_guards(Some("127.0.0.1".parse().unwrap()), &bad_headers);
+    unsafe {
+        std::env::remove_var("DESKTOP_MODE");
+        std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+    }
+
+    assert!(result.is_err(), "Must reject invalid bootstrap secret");
+    assert_eq!(result.unwrap_err().0, StatusCode::FORBIDDEN);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Functional Test: Loopback + DESKTOP_MODE=true mints valid admin session
+// Functional Test: Loopback + DESKTOP_MODE=true + secret mints valid admin session
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn test_desktop_bootstrap_guards_succeed_for_ipv4_and_ipv6_loopback() {
     let _guard = env_lock();
-    unsafe { std::env::set_var("DESKTOP_MODE", "true"); }
+    unsafe {
+        std::env::set_var("DESKTOP_MODE", "true");
+        std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "integration-secret");
+    }
+
+    let mut headers = HeaderMap::new();
+    headers.insert("x-desktop-bootstrap-secret", "integration-secret".parse().unwrap());
 
     // Test IPv4 loopback
-    let mut headers_v4 = HeaderMap::new();
-    headers_v4.insert("x-real-ip", "127.0.0.1".parse().unwrap());
-    let res_v4 = verify_desktop_bootstrap_guards(&headers_v4);
+    let res_v4 = verify_desktop_bootstrap_guards(Some("127.0.0.1".parse().unwrap()), &headers);
     assert!(res_v4.is_ok());
     assert_eq!(res_v4.unwrap(), "127.0.0.1");
 
     // Test IPv6 loopback
-    let mut headers_v6 = HeaderMap::new();
-    headers_v6.insert("x-real-ip", "::1".parse().unwrap());
-    let res_v6 = verify_desktop_bootstrap_guards(&headers_v6);
+    let res_v6 = verify_desktop_bootstrap_guards(Some("::1".parse().unwrap()), &headers);
     assert!(res_v6.is_ok());
     assert_eq!(res_v6.unwrap(), "::1");
 
-    unsafe { std::env::remove_var("DESKTOP_MODE"); }
+    unsafe {
+        std::env::remove_var("DESKTOP_MODE");
+        std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+    }
 }
 
 #[tokio::test]

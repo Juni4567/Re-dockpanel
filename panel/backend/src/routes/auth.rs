@@ -1,8 +1,9 @@
 use axum::{
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::{header, HeaderMap, StatusCode},
     Json,
 };
+use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
 use jsonwebtoken::{encode, decode, EncodingKey, DecodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
@@ -172,29 +173,49 @@ pub fn is_loopback_ip(ip_str: &str) -> bool {
     false
 }
 
-/// Extract client IP from request headers (prefers X-Real-IP, then X-Forwarded-For).
-pub fn extract_bootstrap_client_ip(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("x-real-ip")
-        .or_else(|| headers.get("x-forwarded-for"))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or(s).trim().to_string())
-}
-
 /// Verify desktop bootstrap security constraints:
-/// 1. DESKTOP_MODE environment variable must be "true".
-/// 2. Client IP must be a loopback address.
-pub fn verify_desktop_bootstrap_guards(headers: &HeaderMap) -> Result<String, ApiError> {
+/// 1. `DESKTOP_MODE` environment variable must be `"true"`.
+/// 2. Authoritative TCP peer address (from `ConnectInfo<SocketAddr>`, never spoofable
+///    `X-Real-IP` / `X-Forwarded-For` headers) must be a loopback address.
+/// 3. `DESKTOP_BOOTSTRAP_SECRET` environment variable must be configured (non-empty) and
+///    match the `X-Desktop-Bootstrap-Secret` request header in constant time.
+pub fn verify_desktop_bootstrap_guards(
+    peer_ip: Option<IpAddr>,
+    headers: &HeaderMap,
+) -> Result<String, ApiError> {
     let desktop_mode = std::env::var("DESKTOP_MODE").unwrap_or_default();
     if desktop_mode != "true" {
         return Err(err(StatusCode::FORBIDDEN, "Desktop mode is not enabled"));
     }
 
-    let ip = extract_bootstrap_client_ip(headers).unwrap_or_else(|| "unknown".to_string());
-    if !is_loopback_ip(&ip) {
+    let ip = match peer_ip {
+        Some(ip) if ip.is_loopback() => ip.to_string(),
+        _ => {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Desktop bootstrap only allowed from local loopback",
+            ));
+        }
+    };
+
+    let expected_secret = std::env::var("DESKTOP_BOOTSTRAP_SECRET").unwrap_or_default();
+    if expected_secret.is_empty() {
         return Err(err(
             StatusCode::FORBIDDEN,
-            "Desktop bootstrap only allowed from local loopback",
+            "Desktop bootstrap secret is not configured",
+        ));
+    }
+
+    let provided_secret = headers
+        .get("x-desktop-bootstrap-secret")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let secret_matches = provided_secret.len() == expected_secret.len()
+        && bool::from(provided_secret.as_bytes().ct_eq(expected_secret.as_bytes()));
+    if !secret_matches {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Invalid desktop bootstrap secret",
         ));
     }
 
@@ -203,15 +224,18 @@ pub fn verify_desktop_bootstrap_guards(headers: &HeaderMap) -> Result<String, Ap
 
 /// POST /api/auth/desktop-bootstrap — Frictionless loopback authentication for desktop app.
 ///
-/// Restricted to desktop mode (`DESKTOP_MODE=true`) and local loopback IP calls (`127.0.0.1` or `::1`).
+/// Restricted to desktop mode (`DESKTOP_MODE=true`), an authoritative local loopback TCP peer
+/// (`127.0.0.1` or `::1`), and a valid `X-Desktop-Bootstrap-Secret` header matching
+/// `DESKTOP_BOOTSTRAP_SECRET`.
 /// Returns an authenticated admin session token, cookie, and user payload.
 /// If no admin exists yet (e.g. freshly initialized micro-instance), automatically seeds the default
 /// local desktop admin user (`local@dockpanel.desktop`).
 pub async fn desktop_bootstrap(
     State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<(StatusCode, [(header::HeaderName, String); 1], Json<serde_json::Value>), ApiError> {
-    let ip = verify_desktop_bootstrap_guards(&headers)?;
+    let ip = verify_desktop_bootstrap_guards(Some(addr.ip()), &headers)?;
 
     // Query existing admin user, or auto-seed default local desktop admin if none exists
     let admin_opt: Option<User> = sqlx::query_as::<_, User>(
@@ -2330,12 +2354,16 @@ mod login_credential_tests {
     #[test]
     fn test_verify_desktop_bootstrap_guards_rejected_when_desktop_mode_disabled() {
         let _guard = test_env_lock();
-        unsafe { std::env::remove_var("DESKTOP_MODE"); }
+        unsafe {
+            std::env::remove_var("DESKTOP_MODE");
+            std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "test-secret");
+        }
 
         let mut headers = HeaderMap::new();
-        headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
+        headers.insert("x-desktop-bootstrap-secret", "test-secret".parse().unwrap());
 
-        let res = verify_desktop_bootstrap_guards(&headers);
+        let res = verify_desktop_bootstrap_guards(Some("127.0.0.1".parse().unwrap()), &headers);
+        unsafe { std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET"); }
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
@@ -2345,13 +2373,22 @@ mod login_credential_tests {
     #[test]
     fn test_verify_desktop_bootstrap_guards_rejected_when_non_loopback_ip() {
         let _guard = test_env_lock();
-        unsafe { std::env::set_var("DESKTOP_MODE", "true"); }
+        unsafe {
+            std::env::set_var("DESKTOP_MODE", "true");
+            std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "test-secret");
+        }
 
+        // Even with spoofed loopback proxy headers, non-loopback peer IP must be rejected.
         let mut headers = HeaderMap::new();
-        headers.insert("x-real-ip", "192.168.1.100".parse().unwrap());
+        headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
+        headers.insert("x-forwarded-for", "127.0.0.1".parse().unwrap());
+        headers.insert("x-desktop-bootstrap-secret", "test-secret".parse().unwrap());
 
-        let res = verify_desktop_bootstrap_guards(&headers);
-        unsafe { std::env::remove_var("DESKTOP_MODE"); }
+        let res = verify_desktop_bootstrap_guards(Some("192.168.1.100".parse().unwrap()), &headers);
+        unsafe {
+            std::env::remove_var("DESKTOP_MODE");
+            std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+        }
 
         assert!(res.is_err());
         let err = res.unwrap_err();
@@ -2360,30 +2397,70 @@ mod login_credential_tests {
     }
 
     #[test]
-    fn test_verify_desktop_bootstrap_guards_rejected_when_ip_header_missing() {
+    fn test_verify_desktop_bootstrap_guards_rejected_when_peer_ip_missing() {
         let _guard = test_env_lock();
-        unsafe { std::env::set_var("DESKTOP_MODE", "true"); }
+        unsafe {
+            std::env::set_var("DESKTOP_MODE", "true");
+            std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "test-secret");
+        }
 
-        let headers = HeaderMap::new();
-        let res = verify_desktop_bootstrap_guards(&headers);
-        unsafe { std::env::remove_var("DESKTOP_MODE"); }
+        let mut headers = HeaderMap::new();
+        headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
+        headers.insert("x-desktop-bootstrap-secret", "test-secret".parse().unwrap());
+        let res = verify_desktop_bootstrap_guards(None, &headers);
+        unsafe {
+            std::env::remove_var("DESKTOP_MODE");
+            std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+        }
 
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
         assert_eq!(err.1.0["error"], "Desktop bootstrap only allowed from local loopback");
+    }
+
+    #[test]
+    fn test_verify_desktop_bootstrap_guards_rejected_when_secret_missing_or_wrong() {
+        let _guard = test_env_lock();
+        unsafe {
+            std::env::set_var("DESKTOP_MODE", "true");
+            std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+        }
+
+        let headers = HeaderMap::new();
+        let res_unset = verify_desktop_bootstrap_guards(Some("127.0.0.1".parse().unwrap()), &headers);
+        assert!(res_unset.is_err());
+        assert_eq!(res_unset.unwrap_err().1.0["error"], "Desktop bootstrap secret is not configured");
+
+        unsafe { std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "expected-secret"); }
+        let mut wrong_headers = HeaderMap::new();
+        wrong_headers.insert("x-desktop-bootstrap-secret", "wrong-secret".parse().unwrap());
+        let res_wrong = verify_desktop_bootstrap_guards(Some("127.0.0.1".parse().unwrap()), &wrong_headers);
+        unsafe {
+            std::env::remove_var("DESKTOP_MODE");
+            std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+        }
+
+        assert!(res_wrong.is_err());
+        assert_eq!(res_wrong.unwrap_err().1.0["error"], "Invalid desktop bootstrap secret");
     }
 
     #[test]
     fn test_verify_desktop_bootstrap_guards_succeeds_for_ipv4_loopback() {
         let _guard = test_env_lock();
-        unsafe { std::env::set_var("DESKTOP_MODE", "true"); }
+        unsafe {
+            std::env::set_var("DESKTOP_MODE", "true");
+            std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "test-secret");
+        }
 
         let mut headers = HeaderMap::new();
-        headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
+        headers.insert("x-desktop-bootstrap-secret", "test-secret".parse().unwrap());
 
-        let res = verify_desktop_bootstrap_guards(&headers);
-        unsafe { std::env::remove_var("DESKTOP_MODE"); }
+        let res = verify_desktop_bootstrap_guards(Some("127.0.0.1".parse().unwrap()), &headers);
+        unsafe {
+            std::env::remove_var("DESKTOP_MODE");
+            std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+        }
 
         assert!(res.is_ok());
         assert_eq!(res.unwrap(), "127.0.0.1");
@@ -2392,30 +2469,21 @@ mod login_credential_tests {
     #[test]
     fn test_verify_desktop_bootstrap_guards_succeeds_for_ipv6_loopback() {
         let _guard = test_env_lock();
-        unsafe { std::env::set_var("DESKTOP_MODE", "true"); }
+        unsafe {
+            std::env::set_var("DESKTOP_MODE", "true");
+            std::env::set_var("DESKTOP_BOOTSTRAP_SECRET", "test-secret");
+        }
 
         let mut headers = HeaderMap::new();
-        headers.insert("x-real-ip", "::1".parse().unwrap());
+        headers.insert("x-desktop-bootstrap-secret", "test-secret".parse().unwrap());
 
-        let res = verify_desktop_bootstrap_guards(&headers);
-        unsafe { std::env::remove_var("DESKTOP_MODE"); }
+        let res = verify_desktop_bootstrap_guards(Some("::1".parse().unwrap()), &headers);
+        unsafe {
+            std::env::remove_var("DESKTOP_MODE");
+            std::env::remove_var("DESKTOP_BOOTSTRAP_SECRET");
+        }
 
         assert!(res.is_ok());
         assert_eq!(res.unwrap(), "::1");
-    }
-
-    #[test]
-    fn test_verify_desktop_bootstrap_guards_falls_back_to_x_forwarded_for() {
-        let _guard = test_env_lock();
-        unsafe { std::env::set_var("DESKTOP_MODE", "true"); }
-
-        let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", "127.0.0.1, 10.0.0.1".parse().unwrap());
-
-        let res = verify_desktop_bootstrap_guards(&headers);
-        unsafe { std::env::remove_var("DESKTOP_MODE"); }
-
-        assert!(res.is_ok());
-        assert_eq!(res.unwrap(), "127.0.0.1");
     }
 }

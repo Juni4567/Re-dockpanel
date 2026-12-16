@@ -657,8 +657,9 @@ async fn execute_deploy(
 
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         let check_url = if use_ssl { format!("https://{}", domain) } else { format!("http://{}", domain) };
+        if crate::helpers::validate_url_not_internal(&check_url).await.is_ok() {
         if let Ok(client) = reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(10))
             .build()
         {
@@ -689,6 +690,7 @@ async fn execute_deploy(
                         "warning", "deploy", Some(&format!("/sites/{site_id}"))).await;
                 }
             }
+        }
         }
     }
 

@@ -181,11 +181,14 @@ async fn get_registry_digest(image_ref: &ImageRef) -> Result<String, String> {
         }
         extract_digest(&resp)
     } else {
-        // Generic OCI registry — try anonymous access
+        // Generic OCI registry — validate host against SSRF guard before dialing
         let url = format!(
             "https://{}/v2/{}/manifests/{}",
             image_ref.registry, image_ref.repository, image_ref.tag
         );
+        crate::services::ssrf_guard::validate_url_not_internal(&url)
+            .await
+            .map_err(|e| format!("Blocked registry URL: {e}"))?;
         let resp = client.head(&url)
             .header("Accept", accept)
             .send().await.map_err(|e| format!("Registry: {e}"))?;

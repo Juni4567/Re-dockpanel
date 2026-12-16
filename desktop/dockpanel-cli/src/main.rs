@@ -200,6 +200,15 @@ fn run_mariadb_query(
     Ok(stdout)
 }
 
+fn is_safe_url_path_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 253
+        && !seg.contains("..")
+        && seg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 fn call_wp_cli_api(manifest: &RuntimeManifest, site_ref: &str, command: &str) -> Result<Value, String> {
     let api_url = manifest
         .api_url
@@ -207,15 +216,26 @@ fn call_wp_cli_api(manifest: &RuntimeManifest, site_ref: &str, command: &str) ->
         .ok_or_else(|| "DockPanel Desktop is not currently running (api_url unset in runtime.json).".to_string())?;
     let site_id = resolve_site(manifest, site_ref)
         .map(|s| s.id.as_str())
-        .unwrap_or(site_ref);
+        .unwrap_or(site_ref)
+        .trim();
+    if !is_safe_url_path_segment(site_id) {
+        return Err(format!("Invalid site identifier '{}'", site_ref));
+    }
     let url = format!("{}/sites/{}/wordpress/cli", api_url.trim_end_matches('/'), site_id);
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| format!("HTTP client error: {}", e))?;
-    let resp = client
-        .post(&url)
-        .json(&json!({ "command": command }))
+    let mut req = client.post(&url).json(&json!({ "command": command }));
+    let token_root = if !manifest.dockpanel_dir.trim().is_empty() {
+        PathBuf::from(&manifest.dockpanel_dir)
+    } else {
+        dockpanel_root_dir()
+    };
+    if let Some(token) = dockpanel_runtime::read_api_token(&token_root) {
+        req = req.header("Authorization", format!("Bearer {}", token));
+    }
+    let resp = req
         .send()
         .map_err(|e| format!("Failed connecting to DockPanel Desktop ({}): {}", url, e))?;
     let status = resp.status();
@@ -337,7 +357,7 @@ pub fn handle_mcp_request(req: &Value, manifest: &RuntimeManifest) -> Option<Val
             let args = params.get("arguments").unwrap_or(&Value::Null);
 
             let tool_res = match name {
-                "get_runtime_env" => serde_json::to_string_pretty(manifest).map_err(|e| e.to_string()),
+                "get_runtime_env" => serde_json::to_string_pretty(&manifest.redacted_for_output()).map_err(|e| e.to_string()),
                 "list_php_versions" => serde_json::to_string_pretty(&json!({
                     "default": manifest.default_php_version,
                     "versions": manifest.php
@@ -558,7 +578,7 @@ fn main() {
                 eprintln!("{}", e);
                 std::process::exit(1);
             });
-            println!("{}", serde_json::to_string_pretty(&m).unwrap());
+            println!("{}", serde_json::to_string_pretty(&m.redacted_for_output()).unwrap());
         }
         "sites" => {
             let m = load_runtime_manifest().unwrap_or_else(|e| {

@@ -334,18 +334,16 @@ pub fn compress_paths(base_dir: &Path, sources: &[String], dest_rel: &str) -> Re
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let quoted_srcs: Vec<String> = resolved_sources
+        const PS_COMPRESS: &str = "$srcs = $env:DP_ZIP_SRCS -split \"`n\" | Where-Object { $_ -ne '' }; Compress-Archive -LiteralPath $srcs -DestinationPath $env:DP_ZIP_DEST -Force";
+        let srcs_joined: String = resolved_sources
             .iter()
-            .map(|p| format!("'{}'", p.to_string_lossy().replace('\'', "''")))
-            .collect();
-        let dst_str = dst_path.to_string_lossy().replace('\'', "''");
-        let ps = format!(
-            "Compress-Archive -Path @({}) -DestinationPath '{}' -Force",
-            quoted_srcs.join(", "),
-            dst_str
-        );
+            .map(|p| p.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_COMPRESS])
+            .env("DP_ZIP_SRCS", &srcs_joined)
+            .env("DP_ZIP_DEST", &dst_path)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("Failed starting Compress-Archive: {e}"))?;
@@ -377,13 +375,11 @@ pub fn extract_archive(base_dir: &Path, archive_rel: &str, dest_rel: &str) -> Re
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let ps = format!(
-            "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-            src_path.to_string_lossy().replace('\'', "''"),
-            dst_dir.to_string_lossy().replace('\'', "''")
-        );
+        const PS_EXPAND: &str = "Expand-Archive -LiteralPath $env:DP_ZIP_SRC -DestinationPath $env:DP_ZIP_DST -Force";
         let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_EXPAND])
+            .env("DP_ZIP_SRC", &src_path)
+            .env("DP_ZIP_DST", &dst_dir)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("Failed starting Expand-Archive: {e}"))?;

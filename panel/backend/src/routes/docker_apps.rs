@@ -669,13 +669,16 @@ pub async fn deploy(
                             Ok(_) => {
                                 let msg = format!(
                                     "Username: {auth_username} — Password: {auth_password} \
-                                     (shown once here and logged to System Logs — save it now)"
+                                     (shown once here — save it now)"
                                 );
-                                emit("auth", "Password-protecting the app", "done", Some(msg.clone()));
+                                emit("auth", "Password-protecting the app", "done", Some(msg));
                                 crate::services::system_log::log_event(
                                     &db, "warning", "api",
                                     &format!("Auto-generated password protection for {app_name} ({domain})"),
-                                    Some(&msg),
+                                    Some(&format!(
+                                        "HTTP Basic Auth enabled for username '{auth_username}' \
+                                         (password displayed once in owner provisioning stream)"
+                                    )),
                                 ).await;
                             }
                             Err(e) => {

@@ -3059,30 +3059,32 @@ fn spawn_deploy_task(
                 if let Some(ref domain) = config.domain {
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                     let check_url = deploy_url(domain, actual_mode);
-                    if let Ok(client) = reqwest::Client::builder()
-                        .danger_accept_invalid_certs(true)
-                        .timeout(std::time::Duration::from_secs(10))
-                        .build()
-                    {
-                        match client.get(&check_url).send().await {
-                            Ok(resp) => {
-                                let status_code = resp.status().as_u16();
-                                if status_code >= 500 {
-                                    tracing::warn!("Post-deploy health check FAILED for {domain}: HTTP {status_code}");
-                                    notifications::notify_panel(&db, Some(user_id),
-                                        &format!("Deploy warning: {} returning HTTP {}", domain, status_code),
-                                        &format!("Deploy succeeded but the site is returning HTTP {}. Check your application logs.", status_code),
-                                        "warning", "deploy", Some("/git-deploys")).await;
-                                } else {
-                                    tracing::info!("Post-deploy health check OK for {domain}: HTTP {status_code}");
+                    if crate::helpers::validate_url_not_internal(&check_url).await.is_ok() {
+                        if let Ok(client) = reqwest::Client::builder()
+                            .redirect(reqwest::redirect::Policy::none())
+                            .timeout(std::time::Duration::from_secs(10))
+                            .build()
+                        {
+                            match client.get(&check_url).send().await {
+                                Ok(resp) => {
+                                    let status_code = resp.status().as_u16();
+                                    if status_code >= 500 {
+                                        tracing::warn!("Post-deploy health check FAILED for {domain}: HTTP {status_code}");
+                                        notifications::notify_panel(&db, Some(user_id),
+                                            &format!("Deploy warning: {} returning HTTP {}", domain, status_code),
+                                            &format!("Deploy succeeded but the site is returning HTTP {}. Check your application logs.", status_code),
+                                            "warning", "deploy", Some("/git-deploys")).await;
+                                    } else {
+                                        tracing::info!("Post-deploy health check OK for {domain}: HTTP {status_code}");
+                                    }
                                 }
-                            }
-                            Err(e) => {
-                                tracing::warn!("Post-deploy health check FAILED for {domain}: {e}");
-                                notifications::notify_panel(&db, Some(user_id),
-                                    &format!("Deploy warning: {} unreachable", domain),
-                                    &format!("Deploy succeeded but the site is not responding: {}", e),
-                                    "warning", "deploy", Some("/git-deploys")).await;
+                                Err(e) => {
+                                    tracing::warn!("Post-deploy health check FAILED for {domain}: {e}");
+                                    notifications::notify_panel(&db, Some(user_id),
+                                        &format!("Deploy warning: {} unreachable", domain),
+                                        &format!("Deploy succeeded but the site is not responding: {}", e),
+                                        "warning", "deploy", Some("/git-deploys")).await;
+                                }
                             }
                         }
                     }
@@ -4004,30 +4006,32 @@ pub async fn trigger_deploy_task(
             if let Some(ref domain) = config.domain {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 let check_url = deploy_url(domain, actual_mode);
-                if let Ok(client) = reqwest::Client::builder()
-                    .danger_accept_invalid_certs(true)
-                    .timeout(std::time::Duration::from_secs(10))
-                    .build()
-                {
-                    match client.get(&check_url).send().await {
-                        Ok(resp) => {
-                            let status_code = resp.status().as_u16();
-                            if status_code >= 500 {
-                                tracing::warn!("Post-deploy health check FAILED for {domain}: HTTP {status_code}");
-                                notifications::notify_panel(&db, Some(user_id),
-                                    &format!("Deploy warning: {} returning HTTP {}", domain, status_code),
-                                    &format!("Deploy succeeded but the site is returning HTTP {}. Check your application logs.", status_code),
-                                    "warning", "deploy", Some("/git-deploys")).await;
-                            } else {
-                                tracing::info!("Post-deploy health check OK for {domain}: HTTP {status_code}");
+                if crate::helpers::validate_url_not_internal(&check_url).await.is_ok() {
+                    if let Ok(client) = reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .timeout(std::time::Duration::from_secs(10))
+                        .build()
+                    {
+                        match client.get(&check_url).send().await {
+                            Ok(resp) => {
+                                let status_code = resp.status().as_u16();
+                                if status_code >= 500 {
+                                    tracing::warn!("Post-deploy health check FAILED for {domain}: HTTP {status_code}");
+                                    notifications::notify_panel(&db, Some(user_id),
+                                        &format!("Deploy warning: {} returning HTTP {}", domain, status_code),
+                                        &format!("Deploy succeeded but the site is returning HTTP {}. Check your application logs.", status_code),
+                                        "warning", "deploy", Some("/git-deploys")).await;
+                                } else {
+                                    tracing::info!("Post-deploy health check OK for {domain}: HTTP {status_code}");
+                                }
                             }
-                        }
-                        Err(e) => {
-                            tracing::warn!("Post-deploy health check FAILED for {domain}: {e}");
-                            notifications::notify_panel(&db, Some(user_id),
-                                &format!("Deploy warning: {} unreachable", domain),
-                                &format!("Deploy succeeded but the site is not responding: {}", e),
-                                "warning", "deploy", Some("/git-deploys")).await;
+                            Err(e) => {
+                                tracing::warn!("Post-deploy health check FAILED for {domain}: {e}");
+                                notifications::notify_panel(&db, Some(user_id),
+                                    &format!("Deploy warning: {} unreachable", domain),
+                                    &format!("Deploy succeeded but the site is not responding: {}", e),
+                                    "warning", "deploy", Some("/git-deploys")).await;
+                            }
                         }
                     }
                 }

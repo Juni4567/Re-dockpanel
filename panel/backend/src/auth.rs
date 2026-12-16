@@ -293,55 +293,33 @@ impl FromRequestParts<AppState> for ServerScope {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        // Extract JWT claims to verify server ownership
-        let token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(|t| t.to_string())
-            .or_else(|| {
-                parts.headers.get(header::COOKIE)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|cookies| {
-                        cookies.split(';').find_map(|s| s.trim().strip_prefix("token=").map(|v| v.to_string()))
-                    })
-            });
-
-        let user_id = if let Some(ref tok) = token {
-            let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-            validation.validate_exp = true;
-            validation.leeway = 0;
-            jsonwebtoken::decode::<Claims>(
-                tok,
-                &jsonwebtoken::DecodingKey::from_secret(state.config.jwt_secret.as_bytes()),
-                &validation,
-            )
-            .ok()
-            .map(|data| data.claims.sub)
-        } else {
-            None
-        };
-
-        // Read X-Server-Id header
-        let server_id = parts
+        // Read optional X-Server-Id header; fail closed on malformed non-empty values
+        // instead of silently falling back to the local server.
+        let server_id = match parts
             .headers
             .get("x-server-id")
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| Uuid::parse_str(v).ok());
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => Some(
+                Uuid::parse_str(raw)
+                    .map_err(|_| err(StatusCode::BAD_REQUEST, "Invalid X-Server-Id header"))?,
+            ),
+            None => None,
+        };
 
         match server_id {
             Some(sid) => {
-                // Verify server belongs to the authenticated user
-                let uid = user_id.ok_or_else(|| {
-                    session_invalid("Authentication required when X-Server-Id is provided")
-                })?;
+                // Delegate full authentication (JWT signature, blacklist, global revocation,
+                // suspended check, CSRF header, and `dp_` API keys) to `AuthUser`.
+                let AuthUser(claims) = AuthUser::from_request_parts(parts, state).await?;
 
                 let owns: Option<(Uuid,)> = sqlx::query_as(
                     "SELECT id FROM servers WHERE id = $1 AND user_id = $2",
                 )
                 .bind(sid)
-                .bind(uid)
+                .bind(claims.sub)
                 .fetch_optional(&state.db)
                 .await
                 .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Server lookup failed"))?;

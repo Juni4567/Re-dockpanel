@@ -237,10 +237,10 @@ pub async fn ws_token(
 /// `list_shares` and counted down on the public page.
 const SHARE_TTL_SECS: i64 = 3600;
 
-/// `share_output` mints exactly 12 hex characters. `revoke_share` has always
-/// checked that shape before touching the database; the public viewer never did.
+/// `share_output` mints a full 32-character (128-bit) lowercase hex UUID token.
+/// `revoke_share` and `view_shared` both validate this exact shape before touching the database.
 fn valid_share_id(id: &str) -> bool {
-    id.len() == 12 && id.chars().all(|c| c.is_ascii_hexdigit())
+    id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Split a stored share into `(created_at, seconds_left, owner_id, content)`,
@@ -321,13 +321,8 @@ pub async fn share_output(
         ));
     }
 
-    // Generate share token (12 hex chars from UUID)
-    let share_id = uuid::Uuid::new_v4()
-        .to_string()
-        .replace('-', "")
-        .chars()
-        .take(12)
-        .collect::<String>();
+    // Generate high-entropy share token (32 hex chars = 128 bits from UUIDv4)
+    let share_id = uuid::Uuid::new_v4().simple().to_string();
 
     // Store in settings table with timestamp + owner prefix for crash-resilient
     // cleanup and per-admin scoping (see share_lifetime).

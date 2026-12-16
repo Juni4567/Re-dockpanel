@@ -4,11 +4,11 @@ services:
     environment:
       POSTGRES_DB: dockpanel_panel
       POSTGRES_USER: dockpanel
-      POSTGRES_PASSWORD: ${PANEL_DB_PASSWORD}
+      POSTGRES_PASSWORD: ${PANEL_DB_PASSWORD:?Set PANEL_DB_PASSWORD in .env}
     volumes:
       - panel-pgdata:/var/lib/postgresql/data
     networks:
-      - panel
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U dockpanel -d dockpanel_panel"]
       interval: 5s
@@ -23,6 +23,8 @@ services:
       - FOWNER
       - SETGID
       - SETUID
+    security_opt:
+      - no-new-privileges:true
     logging:
       options:
         max-size: "10m"
@@ -33,10 +35,10 @@ services:
     ports:
       - "127.0.0.1:3062:3000"
     environment:
-      DATABASE_URL: postgres://dockpanel:${PANEL_DB_PASSWORD}@db:5432/dockpanel_panel
-      JWT_SECRET: ${PANEL_JWT_SECRET}
+      DATABASE_URL: postgres://dockpanel:${PANEL_DB_PASSWORD:?Set PANEL_DB_PASSWORD in .env}@db:5432/dockpanel_panel
+      JWT_SECRET: ${PANEL_JWT_SECRET:?Set PANEL_JWT_SECRET in .env}
       AGENT_SOCKET: /var/run/dockpanel/agent.sock
-      AGENT_TOKEN: ${AGENT_TOKEN}
+      AGENT_TOKEN: ${AGENT_TOKEN:?Set AGENT_TOKEN in .env}
       RUST_LOG: info
     volumes:
       - /var/run/dockpanel:/var/run/dockpanel:ro
@@ -44,7 +46,8 @@ services:
       db:
         condition: service_healthy
     networks:
-      - panel
+      - frontend
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/api/health || exit 1"]
       interval: 10s
@@ -59,6 +62,8 @@ services:
           cpus: "1.0"
     cap_drop:
       - ALL
+    security_opt:
+      - no-new-privileges:true
     logging:
       options:
         max-size: "10m"
@@ -72,7 +77,7 @@ services:
       api:
         condition: service_healthy
     networks:
-      - panel
+      - frontend
     restart: unless-stopped
     cap_drop:
       - ALL
@@ -83,6 +88,8 @@ services:
       - SETGID
       - SETUID
       - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
     logging:
       options:
         max-size: "10m"
@@ -92,4 +99,6 @@ volumes:
   panel-pgdata:
 
 networks:
-  panel:
+  frontend:
+  backend:
+    internal: true

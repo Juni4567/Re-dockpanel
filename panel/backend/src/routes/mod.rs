@@ -270,15 +270,24 @@ pub fn is_safe_relative_path(path: &str) -> bool {
 fn normalize_for_blocklist(cmd: &str) -> String {
     let mut out = String::with_capacity(cmd.len());
     let mut chars = cmd.chars();
+    let mut last_was_space = false;
     while let Some(c) = chars.next() {
-        match c {
-            '\'' | '"' => {}
-            '\\' => {
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
+        let ch = match c {
+            '\'' | '"' => continue,
+            '\\' => match chars.next() {
+                Some(next) => next,
+                None => continue,
+            },
+            _ => c,
+        };
+        if ch.is_ascii_whitespace() {
+            if !last_was_space {
+                out.push(' ');
+                last_was_space = true;
             }
-            _ => out.push(c),
+        } else {
+            out.push(ch);
+            last_was_space = false;
         }
     }
     out
@@ -331,11 +340,6 @@ pub fn is_safe_shell_command(cmd: &str) -> Result<(), &'static str> {
     // either the `;` check or the `|` scan above. Only a PAIRED `&&` is the
     // legitimate operator; scan runs of `&` the same way runs of `|` are
     // scanned above.
-    // A bare `&` backgrounds a command and, mid-string, acts as a chain
-    // separator exactly like `;`/`|` — "id&whoami" runs both, unpatched by
-    // either the `;` check or the `|` scan above. Only a PAIRED `&&` is the
-    // legitimate operator; scan runs of `&` the same way runs of `|` are
-    // scanned above.
     {
         let bytes = cmd.as_bytes();
         let mut i = 0;
@@ -352,6 +356,13 @@ pub fn is_safe_shell_command(cmd: &str) -> Result<(), &'static str> {
                 i += 1;
             }
         }
+    }
+
+    // Check hex/octal escape sequences on the RAW command BEFORE backslash stripping
+    // in `normalize_for_blocklist`, which would otherwise turn `\x63` into `x63`.
+    let raw_lower = cmd.to_ascii_lowercase();
+    if raw_lower.contains("\\x") || raw_lower.contains("\\0") {
+        return Err("Command contains encoding bypass escape sequence");
     }
 
     let lower = normalize_for_blocklist(cmd).to_lowercase();

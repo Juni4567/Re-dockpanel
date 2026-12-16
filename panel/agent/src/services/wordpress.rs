@@ -1,8 +1,91 @@
 use std::process::Stdio;
+use sha2::{Digest, Sha256};
+use sha_crypt::{PasswordHasher, ShaCrypt};
 use crate::safe_cmd::{safe_command, safe_command_sync, safe_command_unsandboxed};
 
 const WP_CLI: &str = "/usr/local/bin/wp";
+const WP_CLI_VERSION_URL: &str =
+    "https://github.com/wp-cli/wp-cli/releases/download/v2.11.0/wp-cli-2.11.0.phar";
+const WP_CLI_SHA256: &str =
+    "a39021ac809530ea607580dbf93afbc46ba02f86b6cffd03de4b126ca53079f6";
 const WP_ROOT: &str = "/var/www";
+const WP_PRIVATE_TMP: &str = "/var/lib/dockpanel/wp-tmp";
+
+/// Resolve the non-root `(uid, gid)` to run tenant PHP / WP-CLI commands under.
+/// Prefers the site root's own non-root owner (supporting per-site SFTP isolation),
+/// otherwise falls back to `www-data` (Debian/Ubuntu) or `nginx` (RHEL-family).
+#[cfg(unix)]
+fn resolve_tenant_uid_gid(root: &str) -> Option<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(meta) = std::fs::metadata(root) {
+        let uid = meta.uid();
+        let gid = meta.gid();
+        if uid != 0 {
+            return Some((uid, gid));
+        }
+    }
+    for name in ["www-data", "nginx"] {
+        if let Ok(cname) = std::ffi::CString::new(name) {
+            let pw = unsafe { libc::getpwnam(cname.as_ptr()) };
+            if !pw.is_null() {
+                return Some(unsafe { ((*pw).pw_uid, (*pw).pw_gid) });
+            }
+        }
+    }
+    None
+}
+
+/// Drop privileges of a child `Command` from root to the tenant's non-root UID/GID.
+/// Returns `Ok(true)` when privilege drop was applied (callers must NOT pass `--allow-root`),
+/// `Ok(false)` when already running unprivileged, or `Err` when running as root and no
+/// non-root web user could be resolved (fail closed rather than running tenant code as root).
+pub(crate) fn apply_tenant_drop(
+    cmd: &mut tokio::process::Command,
+    root: &str,
+) -> Result<bool, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        if unsafe { libc::geteuid() } != 0 {
+            return Ok(false);
+        }
+        let (uid, gid) = resolve_tenant_uid_gid(root).ok_or_else(|| {
+            "Refusing to run tenant PHP/WP-CLI as root: neither www-data nor nginx user exists"
+                .to_string()
+        })?;
+        cmd.as_std_mut().uid(uid).gid(gid);
+        cmd.env("HOME", "/tmp");
+        cmd.env("WP_CLI_CACHE_DIR", format!("/tmp/wp-cli-cache-{uid}"));
+        Ok(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (cmd, root);
+        Ok(false)
+    }
+}
+
+/// Validate an HTTP Basic Auth username (`^[A-Za-z0-9._-]{1,64}$`).
+fn is_valid_htpasswd_user(user: &str) -> bool {
+    !user.is_empty()
+        && user.len() <= 64
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Hash a password in-process with salted SHA-512-crypt (`$6$`) for Nginx `auth_basic_user_file`.
+/// Never passes plaintext passwords on subprocess command lines (`ps aux` exposure).
+fn hash_htpasswd_password(plaintext: &str) -> Result<String, String> {
+    let salt: [u8; 12] = {
+        use rand::Rng;
+        rand::rng().random()
+    };
+    let hash = ShaCrypt::default()
+        .hash_password_with_salt(plaintext.as_bytes(), &salt)
+        .map_err(|e| format!("Failed to hash password: {e}"))?;
+    Ok(hash.as_str().to_string())
+}
 
 pub fn site_path(domain: &str) -> Result<String, String> {
     if domain.is_empty() || domain.contains("..") || domain.contains('/')
@@ -20,33 +103,62 @@ pub fn site_path(domain: &str) -> Result<String, String> {
     Ok(p1)
 }
 
-/// Ensure wp-cli is installed at /usr/local/bin/wp.
+/// Ensure pinned wp-cli is installed at /usr/local/bin/wp and verified by SHA-256.
 pub async fn ensure_cli() -> Result<(), String> {
     if std::path::Path::new(WP_CLI).exists() {
         return Ok(());
     }
-    // curl writes to /usr/local/bin which isn't in the agent's ReadWritePaths
-    // under ProtectSystem=strict — must run unsandboxed.
+    // Stage inside /var/lib/dockpanel (in the agent's ReadWritePaths) so we can verify
+    // the SHA-256 digest in-process before installing to /usr/local/bin/wp.
+    let stage_dir = "/var/lib/dockpanel/run";
+    let _ = std::fs::create_dir_all(stage_dir);
+    let tmp_path = format!("{stage_dir}/wp-cli-{}.phar.tmp", uuid::Uuid::new_v4().simple());
+
     let out = safe_command_unsandboxed("curl", &[])
         .args([
-            "-sS",
-            "-L",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
             "-o",
-            WP_CLI,
-            "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar",
+            &tmp_path,
+            WP_CLI_VERSION_URL,
         ])
         .output()
         .await
         .map_err(|e| format!("Download failed: {e}"))?;
     if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp_path);
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("Failed to download wp-cli: {}", stderr.trim()));
     }
-    safe_command_unsandboxed("chmod", &[])
-        .args(["+x", WP_CLI])
+
+    let bytes = std::fs::read(&tmp_path)
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!("Failed to read staged wp-cli binary: {e}")
+        })?;
+    let actual_sha = hex::encode(Sha256::digest(&bytes));
+    if actual_sha != WP_CLI_SHA256 {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "wp-cli.phar SHA-256 mismatch: expected {WP_CLI_SHA256}, got {actual_sha}"
+        ));
+    }
+
+    let install_out = safe_command_unsandboxed("install", &[])
+        .args(["-m", "0755", &tmp_path, WP_CLI])
         .output()
         .await
-        .ok();
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!("Failed to install wp-cli: {e}")
+        })?;
+    let _ = std::fs::remove_file(&tmp_path);
+    if !install_out.status.success() {
+        let stderr = String::from_utf8_lossy(&install_out.stderr);
+        return Err(format!("Failed to install verified wp-cli: {}", stderr.trim()));
+    }
     Ok(())
 }
 
@@ -90,9 +202,11 @@ pub(crate) async fn wp_at_root(
 ) -> Result<String, String> {
     ensure_cli().await?;
     let mut cmd = safe_command(WP_CLI);
-    cmd.args(args)
-        .arg("--allow-root")
-        .arg(format!("--path={root}"));
+    let dropped = apply_tenant_drop(&mut cmd, root)?;
+    cmd.args(args).arg(format!("--path={root}"));
+    if !dropped {
+        cmd.arg("--allow-root");
+    }
     if skip_plugins {
         cmd.arg("--skip-plugins").arg("--skip-themes");
     }
@@ -511,6 +625,7 @@ if ($action === 'setup_admin') {
 "#;
 
     let mut cmd = safe_command("php");
+    let _ = apply_tenant_drop(&mut cmd, &path)?;
     cmd.args(["-r", php_script])
         .env("DP_SITE_DIR", &path)
         .env("DP_DB_NAME", &db_name)
@@ -729,10 +844,14 @@ pub async fn install(
     ensure_cli().await?;
     let path = site_path(domain)?;
 
-    // Ensure document root exists before wp-cli tries to write
+    // Ensure document root exists and is owned by www-data before dropped-privilege wp-cli writes to it.
     tokio::fs::create_dir_all(&path)
         .await
         .map_err(|e| format!("Failed to create site directory {path}: {e}"))?;
+    let _ = safe_command("chown")
+        .args(["-R", "www-data:www-data", &path])
+        .output()
+        .await;
 
     // Download WordPress core files
     wp(domain, &["core", "download", "--force"]).await?;
@@ -779,21 +898,25 @@ pub async fn install(
     // these two calls carry additional db-credential args wp_at_root's plain
     // `args: &[&str]` already accepts fine — kept separate only to avoid
     // widening this session's diff into a call-site migration).
+    let mut cfg_cmd = safe_command(WP_CLI);
+    let cfg_dropped = apply_tenant_drop(&mut cfg_cmd, &path)?;
+    cfg_cmd.args([
+        "config",
+        "create",
+        &format!("--dbname={db_name}"),
+        &format!("--dbuser={db_user}"),
+        &format!("--dbpass={db_pass}"),
+        &format!("--dbhost={db_host}"),
+        "--skip-plugins",
+        "--skip-themes",
+        &format!("--path={path}"),
+    ]);
+    if !cfg_dropped {
+        cfg_cmd.arg("--allow-root");
+    }
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(600),
-        safe_command(WP_CLI)
-            .args([
-                "config",
-                "create",
-                &format!("--dbname={db_name}"),
-                &format!("--dbuser={db_user}"),
-                &format!("--dbpass={db_pass}"),
-                &format!("--dbhost={db_host}"),
-                "--skip-plugins",
-                "--skip-themes",
-                "--allow-root",
-                &format!("--path={path}"),
-            ])
+        cfg_cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -811,22 +934,26 @@ pub async fn install(
     }
 
     // Install WordPress (--skip-plugins --skip-themes for safety)
+    let mut inst_cmd = safe_command(WP_CLI);
+    let inst_dropped = apply_tenant_drop(&mut inst_cmd, &path)?;
+    inst_cmd.args([
+        "core",
+        "install",
+        &format!("--url={url}"),
+        &format!("--title={title}"),
+        &format!("--admin_user={admin_user}"),
+        &format!("--admin_password={admin_pass}"),
+        &format!("--admin_email={admin_email}"),
+        "--skip-plugins",
+        "--skip-themes",
+        &format!("--path={path}"),
+    ]);
+    if !inst_dropped {
+        inst_cmd.arg("--allow-root");
+    }
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(600),
-        safe_command(WP_CLI)
-            .args([
-                "core",
-                "install",
-                &format!("--url={url}"),
-                &format!("--title={title}"),
-                &format!("--admin_user={admin_user}"),
-                &format!("--admin_password={admin_pass}"),
-                &format!("--admin_email={admin_email}"),
-                "--skip-plugins",
-                "--skip-themes",
-                "--allow-root",
-                &format!("--path={path}"),
-            ])
+        inst_cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -1113,19 +1240,24 @@ pub async fn health_check(domain: &str) -> bool {
         Ok(p) => p,
         Err(_) => return false,
     };
+    let mut cmd = safe_command(WP_CLI);
+    let dropped = match apply_tenant_drop(&mut cmd, &path) {
+        Ok(d) => d,
+        Err(_) => return false,
+    };
+    cmd.args([
+        "core",
+        "is-installed",
+        "--skip-plugins",
+        "--skip-themes",
+        &format!("--path={path}"),
+    ]);
+    if !dropped {
+        cmd.arg("--allow-root");
+    }
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        safe_command(WP_CLI)
-            .args([
-                "core",
-                "is-installed",
-                "--skip-plugins",
-                "--skip-themes",
-                "--allow-root",
-                &format!("--path={path}"),
-            ])
-            .kill_on_drop(true)
-            .output(),
+        cmd.kill_on_drop(true).output(),
     )
     .await;
 
@@ -1257,18 +1389,39 @@ pub async fn run_cli(domain: &str, command: &str) -> Result<(bool, String), Stri
             || lower.starts_with("--ssh")
             || lower.starts_with("--path")
             || lower.starts_with("--url")
+            || lower == "--export"
+            || lower.starts_with("--export=")
             || lower == "--allow-root"
         {
             return Err(format!("Flag '{}' is not permitted", part));
         }
     }
 
+    // Prevent arbitrary remote ZIP / file installation via `wp plugin install` or `wp theme install`.
+    if (subcmd == "plugin" || subcmd == "theme")
+        && parts.get(1).is_some_and(|a| a.eq_ignore_ascii_case("install"))
+    {
+        for target in &parts[2..] {
+            if target.starts_with('-') {
+                continue;
+            }
+            if !is_valid_wp_slug(target) {
+                return Err(format!(
+                    "Only WordPress.org plugin/theme slugs are permitted for install (rejected '{}')",
+                    target
+                ));
+            }
+        }
+    }
+
     ensure_cli().await?;
     let path = site_path(domain)?;
     let mut cmd = safe_command(WP_CLI);
-    cmd.args(&parts)
-        .arg("--allow-root")
-        .arg(format!("--path={path}"));
+    let dropped = apply_tenant_drop(&mut cmd, &path)?;
+    cmd.args(&parts).arg(format!("--path={path}"));
+    if !dropped {
+        cmd.arg("--allow-root");
+    }
 
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(120),
@@ -1398,8 +1551,8 @@ pub async fn toggle_feature(domain: &str, feature: &str, enabled: bool, params: 
             let val = if enabled { "true" } else { "false" };
             wp(domain, &["config", "set", "DISABLE_WP_CRON", val, "--raw"]).await?;
             let cron_marker = format!("# wp-cron-{domain}");
-            let cron_line = format!("* * * * * curl -s -k -L https://{domain}/wp-cron.php?doing_wp_cron >/dev/null 2>&1 {cron_marker}");
-            let current = crate::services::crontab::read_crontab().await.unwrap_or_default();
+            let cron_line = format!("* * * * * curl -sS -L https://{domain}/wp-cron.php?doing_wp_cron >/dev/null 2>&1 {cron_marker}");
+            let current = crate::services::crontab::read_crontab().await?;
             let filtered: Vec<&str> = current.lines().filter(|l| !l.trim_end().ends_with(&cron_marker)).collect();
             let mut new_crontab = filtered.join("\n");
             if !new_crontab.ends_with('\n') && !new_crontab.is_empty() {
@@ -1433,19 +1586,36 @@ pub async fn toggle_feature(domain: &str, feature: &str, enabled: bool, params: 
             let legacy_htpasswd = format!("/var/www/{domain}/.htpasswd");
 
             if enabled {
-                let user = params.as_ref().and_then(|p| p.get("user")).and_then(|v| v.as_str()).unwrap_or("admin");
-                let pass = params.as_ref().and_then(|p| p.get("pass")).and_then(|v| v.as_str()).unwrap_or("admin");
-                let out = safe_command("openssl")
-                    .args(["passwd", "-apr1", pass])
-                    .output()
-                    .await
-                    .map_err(|e| format!("Password hash failed: {e}"))?;
-                let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let user = params
+                    .as_ref()
+                    .and_then(|p| p.get("user"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("admin");
+                if !is_valid_htpasswd_user(user) {
+                    return Err("Invalid username: only alphanumeric, '.', '_', '-' (1-64 chars) allowed".into());
+                }
+                let pass = params
+                    .as_ref()
+                    .and_then(|p| p.get("pass"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if pass.is_empty() {
+                    return Err("Password is required when enabling password protection".into());
+                }
+                let hash = hash_htpasswd_password(pass)?;
                 let line = format!("{user}:{hash}\n");
                 std::fs::write(&htpasswd_file, &line).map_err(|e| format!("Failed to write {htpasswd_file}: {e}"))?;
-                let _ = safe_command("chmod").args(["644", &htpasswd_file]).output().await;
-                std::fs::write(&legacy_htpasswd, &line).ok();
-                let _ = safe_command("chmod").args(["644", &legacy_htpasswd]).output().await;
+                let chgrp_ok = safe_command("chgrp")
+                    .args(["www-data", &htpasswd_file])
+                    .output()
+                    .await
+                    .is_ok_and(|o| o.status.success());
+                if !chgrp_ok {
+                    let _ = safe_command("chgrp").args(["nginx", &htpasswd_file]).output().await;
+                }
+                let _ = safe_command("chmod").args(["640", &htpasswd_file]).output().await;
+                let _ = std::fs::remove_file(&legacy_htpasswd);
 
                 // Write the nginx auth file
                 let auth_content = format!(
@@ -1694,13 +1864,30 @@ pub async fn copy_data(
     }
 
     if copy_db {
-        let dump_file = format!("/tmp/wp_copy_{src_domain}.sql");
-        wp(src_domain, &["db", "export", &dump_file]).await
-            .map_err(|e| format!("Database export failed: {e}"))?;
-        wp(dst_domain, &["db", "import", &dump_file]).await
-            .map_err(|e| format!("Database import failed: {e}"))?;
+        std::fs::create_dir_all(WP_PRIVATE_TMP)
+            .map_err(|e| format!("Failed to create private WP temp dir: {e}"))?;
+        let _ = safe_command("chown")
+            .args(["www-data:www-data", WP_PRIVATE_TMP])
+            .output()
+            .await;
+        let _ = safe_command("chmod")
+            .args(["700", WP_PRIVATE_TMP])
+            .output()
+            .await;
+
+        let dump_file = format!("{WP_PRIVATE_TMP}/wp_copy_{}.sql", uuid::Uuid::new_v4().simple());
+        let export_res = wp(src_domain, &["db", "export", &dump_file]).await;
+        if let Err(e) = export_res {
+            let _ = std::fs::remove_file(&dump_file);
+            return Err(format!("Database export failed: {e}"));
+        }
+        let _ = safe_command("chmod").args(["600", &dump_file]).output().await;
+
+        let import_res = wp(dst_domain, &["db", "import", &dump_file]).await;
         let _ = std::fs::remove_file(&dump_file);
-        let _ = wp(dst_domain, &["search-replace", src_domain, dst_domain, "--all-tables"]).await;
+        import_res.map_err(|e| format!("Database import failed: {e}"))?;
+
+        let _ = wp(dst_domain, &["search-replace", "--all-tables", "--", src_domain, dst_domain]).await;
         messages.push("Database imported and domain migrated");
     }
 
