@@ -8,7 +8,48 @@ import {
   useMemo,
   useRef,
 } from "react";
-import { ApiError } from "../api";
+import { ApiError, withDesktopToken } from "../api";
+import { useOptionalAuth } from "./AuthContext";
+
+export type LiveNotificationEvent = Record<string, unknown> & {
+  id?: string;
+  title?: string;
+  message?: string;
+  severity?: string;
+  category?: string;
+  action?: string;
+  target_type?: string;
+  target_name?: string;
+  details?: string;
+  link?: string | null;
+  read_at?: string | null;
+  created_at?: string;
+};
+
+type StreamListener = (event: LiveNotificationEvent) => void;
+const streamListeners = new Set<StreamListener>();
+
+/**
+ * Subscribe to the single shared `/api/notifications/stream` SSE connection owned by
+ * `NotificationProvider`. Returns an unsubscribe callback.
+ */
+export function subscribeNotificationStream(listener: StreamListener): () => void {
+  streamListeners.add(listener);
+  return () => {
+    streamListeners.delete(listener);
+  };
+}
+
+/** Dispatch a parsed SSE payload to all registered listeners (exported for unit testing). */
+export function emitNotificationStreamEvent(payload: LiveNotificationEvent): void {
+  for (const listener of Array.from(streamListeners)) {
+    try {
+      listener(payload);
+    } catch {
+      // Isolate listener failures so other subscribers still receive live updates
+    }
+  }
+}
 
 export type NotificationType = "success" | "error" | "warn" | "info";
 
@@ -462,8 +503,12 @@ export function coalesceNotificationList(
   }
 
   const initialLogs = buildInitialLogs(now, message, details, meta);
+  const randSuffix =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID().slice(0, 8)
+      : `${now.toString(36)}-${prev.length}`;
   const next: GlobalNotification = {
-    id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    id: `${now.toString(36)}-${randSuffix}`,
     type,
     message,
     title,
@@ -483,6 +528,8 @@ export function coalesceNotificationList(
 
 export function NotificationProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<GlobalNotification[]>([]);
+  const auth = useOptionalAuth();
+  const isAuthed = Boolean(auth?.user);
 
   const pushNotification = useCallback(
     (
@@ -500,6 +547,54 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     },
     []
   );
+
+  // Singleton SSE stream for `/api/notifications/stream` shared across the entire app
+  // (bell badge, Notifications page, and live toast banners all consume this one connection).
+  useEffect(() => {
+    if (!isAuthed || typeof EventSource === "undefined") return;
+    const es = new EventSource(withDesktopToken("/api/notifications/stream"));
+    es.onmessage = (event) => {
+      if (!event?.data || event.data === "keepalive") return;
+      let payload: LiveNotificationEvent;
+      try {
+        payload = JSON.parse(event.data) as LiveNotificationEvent;
+      } catch {
+        return;
+      }
+      emitNotificationStreamEvent(payload);
+
+      if (!payload.message && !payload.title) return;
+      const sev = (payload.severity || "info").toLowerCase();
+      const type: NotificationType =
+        sev === "critical" || sev === "error" || sev === "danger"
+          ? "error"
+          : sev === "warning" || sev === "warn"
+          ? "warn"
+          : sev === "success" || sev === "ok"
+          ? "success"
+          : "info";
+
+      pushNotification(
+        type,
+        payload.message || payload.title || "Notification received",
+        payload.title || undefined,
+        payload.details || undefined,
+        {
+          source: "live-sse",
+          live: true,
+          category: payload.category || payload.target_type || undefined,
+          target: payload.target_name || undefined,
+          code: payload.action || undefined,
+          timestamp: payload.created_at || new Date().toISOString(),
+          eventId: payload.id || undefined,
+        },
+      );
+    };
+    es.onerror = () => {
+      // Browser auto-reconnects EventSource on transient network errors
+    };
+    return () => es.close();
+  }, [isAuthed, pushNotification]);
 
   // Handle custom window events
   useEffect(() => {

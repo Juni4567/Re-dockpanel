@@ -8,7 +8,10 @@ import { BrandingProvider } from "./context/BrandingContext";
 import { NotificationProvider } from "./context/NotificationContext";
 import LayoutShell from "./components/LayoutShell";
 import RequireRole from "./components/RequireRole";
+import { installGlobalErrorLogger, logger } from "./utils/logger";
 import "./index.css";
+
+installGlobalErrorLogger();
 
 // Theme + layout attributes. This is a `<script type="module">` (index.html), so
 // it is DEFERRED — public/theme-init.js, a render-blocking classic script, has
@@ -63,6 +66,9 @@ class ChunkErrorBoundary extends Component<{ children: ReactNode }, { hasError: 
   }
   static getDerivedStateFromError() {
     return { hasError: true };
+  }
+  componentDidCatch(error: Error, info: { componentStack?: string | null }) {
+    logger.error("React boundary error:", error, info.componentStack ?? "");
   }
   render() {
     if (this.state.hasError) {

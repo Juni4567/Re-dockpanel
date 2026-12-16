@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { api, withDesktopToken } from "../api";
+import { api } from "../api";
 import { timeAgo, formatDate } from "../utils/format";
 import { NOTIF_CHANGE_EVENT } from "../hooks/useLayoutState";
+import { subscribeNotificationStream } from "../context/NotificationContext";
 
 interface Notification {
   id: string;
@@ -122,20 +123,10 @@ export default function Notifications() {
     loadSummary();
   }, [load, loadSummary]);
 
-  // Live arrival. The bell has been on this stream since the notification
-  // centre shipped; this page never was, so a notification that arrived while
-  // you were reading the list stayed invisible until you reloaded — on the one
-  // screen whose entire purpose is to show you what just happened. The server
-  // now sends the whole row, so a new one can simply be prepended.
+  // Live arrival via the singleton `/api/notifications/stream` SSE owned by NotificationProvider.
   useEffect(() => {
-    const es = new EventSource(withDesktopToken("/api/notifications/stream"));
-    es.onmessage = (e) => {
-      let incoming: Notification;
-      try {
-        incoming = JSON.parse(e.data) as Notification;
-      } catch {
-        return; // keepalive text, or a payload from an older API — ignore it
-      }
+    return subscribeNotificationStream((raw) => {
+      const incoming = raw as unknown as Notification;
       if (!incoming?.id) return;
       const { unreadOnly, category } = filters.current;
       if (category && incoming.category !== category) return;
@@ -146,8 +137,7 @@ export default function Notifications() {
       setSummary((prev) =>
         prev ? { ...prev, total: prev.total + 1, unread: prev.unread + 1 } : prev
       );
-    };
-    return () => es.close();
+    });
   }, []);
 
   const loadMore = () => {

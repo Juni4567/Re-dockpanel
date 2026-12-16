@@ -97,9 +97,9 @@
 ---
 
 ## Milestone 7: Unified Logging & Observability Pipeline (Cloud + Desktop + Frontend)
-**Status:** Pending
+**Status:** In Progress
 
-- [ ] **Frontend:** Single singleton `/api/notifications/stream` inside `NotificationContext.tsx`; unify `utils/logger.ts` to forward production Desktop errors to IPC with correlation IDs.
+- [x] **Frontend:** Single singleton `/api/notifications/stream` inside `NotificationContext.tsx`; unify `utils/logger.ts` to forward production Desktop errors to IPC with correlation IDs.
 - [ ] **Desktop Rust:** Create `desktop/dockpanel-app/src/logging.rs` consolidating all 9 sinks under `<config_dir>/logs/` (fixing CWD panic writes), universal size-rotating log writer (`rename .log → .log.1`), unified `[RFC3339-UTC] [LEVEL] [component]` format, replace all 7 `eprintln!`s, remove dead global `php_errors.log`, unify `known_log_files` + `cleanup.rs` registry.
 - [ ] **Cloud Backend:** Unify `activity::log_activity` + `security_hardening::audit_log` behind `services/audit.rs` (`audit::record`, deleting 103 duplicate pairs + adding retention for `/var/lib/dockpanel/audit/audit-*.log`); move `backup_storage` 1,440/day metrics out of `system_logs`; clarify `Logs.tsx` "Activity" vs "Security Audit" tabs.
 

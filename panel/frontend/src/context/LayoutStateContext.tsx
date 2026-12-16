@@ -8,10 +8,11 @@ import {
   type ReactNode,
 } from "react";
 import { useAuth } from "./AuthContext";
-import { api, withDesktopToken } from "../api";
+import { api } from "../api";
 import { navGroups, isNavVisible, type NavGroup } from "../data/navItems";
 import { isDesktopApp, isServerOnlyPath } from "../utils/desktop";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+import { subscribeNotificationStream } from "./NotificationContext";
 
 const themeOrder = ["terminal", "midnight", "ember", "arctic", "clean", "clean-dark"] as const;
 
@@ -148,68 +149,15 @@ export function LayoutStateProvider({
   // Visibility-aware 60s fallback poll (pauses when tab is hidden)
   useVisibilityInterval(() => fetchCounts(), isAuthed ? 60_000 : null);
 
-  // Single SSE connection shared across the entire layout chrome
+  // Subscribe to the singleton notification SSE stream owned by NotificationProvider
   useEffect(() => {
     if (!isAuthed) return;
-    const es = new EventSource(withDesktopToken("/api/notifications/stream"));
-    es.onmessage = (event) => {
+    return subscribeNotificationStream(() => {
       api
         .get<{ count: number }>("/notifications/unread-count")
         .then((d) => setNotifCount(d.count))
         .catch(() => {});
-
-      if (!event?.data || event.data === "keepalive") return;
-      try {
-        const payload = JSON.parse(event.data) as {
-          id?: string;
-          title?: string;
-          message?: string;
-          severity?: string;
-          category?: string;
-          action?: string;
-          target_type?: string;
-          target_name?: string;
-          details?: string;
-          created_at?: string;
-        };
-        if (!payload.message && !payload.title) return;
-        const sev = (payload.severity || "info").toLowerCase();
-        const type =
-          sev === "critical" || sev === "error" || sev === "danger"
-            ? "error"
-            : sev === "warning" || sev === "warn"
-            ? "warn"
-            : sev === "success" || sev === "ok"
-            ? "success"
-            : "info";
-
-        window.dispatchEvent(
-          new CustomEvent("dp:global-notify", {
-            detail: {
-              type,
-              message: payload.message || payload.title || "Notification received",
-              title: payload.title || undefined,
-              details: payload.details || undefined,
-              meta: {
-                source: "live-sse",
-                live: true,
-                category: payload.category || payload.target_type || undefined,
-                target: payload.target_name || undefined,
-                code: payload.action || undefined,
-                timestamp: payload.created_at || new Date().toISOString(),
-                eventId: payload.id || undefined,
-              },
-            },
-          })
-        );
-      } catch {
-        // Ignore malformed/non-JSON SSE frames
-      }
-    };
-    es.onerror = () => {
-      // Browser auto-reconnects EventSource on error
-    };
-    return () => es.close();
+    });
   }, [isAuthed]);
 
   // Health check polling (admins only, visibility-aware 30s)
