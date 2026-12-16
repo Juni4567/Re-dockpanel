@@ -1163,7 +1163,35 @@ mod tests {
             .await
             .unwrap();
         let summary: serde_json::Value = serde_json::from_str(&summary_text).unwrap();
-        assert_eq!(summary["score"], 100);
+        let health_score = summary["score"].as_u64().unwrap();
+        assert!(health_score > 0 && health_score <= 100);
+        assert!(summary["checks"].as_array().map(|a| a.len() == 4).unwrap_or(false));
+
+        // 3b. Website Settings Score + 1-click optimization
+        let settings_score_text = client
+            .get(format!("{}/sites/{}/settings-score", base, id))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let settings_score: serde_json::Value = serde_json::from_str(&settings_score_text).unwrap();
+        assert!(settings_score["score"].as_u64().is_some());
+        assert!(settings_score["checks"].as_array().map(|a| a.len() == 6).unwrap_or(false));
+
+        let fix_text = client
+            .post(format!("{}/sites/{}/settings-score/fix", base, id))
+            .header("content-type", "application/json")
+            .body(serde_json::json!({ "action": "enable_backup_schedule" }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let fix_json: serde_json::Value = serde_json::from_str(&fix_text).unwrap();
+        assert!(fix_json["score"].as_u64().unwrap() >= settings_score["score"].as_u64().unwrap());
 
         // 4. WordPress 1-click install (even with duplicate aliases) + features + toolkit list
         let wp_res = client

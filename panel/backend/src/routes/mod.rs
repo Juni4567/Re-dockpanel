@@ -1555,6 +1555,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/sites/{id}/php-errors", get(sites::php_errors))
         .route("/api/sites/{id}/health", get(sites::health_check))
         .route("/api/sites/{id}/health-summary", get(sites::health_summary))
+        .route("/api/sites/{id}/settings-score", get(sites::settings_score))
+        .route("/api/sites/{id}/settings-score/fix", post(sites::settings_score_fix))
         // Site Cloning
         .route("/api/sites/{id}/clone", post(sites::clone_site))
         // Custom SSL Upload

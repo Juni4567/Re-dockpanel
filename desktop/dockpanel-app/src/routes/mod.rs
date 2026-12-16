@@ -184,6 +184,8 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/provision-log", get(site_provision_log_handler))
         .route("/sites/{id}/health", get(site_health_handler))
         .route("/sites/{id}/health-summary", get(site_health_summary_handler))
+        .route("/sites/{id}/settings-score", get(site_settings_score_handler))
+        .route("/sites/{id}/settings-score/fix", post(site_settings_score_fix_handler))
         .route("/sites/{id}/toggle", put(toggle_site_handler))
         .route("/sites/{id}/domain", put(rename_site_handler))
         .route("/sites/{id}/clone-preview", get(clone_site_preview_handler))

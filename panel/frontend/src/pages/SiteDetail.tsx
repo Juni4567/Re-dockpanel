@@ -8,6 +8,10 @@ import PhpVersionPicker from "../components/PhpVersionPicker";
 import ConfirmDialog from "../components/ConfirmDialog";
 import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
 import { MetricInfoTip } from "../components/FieldHelp";
+import SiteHealthGaugeCard, {
+  type SiteHealthSummaryData,
+  type SiteSettingsScoreData,
+} from "../components/SiteHealthGaugeCard";
 import type { CloneSiteResponse } from "../components/CloneSiteModal";
 import DesktopSiteActions from "../components/DesktopSiteActions";
 import SiteTunnelCard from "../components/SiteTunnelCard";
@@ -215,15 +219,12 @@ export default function SiteDetail() {
   const [statsLoading, setStatsLoading] = useState(false);
   const [showStats, setShowStats] = useState(false);
 
-  // Health Check
+  // Health Check & Website Settings Score
   const [health, setHealth] = useState<{ healthy: boolean; status: number; response_time_ms: number } | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
-  const [healthSummary, setHealthSummary] = useState<{
-    ssl_status: { enabled: boolean; days_until_expiry: number | null };
-    backup_freshness: { last_backup: string | null; hours_since: number | null };
-    uptime: { status: string | null; response_time_ms: number | null; monitor_enabled: boolean };
-    score: number;
-  } | null>(null);
+  const [healthSummary, setHealthSummary] = useState<SiteHealthSummaryData | null>(null);
+  const [settingsScore, setSettingsScore] = useState<SiteSettingsScoreData | null>(null);
+  const [fixingSettingAction, setFixingSettingAction] = useState<string | null>(null);
 
   // Site Cloning
   const [cloneMsg, setCloneMsg] = useState("");
@@ -704,20 +705,80 @@ export default function SiteDetail() {
     loadSslProvenance();
   }, [site?.ssl_enabled, site?.domain, loadSslProvenance]);
 
-  // Composite score augmenting the plain up/down Health Check button above —
-  // computed server-side from SSL expiry + backup freshness + monitor uptime,
-  // not a replacement for the on-demand check.
-  useEffect(() => {
+  const loadScores = useCallback(() => {
+    if (!id) return;
     api
-      .get<{
-        ssl_status: { enabled: boolean; days_until_expiry: number | null };
-        backup_freshness: { last_backup: string | null; hours_since: number | null };
-        uptime: { status: string | null; response_time_ms: number | null; monitor_enabled: boolean };
-        score: number;
-      }>(`/sites/${id}/health-summary`)
+      .get<SiteHealthSummaryData>(`/sites/${id}/health-summary`)
       .then(setHealthSummary)
       .catch(() => setHealthSummary(null));
+    api
+      .get<SiteSettingsScoreData>(`/sites/${id}/settings-score`)
+      .then(setSettingsScore)
+      .catch(() => setSettingsScore(null));
   }, [id]);
+
+  useEffect(() => {
+    loadScores();
+  }, [loadScores]);
+
+  const handleFixSiteSetting = async (action: string) => {
+    if (!id) return;
+    if (action === "start_site" && desktop && site) {
+      setFixingSettingAction(action);
+      try {
+        await api.post(`/sites/${id}/start`, {});
+        fetchSite();
+        loadScores();
+      } catch (e) {
+        showGlobalNotification("error", e instanceof Error ? e.message : "Failed to start site", "Site Start Failed");
+      } finally {
+        setFixingSettingAction(null);
+      }
+      return;
+    }
+    if (action === "provision_ssl" && !desktop) {
+      await handleProvisionSSL();
+      loadScores();
+      return;
+    }
+    setFixingSettingAction(action);
+    try {
+      const res = await api.post<{
+        ok?: boolean;
+        applied?: string[];
+        warnings?: string[];
+        score?: number;
+        grade?: string;
+        failing_count?: number;
+        checks?: SiteSettingsScoreData["checks"];
+      }>(`/sites/${id}/settings-score/fix`, { action });
+      if (Array.isArray(res?.checks) && typeof res.score === "number") {
+        setSettingsScore({
+          score: res.score,
+          grade: res.grade,
+          failing_count: res.failing_count,
+          checks: res.checks,
+        });
+      }
+      if (res?.applied && res.applied.length > 0) {
+        showGlobalNotification(
+          "success",
+          res.applied.join(" · "),
+          "Site Settings Optimized",
+          res.warnings && res.warnings.length > 0 ? res.warnings.join("\n") : undefined,
+          { category: "site", target: site?.domain }
+        );
+      } else if (res?.warnings && res.warnings.length > 0) {
+        showGlobalNotification("warn", res.warnings[0], "Manual Step Needed", res.warnings.join("\n"));
+      }
+      fetchSite();
+      loadScores();
+    } catch (e) {
+      showGlobalNotification("error", e instanceof Error ? e.message : "Optimization failed", "Settings Fix Failed");
+    } finally {
+      setFixingSettingAction(null);
+    }
+  };
 
   const fetchSite = useCallback(() => {
     if (!id) return;
@@ -941,6 +1002,28 @@ export default function SiteDetail() {
             ]}
             ctaLabel="Create Backup"
             ctaTo={`/sites/${id}/backups`}
+          />
+        </span>
+      )}
+      {settingsScore && (
+        <span
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-mono ${
+            settingsScore.score >= 85
+              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+              : settingsScore.score >= 60
+                ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                : "bg-danger-500/10 border-danger-500/30 text-danger-300"
+          }`}
+        >
+          Config {settingsScore.score}
+          <MetricInfoTip
+            label="Website Settings Score (0–100)"
+            description="Measures PHP currency, memory & upload limits, HTTPS, Xdebug/caching overhead, and backup schedules."
+            items={settingsScore.checks.map((c) => `${c.passed ? "✓" : "!"} ${c.label}: ${c.points}/${c.max_points} pts`)}
+            ctaLabel={settingsScore.score < 100 ? "Fix All Settings" : "Open Config"}
+            onCtaClick={() =>
+              settingsScore.score < 100 ? void handleFixSiteSetting("fix_all") : selectSiteTab("config")
+            }
           />
         </span>
       )}
@@ -1737,110 +1820,30 @@ export default function SiteDetail() {
           </div>
         </div>
 
-        {/* Right Column (5/12): Site Health & Diagnostics + Desktop Dev Tools */}
+        {/* Right Column (5/12): Dual Health & Settings Score Gauges + Desktop Dev Tools */}
         <div className="xl:col-span-5 space-y-5">
-          {/* Site Health & Diagnostics Card */}
-          <div className="bg-dark-800/80 rounded-xl border border-dark-600/80 overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-dark-700 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h2 className="text-xs font-semibold text-dark-200 uppercase font-mono tracking-wider">
-                  Health &amp; Diagnostics
-                </h2>
-                <MetricInfoTip
-                  label="How Site Health is Calculated"
-                  description="Evaluates live HTTP reachability, SSL certificate validity, backup recency, and runtime configuration."
-                  items={[
-                    "Reachability: Live HTTP response & latency check.",
-                    "SSL: Active certificate and days remaining before expiry.",
-                    "Backup Freshness: Hours since the most recent snapshot.",
-                  ]}
-                  ctaLabel="Inspect Logs"
-                  onCtaClick={() => selectSiteTab("logs")}
-                />
-              </div>
-              <button
-                disabled={checkingHealth}
-                onClick={async () => {
-                  setCheckingHealth(true);
-                  try {
-                    const data = await api.get<{ healthy: boolean; status: number; response_time_ms: number }>(`/sites/${id}/health`);
-                    setHealth(data);
-                  } catch {
-                    setHealth({ healthy: false, status: 0, response_time_ms: 0 });
-                  } finally {
-                    setCheckingHealth(false);
-                  }
-                }}
-                className="px-2.5 py-1 bg-dark-700 text-dark-100 rounded-md text-xs font-medium hover:bg-dark-600 disabled:opacity-50 transition-colors"
-              >
-                {checkingHealth ? "Probing..." : "Run Probe"}
-              </button>
-            </div>
-            <div className="p-5 space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="bg-dark-900/60 border border-dark-700/70 rounded-lg p-3">
-                  <span className="text-[11px] font-mono uppercase text-dark-400 block">Health Score</span>
-                  <div className="flex items-baseline gap-1.5 mt-1">
-                    <span className={`text-2xl font-bold font-mono ${
-                      !healthSummary
-                        ? "text-dark-300"
-                        : healthSummary.score >= 80
-                          ? "text-emerald-400"
-                          : healthSummary.score >= 50
-                            ? "text-warn-400"
-                            : "text-danger-400"
-                    }`}>
-                      {healthSummary ? healthSummary.score : "—"}
-                    </span>
-                    <span className="text-xs font-mono text-dark-400">/ 100</span>
-                  </div>
-                </div>
-                <div className="bg-dark-900/60 border border-dark-700/70 rounded-lg p-3">
-                  <span className="text-[11px] font-mono uppercase text-dark-400 block">HTTP Probe</span>
-                  <div className="mt-1">
-                    {health ? (
-                      <span className={`text-sm font-mono font-semibold ${health.healthy ? "text-emerald-400" : "text-danger-400"}`}>
-                        {health.status > 0 ? `HTTP ${health.status}` : "Unreachable"} · {health.response_time_ms}ms
-                      </span>
-                    ) : healthSummary?.uptime.response_time_ms != null ? (
-                      <span className="text-sm font-mono font-semibold text-dark-100">
-                        {healthSummary.uptime.status || "up"} · {healthSummary.uptime.response_time_ms}ms
-                      </span>
-                    ) : (
-                      <span className="text-xs text-dark-400">Click Run Probe</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="divide-y divide-dark-700/70 text-xs">
-                <div className="py-2 flex items-center justify-between gap-2">
-                  <span className="text-dark-300">HTTPS Certificate</span>
-                  <span className={healthSummary?.ssl_status.enabled ? "text-emerald-400 font-mono" : "text-warn-400 font-mono"}>
-                    {healthSummary?.ssl_status.enabled
-                      ? healthSummary.ssl_status.days_until_expiry != null
-                        ? `Valid (${healthSummary.ssl_status.days_until_expiry}d left)`
-                        : "Active"
-                      : "Not enabled"}
-                  </span>
-                </div>
-                <div className="py-2 flex items-center justify-between gap-2">
-                  <span className="text-dark-300">Latest Backup</span>
-                  <span className="font-mono text-dark-200">
-                    {healthSummary?.backup_freshness.hours_since != null
-                      ? `${healthSummary.backup_freshness.hours_since}h ago`
-                      : <Link to={`/sites/${id}/backups`} className="text-rust-400 hover:underline">Create first backup →</Link>}
-                  </span>
-                </div>
-                <div className="py-2 flex items-center justify-between gap-2">
-                  <span className="text-dark-300">PHP Memory / Upload</span>
-                  <span className="font-mono text-dark-200">
-                    {site.php_memory_mb}MB / {site.max_upload_mb}MB
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
+          <SiteHealthGaugeCard
+            siteId={id!}
+            healthSummary={healthSummary}
+            settingsScore={settingsScore}
+            liveProbe={health}
+            probing={checkingHealth}
+            fixingAction={fixingSettingAction}
+            onRunProbe={async () => {
+              setCheckingHealth(true);
+              try {
+                const data = await api.get<{ healthy: boolean; status: number; response_time_ms: number }>(`/sites/${id}/health`);
+                setHealth(data);
+                loadScores();
+              } catch {
+                setHealth({ healthy: false, status: 0, response_time_ms: 0 });
+              } finally {
+                setCheckingHealth(false);
+              }
+            }}
+            onFixSetting={(action) => void handleFixSiteSetting(action)}
+            onNavigateTab={(tab) => selectSiteTab(tab)}
+          />
 
           {/* Desktop Live Preview Tunnel & Dev Tools cleanly paired in right Bento column */}
           {desktop && site && (

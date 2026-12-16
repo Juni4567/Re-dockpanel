@@ -2944,6 +2944,74 @@ pub async fn health_summary(
 
     score = score.max(0);
 
+    let ssl_points: i32 = if !ssl_enabled {
+        0
+    } else if let Some(days) = ssl_days_until_expiry {
+        if days < 0 { 0 } else if days < 7 { 10 } else if days < 30 { 20 } else { 25 }
+    } else {
+        25
+    };
+    let backup_points: i32 = match backup_hours_since {
+        None => 0,
+        Some(h) if h > 48 => 10,
+        Some(h) if h > 24 => 20,
+        _ => 30,
+    };
+    let uptime_points: i32 = (score - ssl_points - backup_points).clamp(0, 45);
+    let checks = vec![
+        serde_json::json!({
+            "id": "ssl",
+            "label": "HTTPS / SSL Certificate",
+            "category": "health",
+            "passed": ssl_points == 25,
+            "points": ssl_points,
+            "max_points": 25,
+            "detail": if !ssl_enabled {
+                "SSL certificate is not configured.".to_string()
+            } else if let Some(days) = ssl_days_until_expiry {
+                if days < 0 {
+                    "SSL certificate has expired — renew immediately.".to_string()
+                } else {
+                    format!("Certificate active ({days} days remaining).")
+                }
+            } else {
+                "HTTPS certificate active.".to_string()
+            },
+            "fix_action": if ssl_points == 25 { serde_json::Value::Null } else { serde_json::json!("provision_ssl") },
+            "fix_label": if ssl_points == 25 { serde_json::Value::Null } else { serde_json::json!("Secure Site") },
+        }),
+        serde_json::json!({
+            "id": "backup",
+            "label": "Backup Freshness",
+            "category": "health",
+            "passed": backup_points == 30,
+            "points": backup_points,
+            "max_points": 30,
+            "detail": match backup_hours_since {
+                None => "No backups recorded yet for this site.".to_string(),
+                Some(h) if h <= 24 => format!("Fresh backup taken {h}h ago."),
+                Some(h) => format!("Last backup was {h}h ago — consider refreshing."),
+            },
+            "fix_action": if backup_points == 30 { serde_json::Value::Null } else { serde_json::json!("open_backups") },
+            "fix_label": if backup_points == 30 { serde_json::Value::Null } else { serde_json::json!("Open Backups") },
+        }),
+        serde_json::json!({
+            "id": "uptime",
+            "label": "Uptime & Latency",
+            "category": "health",
+            "passed": uptime_points >= 40,
+            "points": uptime_points,
+            "max_points": 45,
+            "detail": match (&monitor_status, response_time, monitor_enabled) {
+                (Some(st), Some(rt), true) => format!("Monitor status: {st} ({rt}ms)."),
+                (Some(st), None, true) => format!("Monitor status: {st}."),
+                _ => "No active uptime monitor configured for this site.".to_string(),
+            },
+            "fix_action": if monitor_enabled { serde_json::Value::Null } else { serde_json::json!("open_monitors") },
+            "fix_label": if monitor_enabled { serde_json::Value::Null } else { serde_json::json!("Configure Monitor") },
+        }),
+    ];
+
     Ok(Json(serde_json::json!({
         "domain": domain,
         "ssl_status": {
@@ -2960,7 +3028,261 @@ pub async fn health_summary(
             "monitor_enabled": monitor_enabled,
         },
         "score": score,
+        "checks": checks,
     })))
+}
+
+/// GET /api/sites/{id}/settings-score — Itemized Website Settings & Server Configuration Score (0-100).
+pub async fn settings_score(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let db = &state.db;
+    let row: Option<(
+        String,
+        String,
+        Option<String>,
+        i32,
+        i32,
+        bool,
+        bool,
+        bool,
+        bool,
+        Option<String>,
+    )> = sqlx::query_as(&format!(
+        "SELECT s.domain, s.runtime, s.php_version, s.php_memory_mb, s.max_upload_mb, \
+         s.ssl_enabled, s.fastcgi_cache, s.redis_cache, s.waf_enabled, s.csp_policy \
+         FROM sites s WHERE {}",
+        crate::helpers::SITE_CALLER_PREDICATE
+    ))
+    .bind(id)
+    .bind(claims.sub)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| internal_error("settings score", e))?;
+
+    let (
+        domain,
+        runtime,
+        php_version,
+        php_memory_mb,
+        max_upload_mb,
+        ssl_enabled,
+        fastcgi_cache,
+        redis_cache,
+        waf_enabled,
+        csp_policy,
+    ) = row.ok_or_else(|| err(StatusCode::NOT_FOUND, "Site not found"))?;
+
+    let has_schedule: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM backup_schedules WHERE site_id = $1 AND enabled = true)",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .unwrap_or(false);
+
+    let is_php = runtime == "php";
+    let php_ver = php_version.as_deref().unwrap_or("8.3");
+    let php_supported = !is_php || {
+        let mut parts = php_ver.trim().split('.');
+        let maj: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let min: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        (maj, min) >= (8, 2)
+    };
+    let mem_ok = !is_php || php_memory_mb >= 256;
+    let upload_ok = max_upload_mb >= 64;
+    let cache_or_sec = if is_php {
+        fastcgi_cache || redis_cache || waf_enabled
+    } else {
+        waf_enabled || csp_policy.as_deref().map(|c| !c.trim().is_empty()).unwrap_or(false)
+    };
+
+    let checks = vec![
+        serde_json::json!({
+            "id": "php_version",
+            "label": "PHP Runtime Currency",
+            "category": "runtime",
+            "passed": php_supported,
+            "points": if php_supported { 20 } else { 5 },
+            "max_points": 20,
+            "detail": if !is_php {
+                format!("Using {runtime} runtime.")
+            } else if php_supported {
+                format!("Running actively supported PHP {php_ver}.")
+            } else {
+                format!("PHP {php_ver} is End-of-Life — upgrade to PHP 8.2+.")
+            },
+            "fix_action": if php_supported { serde_json::Value::Null } else { serde_json::json!("open_config") },
+            "fix_label": if php_supported { serde_json::Value::Null } else { serde_json::json!("Upgrade PHP") },
+        }),
+        serde_json::json!({
+            "id": "php_memory",
+            "label": "PHP Memory Limit",
+            "category": "performance",
+            "passed": mem_ok,
+            "points": if mem_ok { 20 } else if php_memory_mb >= 128 { 10 } else { 0 },
+            "max_points": 20,
+            "detail": if !is_php {
+                "Not applicable for non-PHP runtime.".to_string()
+            } else if mem_ok {
+                format!("PHP memory_limit is {php_memory_mb}MB.")
+            } else {
+                format!("PHP memory_limit is {php_memory_mb}MB — recommend >= 256MB.")
+            },
+            "fix_action": if mem_ok { serde_json::Value::Null } else { serde_json::json!("raise_memory") },
+            "fix_label": if mem_ok { serde_json::Value::Null } else { serde_json::json!("Set 256MB") },
+        }),
+        serde_json::json!({
+            "id": "upload_limit",
+            "label": "Upload & POST Limit",
+            "category": "runtime",
+            "passed": upload_ok,
+            "points": if upload_ok { 15 } else if max_upload_mb >= 32 { 8 } else { 0 },
+            "max_points": 15,
+            "detail": if upload_ok {
+                format!("Max upload limit is {max_upload_mb}MB.")
+            } else {
+                format!("Max upload limit is {max_upload_mb}MB — recommend >= 64MB.")
+            },
+            "fix_action": if upload_ok { serde_json::Value::Null } else { serde_json::json!("raise_upload") },
+            "fix_label": if upload_ok { serde_json::Value::Null } else { serde_json::json!("Set 64MB") },
+        }),
+        serde_json::json!({
+            "id": "https_enabled",
+            "label": "HTTPS / SSL Enabled",
+            "category": "security",
+            "passed": ssl_enabled,
+            "points": if ssl_enabled { 20 } else { 0 },
+            "max_points": 20,
+            "detail": if ssl_enabled {
+                format!("HTTPS is active for {domain}.")
+            } else {
+                "Site serves plain HTTP — enable Let's Encrypt SSL.".to_string()
+            },
+            "fix_action": if ssl_enabled { serde_json::Value::Null } else { serde_json::json!("provision_ssl") },
+            "fix_label": if ssl_enabled { serde_json::Value::Null } else { serde_json::json!("Secure Site") },
+        }),
+        serde_json::json!({
+            "id": "caching_security",
+            "label": "Caching & Hardening",
+            "category": "security",
+            "passed": cache_or_sec,
+            "points": if cache_or_sec { 15 } else { 0 },
+            "max_points": 15,
+            "detail": if cache_or_sec {
+                "Page caching, WAF, or CSP security headers are configured.".to_string()
+            } else {
+                "Enable FastCGI/Redis cache or WAF/CSP headers for production resilience.".to_string()
+            },
+            "fix_action": if cache_or_sec { serde_json::Value::Null } else { serde_json::json!("open_security") },
+            "fix_label": if cache_or_sec { serde_json::Value::Null } else { serde_json::json!("Configure") },
+        }),
+        serde_json::json!({
+            "id": "backup_schedule",
+            "label": "Automated Backup Schedule",
+            "category": "resilience",
+            "passed": has_schedule,
+            "points": if has_schedule { 10 } else { 0 },
+            "max_points": 10,
+            "detail": if has_schedule {
+                "Automated backup schedule is active.".to_string()
+            } else {
+                "No scheduled backups configured — add a daily or weekly backup rule.".to_string()
+            },
+            "fix_action": if has_schedule { serde_json::Value::Null } else { serde_json::json!("open_backups") },
+            "fix_label": if has_schedule { serde_json::Value::Null } else { serde_json::json!("Set Schedule") },
+        }),
+    ];
+
+    let score: i64 = checks
+        .iter()
+        .filter_map(|c| c.get("points").and_then(|v| v.as_i64()))
+        .sum();
+    let failing_count = checks
+        .iter()
+        .filter(|c| c.get("passed").and_then(|v| v.as_bool()) == Some(false))
+        .count();
+    let grade = match score {
+        90..=100 => "A",
+        75..=89 => "B",
+        60..=74 => "C",
+        40..=59 => "D",
+        _ => "F",
+    };
+
+    Ok(Json(serde_json::json!({
+        "score": score,
+        "grade": grade,
+        "failing_count": failing_count,
+        "checks": checks,
+    })))
+}
+
+/// POST /api/sites/{id}/settings-score/fix — Apply 1-click safe limit fixes for Cloud sites.
+pub async fn settings_score_fix(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let action = body
+        .get("action")
+        .or_else(|| body.get("check_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("fix_all");
+
+    let row: Option<(String, String, i32, i32)> = sqlx::query_as(&format!(
+        "SELECT s.domain, s.runtime, s.php_memory_mb, s.max_upload_mb FROM sites s WHERE {}",
+        crate::helpers::SITE_CALLER_PREDICATE
+    ))
+    .bind(id)
+    .bind(claims.sub)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| internal_error("settings score fix", e))?;
+
+    let (_domain, runtime, php_memory_mb, max_upload_mb) =
+        row.ok_or_else(|| err(StatusCode::NOT_FOUND, "Site not found"))?;
+
+    let mut applied = Vec::new();
+    let mut new_mem = php_memory_mb;
+    let mut new_upload = max_upload_mb;
+
+    if (action == "raise_memory" || action == "php_memory" || action == "fix_all")
+        && runtime == "php"
+        && php_memory_mb < 256
+    {
+        new_mem = 256;
+        applied.push("Raised PHP memory limit to 256MB");
+    }
+    if (action == "raise_upload" || action == "upload_limit" || action == "fix_all")
+        && max_upload_mb < 64
+    {
+        new_upload = 64;
+        applied.push("Raised max upload limit to 64MB");
+    }
+
+    if !applied.is_empty() {
+        sqlx::query(
+            "UPDATE sites SET php_memory_mb = $1, max_upload_mb = $2, updated_at = NOW() WHERE id = $3",
+        )
+        .bind(new_mem)
+        .bind(new_upload)
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| internal_error("update settings score limits", e))?;
+    }
+
+    let fresh = settings_score(State(state), AuthUser(claims), Path(id)).await?;
+    let mut obj = fresh.0;
+    if let Some(map) = obj.as_object_mut() {
+        map.insert("ok".into(), serde_json::json!(true));
+        map.insert("applied".into(), serde_json::json!(applied));
+    }
+    Ok(Json(obj))
 }
 
 // ──────────────────────────────────────────────────────────────

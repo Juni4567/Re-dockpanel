@@ -1927,22 +1927,529 @@ pub(crate) async fn site_health_handler(
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct ScoreCheckItem {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub category: &'static str,
+    pub passed: bool,
+    pub points: u32,
+    pub max_points: u32,
+    pub detail: String,
+    pub fix_action: Option<&'static str>,
+    pub fix_label: Option<&'static str>,
+}
+
+pub(crate) fn is_php_version_supported(version: &str) -> bool {
+    let mut parts = version.trim().split('.');
+    let major: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    (major, minor) >= (8, 2)
+}
+
+pub(crate) fn compute_desktop_health_checks(
+    site_active: bool,
+    http_status: u16,
+    response_time_ms: u64,
+    ssl_ready: bool,
+    backup_hours_since: Option<i64>,
+    php_fatal_count: usize,
+    php_warning_count: usize,
+) -> (u32, Vec<ScoreCheckItem>) {
+    let mut checks = Vec::with_capacity(4);
+
+    // 1. Reachability (35 pts)
+    let (reach_pts, reach_pass, reach_detail, reach_fix, reach_fix_lbl) = if !site_active {
+        (
+            0,
+            false,
+            "Site is currently stopped or disabled.".to_string(),
+            Some("start_site"),
+            Some("Start Site"),
+        )
+    } else if http_status > 0 && http_status < 500 {
+        (
+            35,
+            true,
+            format!("Responded HTTP {} in {}ms.", http_status, response_time_ms),
+            None,
+            None,
+        )
+    } else if http_status >= 500 {
+        (
+            10,
+            false,
+            format!("Server returned HTTP {} ({}ms) — inspect PHP/error logs.", http_status, response_time_ms),
+            Some("view_logs"),
+            Some("View Logs"),
+        )
+    } else {
+        (
+            15,
+            false,
+            "Local router did not get an HTTP response — worker may still be warming up.".to_string(),
+            Some("start_site"),
+            Some("Restart Site"),
+        )
+    };
+    checks.push(ScoreCheckItem {
+        id: "reachability",
+        label: "HTTP Reachability",
+        category: "health",
+        passed: reach_pass,
+        points: reach_pts,
+        max_points: 35,
+        detail: reach_detail,
+        fix_action: reach_fix,
+        fix_label: reach_fix_lbl,
+    });
+
+    // 2. HTTPS / Local SSL (25 pts)
+    checks.push(ScoreCheckItem {
+        id: "ssl",
+        label: "HTTPS / Local SSL",
+        category: "health",
+        passed: ssl_ready,
+        points: if ssl_ready { 25 } else { 0 },
+        max_points: 25,
+        detail: if ssl_ready {
+            "Trusted local mkcert SSL certificate is active.".to_string()
+        } else {
+            "Local HTTPS is inactive — issue a free mkcert certificate for HTTPS parity.".to_string()
+        },
+        fix_action: if ssl_ready { None } else { Some("provision_ssl") },
+        fix_label: if ssl_ready { None } else { Some("Enable HTTPS") },
+    });
+
+    // 3. Backup freshness (25 pts)
+    let (bk_pts, bk_pass, bk_detail) = match backup_hours_since {
+        Some(h) if h <= 168 => (25, true, format!("Latest snapshot was created {}h ago.", h.max(0))),
+        Some(h) if h <= 720 => (15, false, format!("Latest snapshot is {}d old — consider taking a fresh backup.", h / 24)),
+        Some(h) => (5, false, format!("Latest snapshot is {}d old — create a new backup soon.", h / 24)),
+        None => (0, false, "No site backups found yet — create a restore point before major edits.".to_string()),
+    };
+    checks.push(ScoreCheckItem {
+        id: "backup",
+        label: "Backup Freshness",
+        category: "health",
+        passed: bk_pass,
+        points: bk_pts,
+        max_points: 25,
+        detail: bk_detail,
+        fix_action: if bk_pass { None } else { Some("open_backups") },
+        fix_label: if bk_pass { None } else { Some("Open Backups") },
+    });
+
+    // 4. Error log hygiene (15 pts)
+    let (err_pts, err_pass, err_detail) = if php_fatal_count > 0 {
+        (
+            5,
+            false,
+            format!("{} fatal/parse PHP error(s) found in recent site logs.", php_fatal_count),
+        )
+    } else if php_warning_count > 5 {
+        (
+            10,
+            false,
+            format!("{} recent PHP warnings logged — review logs to keep runtime clean.", php_warning_count),
+        )
+    } else {
+        (15, true, "No fatal PHP errors detected in recent site logs.".to_string())
+    };
+    checks.push(ScoreCheckItem {
+        id: "php_errors",
+        label: "Error Log Hygiene",
+        category: "health",
+        passed: err_pass,
+        points: err_pts,
+        max_points: 15,
+        detail: err_detail,
+        fix_action: if err_pass { None } else { Some("view_logs") },
+        fix_label: if err_pass { None } else { Some("Inspect Logs") },
+    });
+
+    let total: u32 = checks.iter().map(|c| c.points).sum();
+    (total.min(100), checks)
+}
+
+pub(crate) fn compute_desktop_settings_checks(
+    site: &state::LocalSite,
+    ssl_ready: bool,
+) -> (u32, Vec<ScoreCheckItem>) {
+    let mut checks = Vec::with_capacity(6);
+    let is_php = site.runtime == "php";
+
+    // 1. PHP Version Currency (20 pts)
+    let php_ok = !is_php || is_php_version_supported(&site.php_version);
+    checks.push(ScoreCheckItem {
+        id: "php_version",
+        label: "PHP Runtime Version",
+        category: "runtime",
+        passed: php_ok,
+        points: if php_ok { 20 } else { 5 },
+        max_points: 20,
+        detail: if !is_php {
+            format!("Using {} runtime (PHP check not applicable).", site.runtime)
+        } else if php_ok {
+            format!("Running actively supported PHP {}.", site.php_version)
+        } else {
+            format!("PHP {} is End-of-Life — upgrade to PHP 8.2+ for security & speed.", site.php_version)
+        },
+        fix_action: if php_ok { None } else { Some("upgrade_php") },
+        fix_label: if php_ok { None } else { Some("Upgrade PHP") },
+    });
+
+    // 2. PHP Memory Limit (20 pts)
+    let mem_ok = !is_php || site.php_memory_mb >= 256;
+    checks.push(ScoreCheckItem {
+        id: "php_memory",
+        label: "PHP Memory Limit",
+        category: "performance",
+        passed: mem_ok,
+        points: if mem_ok { 20 } else if site.php_memory_mb >= 128 { 10 } else { 0 },
+        max_points: 20,
+        detail: if !is_php {
+            "Not applicable for non-PHP runtime.".to_string()
+        } else if mem_ok {
+            format!("PHP memory_limit is {}MB (recommended >= 256MB).", site.php_memory_mb)
+        } else {
+            format!("PHP memory_limit is {}MB — raise to at least 256MB to prevent OOM errors.", site.php_memory_mb)
+        },
+        fix_action: if mem_ok { None } else { Some("raise_memory") },
+        fix_label: if mem_ok { None } else { Some("Set 256MB") },
+    });
+
+    // 3. Upload / POST Size Limit (15 pts)
+    let upload_ok = site.max_upload_mb >= 64;
+    checks.push(ScoreCheckItem {
+        id: "upload_limit",
+        label: "Upload & POST Limit",
+        category: "runtime",
+        passed: upload_ok,
+        points: if upload_ok { 15 } else if site.max_upload_mb >= 32 { 8 } else { 0 },
+        max_points: 15,
+        detail: if upload_ok {
+            format!("Max upload limit is {}MB (recommended >= 64MB).", site.max_upload_mb)
+        } else {
+            format!("Max upload is {}MB — raise to 64MB for media, plugins, and SQL imports.", site.max_upload_mb)
+        },
+        fix_action: if upload_ok { None } else { Some("raise_upload") },
+        fix_label: if upload_ok { None } else { Some("Set 64MB") },
+    });
+
+    // 4. HTTPS Enabled (20 pts)
+    checks.push(ScoreCheckItem {
+        id: "https_enabled",
+        label: "Local HTTPS Enabled",
+        category: "security",
+        passed: ssl_ready,
+        points: if ssl_ready { 20 } else { 0 },
+        max_points: 20,
+        detail: if ssl_ready {
+            "Local HTTPS is active with a trusted mkcert certificate.".to_string()
+        } else {
+            "HTTPS is off — enable local SSL to match production cookies and avoid mixed-content issues.".to_string()
+        },
+        fix_action: if ssl_ready { None } else { Some("provision_ssl") },
+        fix_label: if ssl_ready { None } else { Some("Enable HTTPS") },
+    });
+
+    // 5. Xdebug Performance Mode (15 pts)
+    let xdebug_off = !is_php || site.xdebug_mode.eq_ignore_ascii_case("off") || site.xdebug_mode.is_empty();
+    checks.push(ScoreCheckItem {
+        id: "xdebug_mode",
+        label: "Xdebug Overhead",
+        category: "performance",
+        passed: xdebug_off,
+        points: if xdebug_off { 15 } else { 5 },
+        max_points: 15,
+        detail: if xdebug_off {
+            "Xdebug is off for fast normal browsing (toggle on when debugging).".to_string()
+        } else {
+            format!("Xdebug mode '{}' is active — turn off when not debugging for 3-5x faster PHP.", site.xdebug_mode)
+        },
+        fix_action: if xdebug_off { None } else { Some("disable_xdebug") },
+        fix_label: if xdebug_off { None } else { Some("Turn Off Xdebug") },
+    });
+
+    // 6. Automated Backup Schedule (10 pts)
+    let sched_on = !site.backup_schedule.eq_ignore_ascii_case("off") && !site.backup_schedule.trim().is_empty();
+    checks.push(ScoreCheckItem {
+        id: "backup_schedule",
+        label: "Backup Schedule",
+        category: "resilience",
+        passed: sched_on,
+        points: if sched_on { 10 } else { 0 },
+        max_points: 10,
+        detail: if sched_on {
+            format!("Scheduled backups enabled ({}).", site.backup_schedule)
+        } else {
+            "Automatic backup schedule is off — enable daily snapshots for safety.".to_string()
+        },
+        fix_action: if sched_on { None } else { Some("enable_backup_schedule") },
+        fix_label: if sched_on { None } else { Some("Enable Daily") },
+    });
+
+    let total: u32 = checks.iter().map(|c| c.points).sum();
+    (total.min(100), checks)
+}
+
 pub(crate) async fn site_health_summary_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Some(site) = state.get_site(&id) {
-        let up = site.status == "active";
-        Json(serde_json::json!({
-            "ssl_status": { "enabled": site.ssl_enabled, "days_until_expiry": 365 },
-            "backup_freshness": { "last_backup": null, "hours_since": null },
-            "uptime": { "status": if up { "up" } else { "down" }, "response_time_ms": 5, "monitor_enabled": true },
-            "score": if up { 100 } else { 50 }
-        }))
-        .into_response()
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+
+    let site_active = site.status == "active" && site.enabled;
+    let clean_domain = site.domain.trim().to_lowercase();
+    let cert_exists = state.certs_dir().join(&clean_domain).join("cert.pem").is_file();
+    let ssl_ready = site.ssl_enabled && cert_exists && state.get_ssl_port().is_some();
+
+    // 1. Live local HTTP reachability probe (fast 1.2s timeout)
+    let (http_status, response_time_ms) = if site_active {
+        let port = state.get_router_config().active_port;
+        let start = std::time::Instant::now();
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(1200))
+            .build()
+            .unwrap_or_default();
+        let res = client
+            .get(format!("http://127.0.0.1:{}/", port))
+            .header("Host", &site.domain)
+            .send()
+            .await;
+        let ms = start.elapsed().as_millis() as u64;
+        match res {
+            Ok(r) => (r.status().as_u16(), ms),
+            Err(_) => (0, ms),
+        }
     } else {
-        json_err(StatusCode::NOT_FOUND, "Site not found")
+        (0, 0)
+    };
+
+    // 2. Real backup freshness from disk
+    let sites_dir = state.get_default_sites_dir();
+    let sid = site.id.clone();
+    let dom = site.domain.clone();
+    let backups = tokio::task::spawn_blocking(move || backups::list_site_backups_for(&sites_dir, &sid, &dom))
+        .await
+        .unwrap_or_default();
+    let newest_backup = backups.first().map(|b| b.created_at.clone());
+    let backup_hours_since = newest_backup
+        .as_deref()
+        .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+        .map(|dt| (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_hours().max(0));
+
+    // 3. Recent PHP errors in site log
+    let log_lines = read_desktop_log_lines(&state, "php", 80, None, Some(&site.domain));
+    let mut fatal_count = 0usize;
+    let mut warn_count = 0usize;
+    for line in &log_lines {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("fatal error") || lower.contains("parse error") || lower.contains("uncaught ") {
+            fatal_count += 1;
+        } else if lower.contains("php warning") {
+            warn_count += 1;
+        }
     }
+
+    let (score, checks) = compute_desktop_health_checks(
+        site_active,
+        http_status,
+        response_time_ms,
+        ssl_ready,
+        backup_hours_since,
+        fatal_count,
+        warn_count,
+    );
+
+    let uptime_status = if !site_active {
+        "stopped"
+    } else if http_status > 0 && http_status < 500 {
+        "up"
+    } else {
+        "degraded"
+    };
+
+    Json(serde_json::json!({
+        "ssl_status": {
+            "enabled": ssl_ready,
+            "days_until_expiry": if ssl_ready { Some(825) } else { None::<i64> }
+        },
+        "backup_freshness": {
+            "last_backup": newest_backup,
+            "hours_since": backup_hours_since
+        },
+        "uptime": {
+            "status": uptime_status,
+            "http_status": http_status,
+            "response_time_ms": response_time_ms,
+            "monitor_enabled": true
+        },
+        "php_errors_recent": fatal_count,
+        "score": score,
+        "checks": checks
+    }))
+    .into_response()
+}
+
+pub(crate) async fn site_settings_score_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let clean_domain = site.domain.trim().to_lowercase();
+    let cert_exists = state.certs_dir().join(&clean_domain).join("cert.pem").is_file();
+    let ssl_ready = site.ssl_enabled && cert_exists && state.get_ssl_port().is_some();
+    let (score, checks) = compute_desktop_settings_checks(&site, ssl_ready);
+    let failing_count = checks.iter().filter(|c| !c.passed).count();
+    let grade = match score {
+        90..=100 => "A",
+        75..=89 => "B",
+        60..=74 => "C",
+        40..=59 => "D",
+        _ => "F",
+    };
+
+    Json(serde_json::json!({
+        "score": score,
+        "grade": grade,
+        "failing_count": failing_count,
+        "checks": checks
+    }))
+    .into_response()
+}
+
+pub(crate) async fn site_settings_score_fix_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let action = payload
+        .get("action")
+        .or_else(|| payload.get("check_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("fix_all");
+
+    let mut applied: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    let run_memory = action == "raise_memory" || action == "php_memory" || action == "fix_all";
+    let run_upload = action == "raise_upload" || action == "upload_limit" || action == "fix_all";
+    let run_xdebug = action == "disable_xdebug" || action == "xdebug_mode" || action == "fix_all";
+    let run_backup = action == "enable_backup_schedule" || action == "backup_schedule" || action == "fix_all";
+    let run_ssl = action == "provision_ssl" || action == "https_enabled" || action == "fix_all";
+    let run_php = action == "upgrade_php" || action == "php_version" || action == "fix_all";
+
+    if (run_memory && site.runtime == "php" && site.php_memory_mb < 256)
+        || (run_upload && site.max_upload_mb < 64)
+    {
+        let next_upload = if run_upload && site.max_upload_mb < 64 { Some(64) } else { None };
+        let next_mem = if run_memory && site.runtime == "php" && site.php_memory_mb < 256 { Some(256) } else { None };
+        match state.update_site_limits(&id, next_upload, next_mem, None) {
+            Ok(_) => {
+                if next_mem.is_some() {
+                    applied.push("Raised PHP memory limit to 256MB".to_string());
+                }
+                if next_upload.is_some() {
+                    applied.push("Raised max upload limit to 64MB".to_string());
+                }
+            }
+            Err(e) => warnings.push(format!("Could not update limits: {}", e)),
+        }
+    }
+
+    if run_xdebug && site.runtime == "php" && !site.xdebug_mode.eq_ignore_ascii_case("off") {
+        match state.update_site_xdebug(&id, "off", site.xdebug_port) {
+            Ok(_) => applied.push("Disabled Xdebug for faster normal browsing".to_string()),
+            Err(e) => warnings.push(format!("Could not disable Xdebug: {}", e)),
+        }
+    }
+
+    if run_backup && (site.backup_schedule.eq_ignore_ascii_case("off") || site.backup_schedule.trim().is_empty()) {
+        match state.set_site_backup_schedule(&id, "daily") {
+            Ok(_) => applied.push("Enabled daily automated backups".to_string()),
+            Err(e) => warnings.push(format!("Could not enable backup schedule: {}", e)),
+        }
+    }
+
+    if run_php && site.runtime == "php" && !is_php_version_supported(&site.php_version) {
+        let installed = state.list_php_versions();
+        if let Some(best_ver) = installed.into_iter().find_map(|v| {
+            let is_inst = v.get("installed").and_then(|x| x.as_bool()).unwrap_or(false);
+            let ver = v.get("version").and_then(|x| x.as_str())?;
+            if is_inst && is_php_version_supported(ver) {
+                Some(ver.to_string())
+            } else {
+                None
+            }
+        }) {
+            match state.update_site_php_version(&id, &best_ver) {
+                Ok(_) => applied.push(format!("Upgraded PHP to {}", best_ver)),
+                Err(e) => warnings.push(format!("Could not switch PHP: {}", e)),
+            }
+        } else {
+            warnings.push("No supported PHP 8.2+ version installed yet — install PHP 8.4 from the PHP picker.".to_string());
+        }
+    }
+
+    if run_ssl {
+        let clean_domain = site.domain.trim().to_lowercase();
+        let cert_exists = state.certs_dir().join(&clean_domain).join("cert.pem").is_file();
+        if !(site.ssl_enabled && cert_exists && state.get_ssl_port().is_some()) {
+            let st = state.clone();
+            let dom = site.domain.clone();
+            match tokio::task::spawn_blocking(move || st.ensure_site_ssl(&dom)).await {
+                Ok(Ok(())) => {
+                    if state.get_ssl_port().is_none() {
+                        for p in [443u16, 8443] {
+                            if router::is_port_bindable(p) && state.restart_ssl_router(p).await {
+                                break;
+                            }
+                        }
+                    }
+                    applied.push("Enabled local mkcert HTTPS".to_string());
+                }
+                Ok(Err(e)) => warnings.push(format!("SSL setup skipped: {}", e)),
+                Err(e) => warnings.push(format!("SSL task failed: {}", e)),
+            }
+        }
+    }
+
+    if !applied.is_empty() {
+        state.record_event(
+            "settings_score_fix",
+            "site",
+            &site.domain,
+            "Site Settings Optimized",
+            &applied.join("; "),
+            "success",
+        );
+    }
+
+    let updated = state.get_site(&id).unwrap_or(site);
+    let clean_domain = updated.domain.trim().to_lowercase();
+    let cert_exists = state.certs_dir().join(&clean_domain).join("cert.pem").is_file();
+    let ssl_ready = updated.ssl_enabled && cert_exists && state.get_ssl_port().is_some();
+    let (score, checks) = compute_desktop_settings_checks(&updated, ssl_ready);
+
+    Json(serde_json::json!({
+        "ok": warnings.is_empty() || !applied.is_empty(),
+        "applied": applied,
+        "warnings": warnings,
+        "site": updated,
+        "score": score,
+        "failing_count": checks.iter().filter(|c| !c.passed).count(),
+        "checks": checks
+    }))
+    .into_response()
 }
 
 pub(crate) async fn toggle_site_handler(
@@ -3230,5 +3737,87 @@ pub(crate) async fn site_multisite_sync_hosts_handler(
         "errors": synced.1,
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod health_settings_score_tests {
+    use super::*;
+
+    fn sample_site() -> state::LocalSite {
+        state::LocalSite {
+            id: "s1".to_string(),
+            domain: "demo.local".to_string(),
+            runtime: "php".to_string(),
+            php_version: "8.4".to_string(),
+            document_root: "C:\\sites\\demo.local".to_string(),
+            status: "active".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            ssl_enabled: true,
+            php_preset: Some("wordpress".to_string()),
+            enabled: true,
+            max_upload_mb: 64,
+            php_memory_mb: 256,
+            php_max_workers: 4,
+            app_command: None,
+            proxy_port: None,
+            aliases: vec![],
+            redirects: vec![],
+            xdebug_mode: "off".to_string(),
+            xdebug_port: 9003,
+            background_processes: vec![],
+            local_cron_enabled: false,
+            staging_safe_mode: false,
+            multisite_mode: None,
+            backup_schedule: "daily".to_string(),
+            last_scheduled_backup_at: None,
+        }
+    }
+
+    #[test]
+    fn health_score_reflects_live_metrics_not_hardcoded_100() {
+        let (perfect, checks) = compute_desktop_health_checks(true, 200, 18, true, Some(4), 0, 0);
+        assert_eq!(perfect, 100);
+        assert_eq!(checks.len(), 4);
+        assert!(checks.iter().all(|c| c.passed));
+
+        // Active site without SSL, without backup, and with fatal PHP error must score well below 100
+        let (degraded, bad_checks) = compute_desktop_health_checks(true, 200, 45, false, None, 2, 0);
+        assert_eq!(degraded, 40); // 35 reachability + 0 ssl + 0 backup + 5 fatal errors
+        assert!(bad_checks.iter().any(|c| c.id == "ssl" && !c.passed && c.fix_action == Some("provision_ssl")));
+        assert!(bad_checks.iter().any(|c| c.id == "backup" && !c.passed));
+        assert!(bad_checks.iter().any(|c| c.id == "php_errors" && !c.passed));
+    }
+
+    #[test]
+    fn settings_score_penalizes_eol_php_low_memory_xdebug_and_missing_ssl() {
+        let perfect_site = sample_site();
+        let (perfect, _) = compute_desktop_settings_checks(&perfect_site, true);
+        assert_eq!(perfect, 100);
+
+        let mut weak = sample_site();
+        weak.php_version = "7.4".to_string();
+        weak.php_memory_mb = 64;
+        weak.max_upload_mb = 16;
+        weak.xdebug_mode = "debug".to_string();
+        weak.backup_schedule = "off".to_string();
+        weak.ssl_enabled = false;
+
+        let (score, checks) = compute_desktop_settings_checks(&weak, false);
+        assert_eq!(score, 10); // 5 php_version + 0 memory + 0 upload + 0 https + 5 xdebug + 0 backup_schedule
+        assert_eq!(checks.iter().filter(|c| !c.passed).count(), 6);
+        assert!(checks.iter().all(|c| c.fix_action.is_some()));
+    }
+
+    #[test]
+    fn php_version_support_helper_distinguishes_active_vs_eol() {
+        assert!(!is_php_version_supported("7.4"));
+        assert!(!is_php_version_supported("8.0"));
+        assert!(!is_php_version_supported("8.1"));
+        assert!(is_php_version_supported("8.2"));
+        assert!(is_php_version_supported("8.3"));
+        assert!(is_php_version_supported("8.4"));
+        assert!(is_php_version_supported("8.5"));
+    }
 }
 
