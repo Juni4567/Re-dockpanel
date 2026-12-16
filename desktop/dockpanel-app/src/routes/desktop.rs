@@ -1742,3 +1742,260 @@ pub(crate) async fn desktop_open_url_handler(Json(payload): Json<serde_json::Val
     }
 }
 
+fn read_log_slice_from_offset(path: &std::path::Path, start_offset: u64, max_bytes: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return String::new();
+    };
+    if len <= start_offset {
+        return String::new();
+    }
+    let to_read = ((len - start_offset) as usize).min(max_bytes);
+    if f.seek(SeekFrom::Start(start_offset)).is_err() {
+        return String::new();
+    }
+    let mut buf = vec![0u8; to_read];
+    let n = f.read(&mut buf).unwrap_or(0);
+    String::from_utf8_lossy(&buf[..n]).trim().to_string()
+}
+
+/// Closed-loop AI-agent diagnostic endpoint: snapshots PHP error/worker log offsets,
+/// executes an HTTP request against the local site router, and returns exact status,
+/// latency, headers, body excerpt, and any PHP errors generated during that request window.
+pub(crate) async fn desktop_agent_diagnose_request_handler(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let selector = payload
+        .get("site")
+        .or_else(|| payload.get("domain"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if selector.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Missing 'site' or 'domain'");
+    }
+    let Some(site) = state.get_site(selector) else {
+        return json_err(StatusCode::NOT_FOUND, format!("Site '{}' not found", selector));
+    };
+    let raw_path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("/").trim();
+    let req_path = if raw_path.starts_with('/') {
+        raw_path.to_string()
+    } else {
+        format!("/{raw_path}")
+    };
+    let method_str = payload
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("GET")
+        .trim()
+        .to_ascii_uppercase();
+    let method = match reqwest::Method::from_bytes(method_str.as_bytes()) {
+        Ok(m) => m,
+        Err(_) => return json_err(StatusCode::BAD_REQUEST, "Invalid HTTP method"),
+    };
+
+    let php_err_path = state.php_error_log_path(&site.domain);
+    let php_worker_path = state.php_worker_log_path(&site.domain);
+    let err_offset = std::fs::metadata(&php_err_path).map(|m| m.len()).unwrap_or(0);
+    let worker_offset = std::fs::metadata(&php_worker_path).map(|m| m.len()).unwrap_or(0);
+
+    let router_port = state.get_router_config().active_port;
+    let target_url = format!("http://127.0.0.1:{router_port}{req_path}");
+
+    let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let mut req = client.request(method.clone(), &target_url).header("Host", &site.domain);
+    if let Some(hdrs) = payload.get("headers").and_then(|v| v.as_object()) {
+        for (k, v) in hdrs {
+            if !k.eq_ignore_ascii_case("host") {
+                if let Some(sv) = v.as_str() {
+                    req = req.header(k.as_str(), sv);
+                }
+            }
+        }
+    }
+    if let Some(body) = payload.get("body").and_then(|v| v.as_str()) {
+        req = req.body(body.to_string());
+    }
+
+    let started = std::time::Instant::now();
+    let resp_res = req.send().await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+
+    // Brief flush window for PHP worker stderr/error_log
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    let php_errors = read_log_slice_from_offset(&php_err_path, err_offset, 16 * 1024);
+    let worker_log = read_log_slice_from_offset(&php_worker_path, worker_offset, 16 * 1024);
+
+    match resp_res {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let mut resp_headers = serde_json::Map::new();
+            for (k, v) in resp.headers() {
+                if let Ok(sv) = v.to_str() {
+                    resp_headers.insert(k.to_string(), serde_json::json!(sv));
+                }
+            }
+            let body_bytes = resp.bytes().await.unwrap_or_default();
+            let body_excerpt = String::from_utf8_lossy(&body_bytes[..body_bytes.len().min(4096)]).to_string();
+            let has_php_errors = !php_errors.is_empty()
+                || body_excerpt.contains("Fatal error:")
+                || body_excerpt.contains("Parse error:")
+                || status >= 500;
+            Json(serde_json::json!({
+                "ok": status < 500 && !has_php_errors,
+                "domain": site.domain,
+                "method": method_str,
+                "path": req_path,
+                "status": status,
+                "elapsed_ms": elapsed_ms,
+                "headers": resp_headers,
+                "body_bytes": body_bytes.len(),
+                "body_excerpt": body_excerpt,
+                "php_errors_during_request": php_errors,
+                "worker_log_during_request": worker_log,
+                "has_php_errors": has_php_errors,
+            }))
+            .into_response()
+        }
+        Err(e) => Json(serde_json::json!({
+            "ok": false,
+            "domain": site.domain,
+            "method": method_str,
+            "path": req_path,
+            "status": 0,
+            "elapsed_ms": elapsed_ms,
+            "error": e.to_string(),
+            "php_errors_during_request": php_errors,
+            "worker_log_during_request": worker_log,
+            "has_php_errors": true,
+        }))
+        .into_response(),
+    }
+}
+
+/// Creates a fast pre-edit checkpoint archive for AI agents before modifying code/DB.
+pub(crate) async fn desktop_agent_safe_checkpoint_handler(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let selector = payload
+        .get("site")
+        .or_else(|| payload.get("domain"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let Some(site) = state.get_site(selector) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let site_dir = state.site_dir(&site);
+    let sites_dir = state.get_default_sites_dir();
+    let domain = site.domain.clone();
+    let site_id = site.id.clone();
+    let mdb_port = state.get_mariadb_port();
+    let keep = state
+        .get_settings()
+        .get("backup_retention_count")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(crate::backups::DEFAULT_BACKUP_RETENTION_COUNT);
+
+    match tokio::task::spawn_blocking(move || {
+        crate::backups::create_archive_for_sites_dir(&sites_dir, &site_dir, &domain, mdb_port, keep)
+    })
+    .await
+    {
+        Ok(Ok((entry, _))) => Json(serde_json::json!({
+            "ok": true,
+            "checkpoint_id": entry.filename,
+            "site_id": site_id,
+            "domain": site.domain,
+            "size_bytes": entry.size_bytes,
+            "created_at": entry.created_at,
+            "databases_included": entry.databases_included,
+        }))
+        .into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Rolls back a site to a prior checkpoint archive and optionally verifies HTTP health.
+pub(crate) async fn desktop_agent_safe_rollback_handler(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let selector = payload
+        .get("site")
+        .or_else(|| payload.get("domain"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let checkpoint_id = payload
+        .get("checkpoint_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if checkpoint_id.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Missing 'checkpoint_id'");
+    }
+    let Some(site) = state.get_site(selector) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let archive_path = match crate::backups::resolve_backup_file_for(
+        &state.get_default_sites_dir(),
+        &site.domain,
+        &checkpoint_id,
+    ) {
+        Ok(p) => p,
+        Err(e) => return json_err(StatusCode::NOT_FOUND, e),
+    };
+    let site_dir = state.site_dir(&site);
+    let mdb_port = state.get_mariadb_port().or_else(|| state.start_mariadb().ok());
+    let restore_res = tokio::task::spawn_blocking(move || {
+        crate::backups::restore_archive_with_db(&site_dir, &archive_path, mdb_port)
+    })
+    .await;
+
+    match restore_res {
+        Ok(Ok(())) => {
+            let verify_path = payload.get("verify_path").and_then(|v| v.as_str()).unwrap_or("/");
+            let router_port = state.get_router_config().active_port;
+            let health_status = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .ok()
+                .map(|c| {
+                    let u = format!("http://127.0.0.1:{router_port}{verify_path}");
+                    let dom = site.domain.clone();
+                    async move { c.get(&u).header("Host", dom).send().await.ok().map(|r| r.status().as_u16()) }
+                });
+            let status_code = match health_status {
+                Some(fut) => fut.await,
+                None => None,
+            };
+            Json(serde_json::json!({
+                "ok": true,
+                "domain": site.domain,
+                "restored_checkpoint": checkpoint_id,
+                "verify_path": verify_path,
+                "health_status": status_code,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+

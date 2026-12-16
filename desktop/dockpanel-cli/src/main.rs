@@ -905,6 +905,114 @@ pub fn mcp_tool_definitions() -> Value {
                 },
                 "required": ["site", "command"]
             }
+        },
+        {
+            "name": "diagnose_request",
+            "description": "Closed-loop diagnostic: send an HTTP request to a local site and return exact status, latency, headers, body excerpt, and any PHP/worker errors produced during that exact request window.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Site domain or ID" },
+                    "path": { "type": "string", "description": "Request path (default '/')" },
+                    "method": { "type": "string", "description": "HTTP method (default 'GET')" },
+                    "body": { "type": "string", "description": "Optional request body" }
+                },
+                "required": ["site"]
+            }
+        },
+        {
+            "name": "safe_checkpoint",
+            "description": "Create a local files+DB rollback checkpoint archive before risky code or database edits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Site domain or ID" }
+                },
+                "required": ["site"]
+            }
+        },
+        {
+            "name": "safe_rollback",
+            "description": "Restore a site to a prior checkpoint archive created by safe_checkpoint and verify HTTP health.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Site domain or ID" },
+                    "checkpoint_id": { "type": "string", "description": "Checkpoint archive filename returned by safe_checkpoint" },
+                    "verify_path": { "type": "string", "description": "Optional HTTP path to verify after rollback (default '/')" }
+                },
+                "required": ["site", "checkpoint_id"]
+            }
+        },
+        {
+            "name": "tunnel_manage",
+            "description": "Inspect, start, or stop a public Cloudflare Quick Tunnel preview URL for a local site.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Site domain or ID" },
+                    "action": { "type": "string", "enum": ["status", "start", "stop"], "description": "Tunnel action" }
+                },
+                "required": ["site", "action"]
+            }
+        },
+        {
+            "name": "blueprint_manage",
+            "description": "List, save, provision from, or delete reusable local site blueprints.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "provision", "delete"] },
+                    "site": { "type": "string", "description": "Source site domain/ID (for create)" },
+                    "id": { "type": "string", "description": "Blueprint ID (for provision/delete)" },
+                    "name": { "type": "string", "description": "Blueprint name (for create)" },
+                    "domain": { "type": "string", "description": "New site domain (for provision)" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "xdebug_toggle",
+            "description": "Inspect or switch Xdebug mode (off, debug, profile, develop,debug) or generate .vscode/launch.json for a PHP site.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Site domain or ID" },
+                    "action": { "type": "string", "enum": ["status", "set", "vscode_config"] },
+                    "mode": { "type": "string", "description": "Xdebug mode when action='set'" },
+                    "port": { "type": "integer", "description": "Xdebug port (default 9003)" }
+                },
+                "required": ["site", "action"]
+            }
+        },
+        {
+            "name": "process_manage",
+            "description": "List, add, start, stop, tail logs, or remove per-site background worker processes (queue workers, Vite, watchers).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Site domain or ID" },
+                    "action": { "type": "string", "enum": ["list", "add", "start", "stop", "logs", "remove"] },
+                    "process_id": { "type": "string", "description": "Process ID (for start/stop/logs/remove)" },
+                    "name": { "type": "string", "description": "Worker label (for add)" },
+                    "command": { "type": "string", "description": "Command (for add)" }
+                },
+                "required": ["site", "action"]
+            }
+        },
+        {
+            "name": "cron_manage",
+            "description": "Inspect WP-Cron hooks or Laravel scheduled tasks, trigger execution now, or toggle automatic 60s local cron execution.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "site": { "type": "string", "description": "Site domain or ID" },
+                    "action": { "type": "string", "enum": ["list", "run", "toggle"] },
+                    "hook": { "type": "string", "description": "Optional WP-Cron hook name (for run)" },
+                    "enabled": { "type": "boolean", "description": "Auto-run enabled flag (for toggle)" }
+                },
+                "required": ["site", "action"]
+            }
         }
     ])
 }
@@ -990,9 +1098,70 @@ pub fn build_cli_schema() -> Value {
                 "destructive_subcommands": ["debug-log --clear", "search-replace --apply", "cli"]
             },
             {
+                "name": "diagnose",
+                "syntax": "dockpanel diagnose <domain|id> [--path /] [--method GET] [--json]",
+                "description": "Fire a closed-loop HTTP request and return status, latency, body excerpt, and exact request-window PHP errors.",
+                "requires_desktop_api": true,
+                "destructive": false
+            },
+            {
+                "name": "checkpoint",
+                "syntax": "dockpanel checkpoint <domain|id> [--json]",
+                "description": "Create a fast pre-edit files+DB rollback checkpoint archive for a local site.",
+                "requires_desktop_api": true,
+                "destructive": false
+            },
+            {
+                "name": "rollback",
+                "syntax": "dockpanel rollback <domain|id> <checkpoint_id> [--verify-path /] [--json]",
+                "description": "Restore a site from a checkpoint archive and verify HTTP health.",
+                "requires_desktop_api": true,
+                "destructive": true
+            },
+            {
+                "name": "tunnel",
+                "subcommands": ["status", "start", "stop"],
+                "syntax": "dockpanel tunnel <domain|id> <status|start|stop> [--json]",
+                "description": "Manage public Cloudflare Quick Tunnel preview URLs for a local site.",
+                "requires_desktop_api": true,
+                "destructive": false
+            },
+            {
+                "name": "blueprint",
+                "subcommands": ["list", "create", "provision", "delete"],
+                "syntax": "dockpanel blueprint <list|create|provision|delete> [args...] [--json]",
+                "description": "Manage reusable site starter blueprints.",
+                "requires_desktop_api": true,
+                "destructive_subcommands": ["delete"]
+            },
+            {
+                "name": "xdebug",
+                "subcommands": ["status", "set", "vscode"],
+                "syntax": "dockpanel xdebug <domain|id> <status|set <mode>|vscode> [--json]",
+                "description": "Inspect/toggle per-site Xdebug mode or generate .vscode/launch.json.",
+                "requires_desktop_api": true,
+                "destructive": false
+            },
+            {
+                "name": "process",
+                "subcommands": ["list", "add", "start", "stop", "logs", "remove"],
+                "syntax": "dockpanel process <domain|id> <list|add|start|stop|logs|remove> [args...] [--json]",
+                "description": "Manage per-site background worker processes (queue workers, Vite, watchers).",
+                "requires_desktop_api": true,
+                "destructive_subcommands": ["remove"]
+            },
+            {
+                "name": "cron",
+                "subcommands": ["list", "run", "toggle"],
+                "syntax": "dockpanel cron <domain|id> <list|run [hook]|toggle on|off> [--json]",
+                "description": "Inspect/run WP-Cron hooks and Laravel scheduled tasks or toggle auto-run.",
+                "requires_desktop_api": true,
+                "destructive": false
+            },
+            {
                 "name": "mcp",
                 "syntax": "dockpanel mcp [--config]",
-                "description": "Start the JSON-RPC 2.0 STDIO MCP server (16 tools) or print client mcpServers JSON config.",
+                "description": "Start the JSON-RPC 2.0 STDIO MCP server (24 tools) or print client mcpServers JSON config.",
                 "requires_desktop_api": false,
                 "destructive": false
             }
@@ -1247,6 +1416,201 @@ pub fn handle_mcp_request(req: &Value, manifest: &RuntimeManifest) -> Option<Val
                         Err("Missing required 'site' or 'command'".to_string())
                     } else {
                         call_wp_cli_api(manifest, site, cmd)
+                            .map_err(|e| e.message)
+                            .and_then(|v| pretty_json(&v))
+                    }
+                }
+                "diagnose_request" => {
+                    let site = args.get("site").and_then(|v| v.as_str()).unwrap_or("");
+                    if site.is_empty() {
+                        Err("Missing required 'site'".to_string())
+                    } else {
+                        call_desktop_api(
+                            manifest,
+                            reqwest::Method::POST,
+                            "/desktop/agent/diagnose-request",
+                            Some(json!({
+                                "site": site,
+                                "path": args.get("path").and_then(|v| v.as_str()).unwrap_or("/"),
+                                "method": args.get("method").and_then(|v| v.as_str()).unwrap_or("GET"),
+                                "body": args.get("body").and_then(|v| v.as_str()),
+                            })),
+                        )
+                        .map_err(|e| e.message)
+                        .and_then(|v| pretty_json(&v))
+                    }
+                }
+                "safe_checkpoint" => {
+                    let site = args.get("site").and_then(|v| v.as_str()).unwrap_or("");
+                    if site.is_empty() {
+                        Err("Missing required 'site'".to_string())
+                    } else {
+                        call_desktop_api(
+                            manifest,
+                            reqwest::Method::POST,
+                            "/desktop/agent/safe-checkpoint",
+                            Some(json!({ "site": site })),
+                        )
+                        .map_err(|e| e.message)
+                        .and_then(|v| pretty_json(&v))
+                    }
+                }
+                "safe_rollback" => {
+                    let site = args.get("site").and_then(|v| v.as_str()).unwrap_or("");
+                    let cid = args.get("checkpoint_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if site.is_empty() || cid.is_empty() {
+                        Err("Missing required 'site' or 'checkpoint_id'".to_string())
+                    } else {
+                        call_desktop_api(
+                            manifest,
+                            reqwest::Method::POST,
+                            "/desktop/agent/safe-rollback",
+                            Some(json!({
+                                "site": site,
+                                "checkpoint_id": cid,
+                                "verify_path": args.get("verify_path").and_then(|v| v.as_str()).unwrap_or("/"),
+                            })),
+                        )
+                        .map_err(|e| e.message)
+                        .and_then(|v| pretty_json(&v))
+                    }
+                }
+                "tunnel_manage" => {
+                    let site = args.get("site").and_then(|v| v.as_str()).unwrap_or("");
+                    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+                    if site.is_empty() {
+                        Err("Missing required 'site'".to_string())
+                    } else {
+                        resolve_site_id(manifest, site)
+                            .and_then(|id| match action {
+                                "status" => call_desktop_api(manifest, reqwest::Method::GET, &format!("/sites/{id}/tunnel"), None),
+                                "start" => call_desktop_api(manifest, reqwest::Method::POST, &format!("/sites/{id}/tunnel/start"), Some(json!({}))),
+                                "stop" => call_desktop_api(manifest, reqwest::Method::POST, &format!("/sites/{id}/tunnel/stop"), Some(json!({}))),
+                                _ => Err(CliError::usage("action must be status, start, or stop")),
+                            })
+                            .map_err(|e| e.message)
+                            .and_then(|v| pretty_json(&v))
+                    }
+                }
+                "blueprint_manage" => {
+                    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+                    let res = match action {
+                        "list" => call_desktop_api(manifest, reqwest::Method::GET, "/desktop/blueprints", None),
+                        "create" => {
+                            let site = args.get("site").and_then(|v| v.as_str()).unwrap_or("");
+                            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            resolve_site_id(manifest, site).and_then(|site_id| {
+                                call_desktop_api(
+                                    manifest,
+                                    reqwest::Method::POST,
+                                    "/desktop/blueprints",
+                                    Some(json!({ "site_id": site_id, "name": name })),
+                                )
+                            })
+                        }
+                        "provision" => {
+                            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            let domain = args.get("domain").and_then(|v| v.as_str()).unwrap_or("");
+                            call_desktop_api(
+                                manifest,
+                                reqwest::Method::POST,
+                                &format!("/desktop/blueprints/{id}/provision"),
+                                Some(json!({ "domain": domain })),
+                            )
+                        }
+                        "delete" => {
+                            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            call_desktop_api(manifest, reqwest::Method::DELETE, &format!("/desktop/blueprints/{id}"), None)
+                        }
+                        _ => Err(CliError::usage("action must be list, create, provision, or delete")),
+                    };
+                    res.map_err(|e| e.message).and_then(|v| pretty_json(&v))
+                }
+                "xdebug_toggle" => {
+                    let site = args.get("site").and_then(|v| v.as_str()).unwrap_or("");
+                    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+                    if site.is_empty() {
+                        Err("Missing required 'site'".to_string())
+                    } else {
+                        resolve_site_id(manifest, site)
+                            .and_then(|id| match action {
+                                "status" => call_desktop_api(manifest, reqwest::Method::GET, &format!("/sites/{id}/xdebug"), None),
+                                "set" => call_desktop_api(
+                                    manifest,
+                                    reqwest::Method::PUT,
+                                    &format!("/sites/{id}/xdebug"),
+                                    Some(json!({
+                                        "mode": args.get("mode").and_then(|v| v.as_str()).unwrap_or("off"),
+                                        "port": args.get("port").and_then(|v| v.as_u64()).unwrap_or(9003),
+                                        "auto_install": true,
+                                    })),
+                                ),
+                                "vscode_config" => call_desktop_api(
+                                    manifest,
+                                    reqwest::Method::POST,
+                                    &format!("/sites/{id}/xdebug/vscode-config"),
+                                    Some(json!({})),
+                                ),
+                                _ => Err(CliError::usage("action must be status, set, or vscode_config")),
+                            })
+                            .map_err(|e| e.message)
+                            .and_then(|v| pretty_json(&v))
+                    }
+                }
+                "process_manage" => {
+                    let site = args.get("site").and_then(|v| v.as_str()).unwrap_or("");
+                    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+                    if site.is_empty() {
+                        Err("Missing required 'site'".to_string())
+                    } else {
+                        resolve_site_id(manifest, site)
+                            .and_then(|id| {
+                                let pid = args.get("process_id").and_then(|v| v.as_str()).unwrap_or("");
+                                match action {
+                                    "list" => call_desktop_api(manifest, reqwest::Method::GET, &format!("/sites/{id}/processes"), None),
+                                    "add" => call_desktop_api(
+                                        manifest,
+                                        reqwest::Method::POST,
+                                        &format!("/sites/{id}/processes"),
+                                        Some(json!({
+                                            "name": args.get("name").and_then(|v| v.as_str()).unwrap_or("Worker"),
+                                            "command": args.get("command").and_then(|v| v.as_str()).unwrap_or(""),
+                                        })),
+                                    ),
+                                    "start" => call_desktop_api(manifest, reqwest::Method::POST, &format!("/sites/{id}/processes/{pid}/start"), Some(json!({}))),
+                                    "stop" => call_desktop_api(manifest, reqwest::Method::POST, &format!("/sites/{id}/processes/{pid}/stop"), Some(json!({}))),
+                                    "logs" => call_desktop_api(manifest, reqwest::Method::GET, &format!("/sites/{id}/processes/{pid}/logs?lines=100"), None),
+                                    "remove" => call_desktop_api(manifest, reqwest::Method::DELETE, &format!("/sites/{id}/processes/{pid}"), None),
+                                    _ => Err(CliError::usage("action must be list, add, start, stop, logs, or remove")),
+                                }
+                            })
+                            .map_err(|e| e.message)
+                            .and_then(|v| pretty_json(&v))
+                    }
+                }
+                "cron_manage" => {
+                    let site = args.get("site").and_then(|v| v.as_str()).unwrap_or("");
+                    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+                    if site.is_empty() {
+                        Err("Missing required 'site'".to_string())
+                    } else {
+                        resolve_site_id(manifest, site)
+                            .and_then(|id| match action {
+                                "list" => call_desktop_api(manifest, reqwest::Method::GET, &format!("/sites/{id}/crons/local"), None),
+                                "run" => call_desktop_api(
+                                    manifest,
+                                    reqwest::Method::POST,
+                                    &format!("/sites/{id}/crons/local/run"),
+                                    Some(json!({ "hook": args.get("hook").and_then(|v| v.as_str()) })),
+                                ),
+                                "toggle" => call_desktop_api(
+                                    manifest,
+                                    reqwest::Method::PUT,
+                                    &format!("/sites/{id}/crons/local/toggle"),
+                                    Some(json!({ "enabled": args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) })),
+                                ),
+                                _ => Err(CliError::usage("action must be list, run, or toggle")),
+                            })
                             .map_err(|e| e.message)
                             .and_then(|v| pretty_json(&v))
                     }
@@ -2105,6 +2469,163 @@ fn main() {
             };
             handle_wp_cmd(&m, &clean, json_mode);
         }
+        "diagnose" => {
+            let (clean, json_mode) = strip_json_flag(sub_tail);
+            let m = match load_runtime_manifest() {
+                Ok(m) => m,
+                Err(e) => emit_error(e, json_mode),
+            };
+            let Some(site) = clean.first().map(String::as_str) else {
+                emit_error(CliError::usage("Usage: dockpanel diagnose <domain|id> [--path /] [--method GET] [--json]"), json_mode);
+            };
+            let mut path = "/".to_string();
+            let mut method = "GET".to_string();
+            let mut idx = 1;
+            while idx < clean.len() {
+                match clean[idx].as_str() {
+                    "--path" if idx + 1 < clean.len() => { path = clean[idx + 1].clone(); idx += 2; }
+                    "--method" if idx + 1 < clean.len() => { method = clean[idx + 1].clone(); idx += 2; }
+                    _ => idx += 1,
+                }
+            }
+            match call_desktop_api(&m, reqwest::Method::POST, "/desktop/agent/diagnose-request", Some(json!({ "site": site, "path": path, "method": method }))) {
+                Ok(v) => emit_success(v, json_mode),
+                Err(e) => emit_error(e, json_mode),
+            }
+        }
+        "checkpoint" => {
+            let (clean, json_mode) = strip_json_flag(sub_tail);
+            let m = match load_runtime_manifest() {
+                Ok(m) => m,
+                Err(e) => emit_error(e, json_mode),
+            };
+            let Some(site) = clean.first().map(String::as_str) else {
+                emit_error(CliError::usage("Usage: dockpanel checkpoint <domain|id> [--json]"), json_mode);
+            };
+            match call_desktop_api(&m, reqwest::Method::POST, "/desktop/agent/safe-checkpoint", Some(json!({ "site": site }))) {
+                Ok(v) => emit_success(v, json_mode),
+                Err(e) => emit_error(e, json_mode),
+            }
+        }
+        "rollback" => {
+            let (clean, json_mode) = strip_json_flag(sub_tail);
+            let m = match load_runtime_manifest() {
+                Ok(m) => m,
+                Err(e) => emit_error(e, json_mode),
+            };
+            if clean.len() < 2 {
+                emit_error(CliError::usage("Usage: dockpanel rollback <domain|id> <checkpoint_id> [--verify-path /] [--json]"), json_mode);
+            }
+            let verify_path = clean.windows(2).find(|w| w[0] == "--verify-path").map(|w| w[1].as_str()).unwrap_or("/");
+            match call_desktop_api(&m, reqwest::Method::POST, "/desktop/agent/safe-rollback", Some(json!({ "site": clean[0], "checkpoint_id": clean[1], "verify_path": verify_path }))) {
+                Ok(v) => emit_success(v, json_mode),
+                Err(e) => emit_error(e, json_mode),
+            }
+        }
+        "tunnel" => {
+            let (clean, json_mode) = strip_json_flag(sub_tail);
+            let m = match load_runtime_manifest() {
+                Ok(m) => m,
+                Err(e) => emit_error(e, json_mode),
+            };
+            if clean.len() < 2 {
+                emit_error(CliError::usage("Usage: dockpanel tunnel <domain|id> <status|start|stop> [--json]"), json_mode);
+            }
+            let res = resolve_site_id(&m, &clean[0]).and_then(|id| match clean[1].as_str() {
+                "status" => call_desktop_api(&m, reqwest::Method::GET, &format!("/sites/{id}/tunnel"), None),
+                "start" => call_desktop_api(&m, reqwest::Method::POST, &format!("/sites/{id}/tunnel/start"), Some(json!({}))),
+                "stop" => call_desktop_api(&m, reqwest::Method::POST, &format!("/sites/{id}/tunnel/stop"), Some(json!({}))),
+                other => Err(CliError::usage(format!("Unknown tunnel action '{other}'"))),
+            });
+            match res {
+                Ok(v) => emit_success(v, json_mode),
+                Err(e) => emit_error(e, json_mode),
+            }
+        }
+        "blueprint" => {
+            let (clean, json_mode) = strip_json_flag(sub_tail);
+            let m = match load_runtime_manifest() {
+                Ok(m) => m,
+                Err(e) => emit_error(e, json_mode),
+            };
+            let action = clean.first().map(String::as_str).unwrap_or("list");
+            let res = match action {
+                "list" => call_desktop_api(&m, reqwest::Method::GET, "/desktop/blueprints", None),
+                "create" if clean.len() >= 3 => resolve_site_id(&m, &clean[1]).and_then(|site_id| {
+                    call_desktop_api(&m, reqwest::Method::POST, "/desktop/blueprints", Some(json!({ "site_id": site_id, "name": clean[2] })))
+                }),
+                "provision" if clean.len() >= 3 => call_desktop_api(&m, reqwest::Method::POST, &format!("/desktop/blueprints/{}/provision", clean[1]), Some(json!({ "domain": clean[2] }))),
+                "delete" if clean.len() >= 2 => call_desktop_api(&m, reqwest::Method::DELETE, &format!("/desktop/blueprints/{}", clean[1]), None),
+                _ => Err(CliError::usage("Usage: dockpanel blueprint <list|create <site> <name>|provision <id> <domain>|delete <id>> [--json]")),
+            };
+            match res {
+                Ok(v) => emit_success(v, json_mode),
+                Err(e) => emit_error(e, json_mode),
+            }
+        }
+        "xdebug" => {
+            let (clean, json_mode) = strip_json_flag(sub_tail);
+            let m = match load_runtime_manifest() {
+                Ok(m) => m,
+                Err(e) => emit_error(e, json_mode),
+            };
+            if clean.len() < 2 {
+                emit_error(CliError::usage("Usage: dockpanel xdebug <domain|id> <status|set <mode>|vscode> [--json]"), json_mode);
+            }
+            let res = resolve_site_id(&m, &clean[0]).and_then(|id| match clean[1].as_str() {
+                "status" => call_desktop_api(&m, reqwest::Method::GET, &format!("/sites/{id}/xdebug"), None),
+                "set" if clean.len() >= 3 => call_desktop_api(&m, reqwest::Method::PUT, &format!("/sites/{id}/xdebug"), Some(json!({ "mode": clean[2], "port": 9003, "auto_install": true }))),
+                "vscode" => call_desktop_api(&m, reqwest::Method::POST, &format!("/sites/{id}/xdebug/vscode-config"), Some(json!({}))),
+                _ => Err(CliError::usage("Usage: dockpanel xdebug <domain|id> <status|set <mode>|vscode> [--json]")),
+            });
+            match res {
+                Ok(v) => emit_success(v, json_mode),
+                Err(e) => emit_error(e, json_mode),
+            }
+        }
+        "process" => {
+            let (clean, json_mode) = strip_json_flag(sub_tail);
+            let m = match load_runtime_manifest() {
+                Ok(m) => m,
+                Err(e) => emit_error(e, json_mode),
+            };
+            if clean.len() < 2 {
+                emit_error(CliError::usage("Usage: dockpanel process <domain|id> <list|add <name> <cmd>|start <pid>|stop <pid>|logs <pid>|remove <pid>> [--json]"), json_mode);
+            }
+            let res = resolve_site_id(&m, &clean[0]).and_then(|id| match clean[1].as_str() {
+                "list" => call_desktop_api(&m, reqwest::Method::GET, &format!("/sites/{id}/processes"), None),
+                "add" if clean.len() >= 4 => call_desktop_api(&m, reqwest::Method::POST, &format!("/sites/{id}/processes"), Some(json!({ "name": clean[2], "command": clean[3..].join(" ") }))),
+                "start" if clean.len() >= 3 => call_desktop_api(&m, reqwest::Method::POST, &format!("/sites/{id}/processes/{}/start", clean[2]), Some(json!({}))),
+                "stop" if clean.len() >= 3 => call_desktop_api(&m, reqwest::Method::POST, &format!("/sites/{id}/processes/{}/stop", clean[2]), Some(json!({}))),
+                "logs" if clean.len() >= 3 => call_desktop_api(&m, reqwest::Method::GET, &format!("/sites/{id}/processes/{}/logs?lines=100", clean[2]), None),
+                "remove" if clean.len() >= 3 => call_desktop_api(&m, reqwest::Method::DELETE, &format!("/sites/{id}/processes/{}", clean[2]), None),
+                _ => Err(CliError::usage("Invalid process subcommand")),
+            });
+            match res {
+                Ok(v) => emit_success(v, json_mode),
+                Err(e) => emit_error(e, json_mode),
+            }
+        }
+        "cron" => {
+            let (clean, json_mode) = strip_json_flag(sub_tail);
+            let m = match load_runtime_manifest() {
+                Ok(m) => m,
+                Err(e) => emit_error(e, json_mode),
+            };
+            if clean.len() < 2 {
+                emit_error(CliError::usage("Usage: dockpanel cron <domain|id> <list|run [hook]|toggle on|off> [--json]"), json_mode);
+            }
+            let res = resolve_site_id(&m, &clean[0]).and_then(|id| match clean[1].as_str() {
+                "list" => call_desktop_api(&m, reqwest::Method::GET, &format!("/sites/{id}/crons/local"), None),
+                "run" => call_desktop_api(&m, reqwest::Method::POST, &format!("/sites/{id}/crons/local/run"), Some(json!({ "hook": clean.get(2).cloned() }))),
+                "toggle" if clean.len() >= 3 => call_desktop_api(&m, reqwest::Method::PUT, &format!("/sites/{id}/crons/local/toggle"), Some(json!({ "enabled": clean[2].eq_ignore_ascii_case("on") || clean[2].eq_ignore_ascii_case("true") }))),
+                _ => Err(CliError::usage("Usage: dockpanel cron <domain|id> <list|run [hook]|toggle on|off> [--json]")),
+            });
+            match res {
+                Ok(v) => emit_success(v, json_mode),
+                Err(e) => emit_error(e, json_mode),
+            }
+        }
         other => {
             let (_, json_mode) = strip_json_flag(sub_tail);
             emit_error(
@@ -2190,7 +2711,7 @@ mod tests {
         });
         let tools_resp = handle_mcp_request(&tools_req, &m).expect("tools/list returns response");
         let tools = tools_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 24);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         for expected in [
             "get_runtime_env",
@@ -2209,6 +2730,14 @@ mod tests {
             "wp_vuln_scan",
             "wp_debug_log",
             "wp_cli",
+            "diagnose_request",
+            "safe_checkpoint",
+            "safe_rollback",
+            "tunnel_manage",
+            "blueprint_manage",
+            "xdebug_toggle",
+            "process_manage",
+            "cron_manage",
         ] {
             assert!(names.contains(&expected), "missing MCP tool {}", expected);
         }

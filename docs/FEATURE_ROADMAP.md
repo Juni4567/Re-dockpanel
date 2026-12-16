@@ -27,8 +27,8 @@
 - [x] **4C. Desktop Scheduled Backups & Offsite S3/R2 Sync:** Per-site `off`/`daily`/`weekly` automatic backups respecting retention policy + pure-Rust SigV4 S3/Cloudflare R2/B2 upload with DPAPI-encrypted credentials.
 
 ## Milestone 5 — Closed-Loop AI-Agent MCP Upgrade & `SKILL.md` v2
-- [ ] **5A. Closed-Loop Agent Diagnostics & Safe Rollback:** `diagnose_request` (HTTP status + exact request-window PHP errors + latency) and `safe_checkpoint` / `safe_rollback` (pre-edit snapshot + health check + auto-rollback).
-- [ ] **5B. Extended CLI, MCP Tools & `SKILL.md` v2:** Add `tunnel`, `blueprint`, `xdebug`, `process`, and `cron` CLI commands & MCP tools with schema + `SKILL.md` drift-guard verification.
+- [x] **5A. Closed-Loop Agent Diagnostics & Safe Rollback:** `diagnose_request` (HTTP status + exact request-window PHP errors + latency) and `safe_checkpoint` / `safe_rollback` (pre-edit snapshot + health check + auto-rollback).
+- [x] **5B. Extended CLI, MCP Tools & `SKILL.md` v2:** Add `tunnel`, `blueprint`, `xdebug`, `process`, and `cron` CLI commands & MCP tools with schema + `SKILL.md` drift-guard verification.
 
 ## Milestone 6 — Automated Windows Release CI & Cross-Platform OS Layer
 - [ ] **6A. Automated Windows Release CI (`.github/workflows/desktop-release.yml`):** Automated frontend build, Rust test/release build, Inno Setup installer compilation, optional Azure Trusted Signing hook, and SHA-256 asset attachment on `v*` tags.

@@ -11,7 +11,7 @@ Use this skill whenever managing local Re-dockpanel Desktop sites/databases/Word
 
 | Target | Binary | Transport & Auth | Machine Output | MCP Server |
 | --- | --- | --- | --- | --- |
-| **Desktop (Windows local)** | `dockpanel` (`desktop/dockpanel-cli`) | `~/DockPanel/runtime.json` + Bearer token in `~/DockPanel/.api-token` (or `DOCKPANEL_API_TOKEN`) | Global `--json` flag (`{ "ok", "data" }` / `{ "ok": false, "error", "code", "exit_code" }`) | `dockpanel mcp` (STDIO, 16 tools) |
+| **Desktop (Windows local)** | `dockpanel` (`desktop/dockpanel-cli`) | `~/DockPanel/runtime.json` + Bearer token in `~/DockPanel/.api-token` (or `DOCKPANEL_API_TOKEN`) | Global `--json` flag (`{ "ok", "data" }` / `{ "ok": false, "error", "code", "exit_code" }`) | `dockpanel mcp` (STDIO, 24 tools) |
 | **Cloud (Linux remote)** | `dockpanel` (`panel/cli`) | Remote Panel API / local agent socket | `--output json` | `dockpanel-mcp` (`panel/mcp`, Streamable HTTP, read-only) |
 
 If `~/DockPanel/runtime.json` exists or you are on Windows managing `.test`/`.local` sites, you are using **Desktop `dockpanel-cli`**.
@@ -96,14 +96,32 @@ dockpanel wp <domain> search-replace "http://old.test" "https://new.test" --appl
 dockpanel wp <domain> cli cache flush --json
 ```
 
+### Closed-Loop Diagnostics, Safe Rollback & Dev Runtime Automation
+```bash
+dockpanel diagnose <domain|id> --path / --method GET --json      # Exact HTTP status, latency, and PHP errors during that request
+dockpanel checkpoint <domain|id> --json                          # Create pre-edit files+DB rollback checkpoint
+dockpanel rollback <domain|id> <checkpoint_id> --verify-path / --json
+dockpanel tunnel <domain|id> status|start|stop --json            # Cloudflare Quick Tunnel preview URL
+dockpanel blueprint list|create|provision|delete [args...] --json
+dockpanel xdebug <domain|id> status|set <mode>|vscode --json     # Toggle Xdebug (off/debug/profile/develop,debug) & VS Code launch.json
+dockpanel process <domain|id> list|add|start|stop|logs|remove [args...] --json
+dockpanel cron <domain|id> list|run [hook]|toggle on|off --json
+```
+
 ### MCP Server (STDIO)
 ```bash
 dockpanel mcp --config    # Print ready-to-paste mcpServers JSON snippet
-dockpanel mcp             # Start JSON-RPC 2.0 STDIO MCP server (16 tools)
+dockpanel mcp             # Start JSON-RPC 2.0 STDIO MCP server (24 tools)
 ```
-MCP tools: `get_runtime_env`, `doctor`, `list_php_versions`, `run_php`, `list_sites`, `site_info`, `site_action`, `site_logs`, `list_databases`, `query_database`, `db_health`, `wp_info`, `wp_security_check`, `wp_vuln_scan`, `wp_debug_log`, `wp_cli`.
+MCP tools: `get_runtime_env`, `doctor`, `list_php_versions`, `run_php`, `list_sites`, `site_info`, `site_action`, `site_logs`, `list_databases`, `query_database`, `db_health`, `wp_info`, `wp_security_check`, `wp_vuln_scan`, `wp_debug_log`, `wp_cli`, `diagnose_request`, `safe_checkpoint`, `safe_rollback`, `tunnel_manage`, `blueprint_manage`, `xdebug_toggle`, `process_manage`, `cron_manage`.
 
 ## Standard Agent Playbooks
+
+### 0. Closed-Loop Safe Edit & Verification Loop (Recommended Default)
+1. `dockpanel checkpoint <domain> --json` (or MCP `safe_checkpoint`) — capture a clean files+DB rollback point.
+2. Apply code, plugin, or database edits.
+3. `dockpanel diagnose <domain> --path / --json` (or MCP `diagnose_request`) — inspect HTTP status, body excerpt, and exact PHP errors from that request window.
+4. If `has_php_errors == true` or status >= 500, fix immediately or restore cleanly with `dockpanel rollback <domain> <checkpoint_id> --json` (MCP `safe_rollback`).
 
 ### 1. Debug a Broken Local Website
 1. `dockpanel doctor --json` — confirm Desktop API + MariaDB are up (exit `0`).
