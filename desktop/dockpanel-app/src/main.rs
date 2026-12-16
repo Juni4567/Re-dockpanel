@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+pub mod adminer;
 mod backups;
 pub mod blueprints;
 mod cleanup;
+pub mod cron_runner;
 mod databases;
 mod downloads;
 mod files;
@@ -13,6 +15,8 @@ pub mod live_sync;
 mod logging;
 pub mod mail_catcher;
 pub mod mariadb;
+pub mod processes;
+pub mod redis_service;
 pub mod router;
 mod routes;
 pub mod ssl;
@@ -403,6 +407,32 @@ fn start_embedded_server(state: Arc<AppState>) -> (u16, String) {
                         cleanup::run_periodic_auto_cleanup(&st_cl)
                     })
                     .await;
+                }
+            });
+
+            // Local Cron Scheduler tick: run WP-Cron / Laravel schedule:run every 60s for opted-in active sites
+            let cron_state = state.clone();
+            tokio::spawn(async move {
+                let one_min = std::time::Duration::from_secs(60);
+                let mut ticker = tokio::time::interval_at(
+                    tokio::time::Instant::now() + one_min,
+                    one_min,
+                );
+                loop {
+                    ticker.tick().await;
+                    let sites: Vec<String> = cron_state
+                        .list_sites()
+                        .into_iter()
+                        .filter(|s| s.status.eq_ignore_ascii_case("active") && s.local_cron_enabled)
+                        .map(|s| s.id)
+                        .collect();
+                    for site_id in sites {
+                        let st_cl = cron_state.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = cron_runner::run_site_local_cron(&st_cl, &site_id, None);
+                        })
+                        .await;
+                    }
                 }
             });
 

@@ -239,6 +239,29 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/ssl/provision", post(site_ssl_provision_handler))
         .route("/sites/{id}/ssl/renew", post(site_ssl_renew_handler))
         .route("/sites/{id}/crons", get(|| async { Json(serde_json::json!([])) }))
+        .route("/sites/{id}/crons/local", get(site_local_cron_list_handler))
+        .route("/sites/{id}/crons/local/run", post(site_local_cron_run_handler))
+        .route("/sites/{id}/crons/local/toggle", put(site_local_cron_toggle_handler))
+        .route(
+            "/sites/{id}/processes",
+            get(site_processes_list_handler).post(site_processes_add_handler),
+        )
+        .route(
+            "/sites/{id}/processes/{pid}",
+            delete(site_processes_delete_handler),
+        )
+        .route(
+            "/sites/{id}/processes/{pid}/start",
+            post(site_processes_start_handler),
+        )
+        .route(
+            "/sites/{id}/processes/{pid}/stop",
+            post(site_processes_stop_handler),
+        )
+        .route(
+            "/sites/{id}/processes/{pid}/logs",
+            get(site_processes_logs_handler),
+        )
         .route(
             "/sites/{id}/backups",
             get(list_backups_handler).post(create_backup_handler),
@@ -400,6 +423,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         )
         .route("/desktop/open-folder", post(desktop_open_folder_handler))
         .route("/desktop/open-vscode", post(desktop_open_vscode_handler))
+        .route("/desktop/open-url", post(desktop_open_url_handler))
         .route("/desktop/pick-folder", post(desktop_pick_folder_handler))
         .route("/desktop/inspect-folder", post(desktop_inspect_folder_handler))
         .route("/desktop/discover-folders", get(desktop_discover_folders_handler))
@@ -466,6 +490,10 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         )
         .route("/desktop/mail/messages/{id}/read", post(desktop_mail_mark_read_handler))
         .route("/desktop/mail/test", post(desktop_mail_test_handler))
+        .route("/desktop/redis/status", get(desktop_redis_status_handler))
+        .route("/desktop/redis/start", post(desktop_redis_start_handler))
+        .route("/desktop/redis/stop", post(desktop_redis_stop_handler))
+        .route("/desktop/redis/flush", post(desktop_redis_flush_handler))
         .route("/system/ports/conflict", get(port_conflict_handler))
         .route("/system/ports/resolve", post(port_resolve_handler))
         .route("/sites/metrics-overview", get(metrics_overview_handler))
@@ -593,6 +621,10 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route(
             "/databases/{id}/reset-password",
             post(database_reset_password_handler),
+        )
+        .route(
+            "/databases/{id}/adminer-session",
+            post(database_adminer_session_handler),
         )
         .route("/stacks", get(|| async { Json(serde_json::json!([])) }))
         .route("/activity", get(activity_list_handler))

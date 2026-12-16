@@ -1182,6 +1182,14 @@ pub(crate) async fn services_install_status_handler(State(state): State<Arc<AppS
             && state.get_site_worker_port(&s.domain).is_some()
     });
 
+    let redis_st = crate::redis_service::redis_status(&state);
+    let cf_installed = crate::tunnels::find_cloudflared_binary().is_some();
+    let cf_running = state
+        .active_tunnels
+        .lock()
+        .map(|g| !g.is_empty())
+        .unwrap_or(false);
+
     Json(serde_json::json!({
         "php": {
             "installed": installed_php.is_some(),
@@ -1205,13 +1213,17 @@ pub(crate) async fn services_install_status_handler(State(state): State<Arc<AppS
             "version": node_ver.unwrap_or_default(),
         },
         "composer": { "installed": false, "running": false },
-        "redis": { "installed": false, "running": false },
+        "redis": {
+            "installed": redis_st.installed,
+            "running": redis_st.running,
+            "port": redis_st.port.unwrap_or(6379),
+        },
         "certbot": { "installed": false },
         "ufw": { "installed": false, "active": false },
         "fail2ban": { "installed": false, "running": false },
         "powerdns": { "installed": false, "running": false },
         "waf": { "installed": false },
-        "cloudflared": { "installed": false, "running": false },
+        "cloudflared": { "installed": cf_installed, "running": cf_running },
         "sshpass": { "installed": false }
     }))
 }
@@ -1710,6 +1722,66 @@ pub(crate) async fn system_network_handler() -> Json<serde_json::Value> {
     #[cfg(not(windows))]
     {
         Json(serde_json::json!([]))
+    }
+}
+
+pub(crate) async fn desktop_redis_status_handler(State(state): State<Arc<AppState>>) -> Response {
+    let st = state.clone();
+    match tokio::task::spawn_blocking(move || crate::redis_service::redis_status(&st)).await {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub(crate) async fn desktop_redis_start_handler(State(state): State<Arc<AppState>>) -> Response {
+    match crate::redis_service::start_redis(&state).await {
+        Ok(status) => {
+            state.record_event(
+                "redis_start",
+                "service",
+                "redis",
+                "Local Redis Started",
+                &format!("Redis listening on 127.0.0.1:{}", status.port.unwrap_or(6379)),
+                "success",
+            );
+            Json(status).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+pub(crate) async fn desktop_redis_stop_handler(State(state): State<Arc<AppState>>) -> Response {
+    let stopped = crate::redis_service::stop_redis(&state);
+    if stopped {
+        state.record_event(
+            "redis_stop",
+            "service",
+            "redis",
+            "Local Redis Stopped",
+            "Stopped local Redis service",
+            "info",
+        );
+    }
+    let status = crate::redis_service::redis_status(&state);
+    Json(serde_json::json!({ "ok": true, "stopped": stopped, "status": status })).into_response()
+}
+
+pub(crate) async fn desktop_redis_flush_handler(State(state): State<Arc<AppState>>) -> Response {
+    let st = state.clone();
+    match tokio::task::spawn_blocking(move || crate::redis_service::flush_redis(&st)).await {
+        Ok(Ok(())) => {
+            state.record_event(
+                "redis_flush",
+                "service",
+                "redis",
+                "Local Redis Flushed",
+                "Cleared all keys in local Redis (FLUSHALL)",
+                "info",
+            );
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 

@@ -2950,3 +2950,138 @@ pub(crate) async fn site_xdebug_vscode_config_handler(
     }
 }
 
+pub(crate) async fn site_processes_list_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let presets = crate::processes::process_presets_for_site(&site.runtime, site.php_preset.as_deref());
+    match crate::processes::list_site_processes(&state, &id) {
+        Ok(processes) => Json(serde_json::json!({
+            "processes": processes,
+            "presets": presets,
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn site_processes_add_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let command = payload.get("command").and_then(|v| v.as_str()).unwrap_or("");
+    let cwd_rel = payload.get("cwd_rel").and_then(|v| v.as_str()).unwrap_or("");
+    let auto_start = payload.get("auto_start").and_then(|v| v.as_bool()).unwrap_or(false);
+    let restart_on_crash = payload.get("restart_on_crash").and_then(|v| v.as_bool()).unwrap_or(true);
+    let start_now = payload.get("start_now").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    match state.add_site_process(&id, name, command, cwd_rel, auto_start, restart_on_crash) {
+        Ok(spec) => {
+            if start_now {
+                let _ = crate::processes::start_site_process(&state, &id, &spec.id);
+            }
+            (StatusCode::CREATED, Json(spec)).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn site_processes_delete_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, pid)): Path<(String, String)>,
+) -> Response {
+    match state.remove_site_process(&id, &pid) {
+        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(false) => json_err(StatusCode::NOT_FOUND, "Process not found"),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn site_processes_start_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, pid)): Path<(String, String)>,
+) -> Response {
+    match crate::processes::start_site_process(&state, &id, &pid) {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn site_processes_stop_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, pid)): Path<(String, String)>,
+) -> Response {
+    match crate::processes::stop_site_process(&state, &id, &pid) {
+        Ok(stopped) => Json(serde_json::json!({ "ok": true, "stopped": stopped })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn site_processes_logs_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, pid)): Path<(String, String)>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let lines = q
+        .get("lines")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(150);
+    let log_lines = crate::processes::read_process_log_tail(&state.config_dir, &site.domain, &pid, lines);
+    Json(serde_json::json!({ "lines": log_lines })).into_response()
+}
+
+pub(crate) async fn site_local_cron_list_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let st = state.clone();
+    match tokio::task::spawn_blocking(move || crate::cron_runner::inspect_site_local_crons(&st, &id)).await {
+        Ok(Ok(data)) => Json(data).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub(crate) async fn site_local_cron_run_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    payload: Option<Json<serde_json::Value>>,
+) -> Response {
+    let hook = payload
+        .and_then(|Json(v)| v.get("hook").and_then(|h| h.as_str()).map(String::from));
+    let st = state.clone();
+    match tokio::task::spawn_blocking(move || {
+        crate::cron_runner::run_site_local_cron(&st, &id, hook.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(data)) => Json(data).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub(crate) async fn site_local_cron_toggle_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let enabled = payload.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    match state.set_site_local_cron_enabled(&id, enabled) {
+        Ok(site) => Json(serde_json::json!({
+            "ok": true,
+            "local_cron_enabled": site.local_cron_enabled,
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::NOT_FOUND, e),
+    }
+}
+

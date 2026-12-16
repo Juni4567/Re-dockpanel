@@ -72,6 +72,10 @@ pub struct LocalSite {
     pub xdebug_mode: String,
     #[serde(default = "default_xdebug_port")]
     pub xdebug_port: u16,
+    #[serde(default)]
+    pub background_processes: Vec<crate::processes::SiteProcessSpec>,
+    #[serde(default)]
+    pub local_cron_enabled: bool,
 }
 
 fn default_xdebug_mode() -> String {
@@ -249,6 +253,9 @@ pub struct AppState {
     pub cert_resolver: Arc<crate::ssl::DynamicCertResolver>,
     pub mail_catcher: Arc<crate::mail_catcher::MailCatcherStore>,
     pub active_tunnels: Arc<Mutex<HashMap<String, crate::tunnels::ActiveTunnel>>>,
+    pub redis_process: Arc<Mutex<Option<crate::redis_service::ActiveRedis>>>,
+    pub site_bg_processes: Arc<Mutex<HashMap<String, crate::processes::RunningSiteProcess>>>,
+    pub adminer_worker: Arc<Mutex<Option<crate::adminer::AdminerWorker>>>,
     pub mariadb_process: Arc<Mutex<Option<(std::process::Child, u16)>>>,
     pub php_installs: Arc<Mutex<HashMap<String, PhpInstallJob>>>,
     pub install_progress_notify: Arc<tokio::sync::Notify>,
@@ -982,6 +989,9 @@ impl AppState {
             cert_resolver,
             mail_catcher,
             active_tunnels: Arc::new(Mutex::new(HashMap::new())),
+            redis_process: Arc::new(Mutex::new(None)),
+            site_bg_processes: Arc::new(Mutex::new(HashMap::new())),
+            adminer_worker: Arc::new(Mutex::new(None)),
             mariadb_process: Arc::new(Mutex::new(None)),
             php_installs: Arc::new(Mutex::new(HashMap::new())),
             install_progress_notify: Arc::new(tokio::sync::Notify::new()),
@@ -2951,6 +2961,8 @@ server.listen(port, '127.0.0.1', () => {{
             redirects: Vec::new(),
             xdebug_mode: default_xdebug_mode(),
             xdebug_port: default_xdebug_port(),
+            background_processes: Vec::new(),
+            local_cron_enabled: false,
         };
 
         {
@@ -3272,6 +3284,10 @@ server.listen(port, '127.0.0.1', () => {{
             }
             for (k, v) in &env_vars {
                 cmd.env(k, v);
+            }
+            if let Some(rport) = crate::redis_service::get_redis_port(self) {
+                cmd.env("REDIS_HOST", "127.0.0.1")
+                    .env("REDIS_PORT", rport.to_string());
             }
             let (stdout_cfg, stderr_cfg) =
                 match open_log_file_append(&worker_log_path, 2 * 1024 * 1024) {
@@ -3670,6 +3686,10 @@ return false;
             cmd.env("SMTP_HOST", "127.0.0.1")
                 .env("SMTP_PORT", smtp_port.to_string());
         }
+        if let Some(rport) = crate::redis_service::get_redis_port(self) {
+            cmd.env("REDIS_HOST", "127.0.0.1")
+                .env("REDIS_PORT", rport.to_string());
+        }
 
         if let Some(out) = stdout_file {
             cmd.stdout(std::process::Stdio::from(out));
@@ -3785,6 +3805,7 @@ return false;
 
         // Terminate child worker processes if exist
         self.stop_domain_workers(&site.domain);
+        crate::processes::stop_all_processes_for_domain(&self.site_bg_processes, &site.domain);
 
         // Update status to stopped
         {
@@ -4202,6 +4223,9 @@ return false;
         }
         self.stop_mariadb();
         crate::tunnels::stop_all_tunnels(self);
+        crate::redis_service::stop_redis(self);
+        crate::processes::stop_all_background_processes(&self.site_bg_processes);
+        crate::adminer::stop_adminer_worker(self);
     }
 
     pub fn attach_child_to_job(&self, child: &std::process::Child) {
@@ -4246,6 +4270,91 @@ return false;
             self.stop_domain_workers(&updated.domain);
             let _ = self.start_site(&updated.id);
         }
+        Ok(updated)
+    }
+
+    pub fn add_site_process(
+        &self,
+        id_or_domain: &str,
+        name: &str,
+        command: &str,
+        cwd_rel: &str,
+        auto_start: bool,
+        restart_on_crash: bool,
+    ) -> Result<crate::processes::SiteProcessSpec, String> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() || clean_name.len() > 80 {
+            return Err("Process name must be 1–80 characters".to_string());
+        }
+        crate::processes::validate_process_command(command)?;
+        let spec = crate::processes::SiteProcessSpec {
+            id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+            name: clean_name.to_string(),
+            command: command.trim().to_string(),
+            cwd_rel: cwd_rel.trim().to_string(),
+            auto_start,
+            restart_on_crash,
+        };
+        {
+            let mut data = self.data.lock().unwrap();
+            let Some(site) = data
+                .sites
+                .iter_mut()
+                .find(|s| s.id == id_or_domain || s.domain.eq_ignore_ascii_case(id_or_domain))
+            else {
+                return Err("Site not found".to_string());
+            };
+            site.background_processes.push(spec.clone());
+            site.updated_at = chrono::Utc::now().to_rfc3339();
+        }
+        self.save_data();
+        Ok(spec)
+    }
+
+    pub fn remove_site_process(&self, id_or_domain: &str, proc_id: &str) -> Result<bool, String> {
+        let _ = crate::processes::stop_site_process(self, id_or_domain, proc_id);
+        let removed = {
+            let mut data = self.data.lock().unwrap();
+            let Some(site) = data
+                .sites
+                .iter_mut()
+                .find(|s| s.id == id_or_domain || s.domain.eq_ignore_ascii_case(id_or_domain))
+            else {
+                return Err("Site not found".to_string());
+            };
+            let before = site.background_processes.len();
+            site.background_processes.retain(|p| p.id != proc_id);
+            let changed = site.background_processes.len() != before;
+            if changed {
+                site.updated_at = chrono::Utc::now().to_rfc3339();
+            }
+            changed
+        };
+        if removed {
+            self.save_data();
+        }
+        Ok(removed)
+    }
+
+    pub fn set_site_local_cron_enabled(
+        &self,
+        id_or_domain: &str,
+        enabled: bool,
+    ) -> Result<LocalSite, String> {
+        let updated = {
+            let mut data = self.data.lock().unwrap();
+            let Some(site) = data
+                .sites
+                .iter_mut()
+                .find(|s| s.id == id_or_domain || s.domain.eq_ignore_ascii_case(id_or_domain))
+            else {
+                return Err("Site not found".to_string());
+            };
+            site.local_cron_enabled = enabled;
+            site.updated_at = chrono::Utc::now().to_rfc3339();
+            site.clone()
+        };
+        self.save_data();
         Ok(updated)
     }
 

@@ -1275,3 +1275,27 @@ pub(crate) async fn databases_maintenance_cleanup_handler(
     Json(result).into_response()
 }
 
+pub(crate) async fn database_adminer_session_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(db) = find_database_by_id(&state, &id) else {
+        return json_err(StatusCode::NOT_FOUND, "Database not found");
+    };
+    let sqlite_path = if db.engine.eq_ignore_ascii_case("sqlite") {
+        Some(db.file_path.to_string_lossy().to_string())
+    } else {
+        None
+    };
+    match crate::adminer::create_adminer_launch_url(&state, &db.engine, &db.name, sqlite_path).await {
+        Ok(url) => Json(serde_json::json!({
+            "ok": true,
+            "url": url,
+            "engine": db.engine,
+            "database": db.name,
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+

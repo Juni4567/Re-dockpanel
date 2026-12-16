@@ -1726,3 +1726,19 @@ pub(crate) async fn desktop_delete_blueprint_handler(
     }
 }
 
+pub(crate) async fn desktop_open_url_handler(Json(payload): Json<serde_json::Value>) -> Response {
+    let url = payload
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return json_err(StatusCode::BAD_REQUEST, "Only http:// and https:// URLs are allowed");
+    }
+    if crate::open_external_url(url) {
+        Json(serde_json::json!({ "ok": true })).into_response()
+    } else {
+        json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed opening external URL")
+    }
+}
+
