@@ -301,7 +301,7 @@ pub fn load_certified_key(cert_path: &Path, key_path: &Path) -> Result<Arc<Certi
     let key = PrivateKeyDer::from_pem_file(key_path)
         .map_err(|e| format!("Invalid private key PEM {}: {}", key_path.display(), e))?;
 
-    let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key)
+    let signing_key = rustls::crypto::ring::sign::any_supported_type(&key)
         .map_err(|e| format!("Unsupported private key algorithm: {:?}", e))?;
 
     Ok(Arc::new(CertifiedKey::new(certs, signing_key)))

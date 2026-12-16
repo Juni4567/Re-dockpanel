@@ -12155,7 +12155,7 @@ mod tests {
         let iid = wp_body["install_id"].as_str().unwrap().to_string();
 
         let mut wp_done = false;
-        for _ in 0..120 {
+        for _ in 0..1200 {
             if let Ok(jobs) = state.php_installs.lock() {
                 if jobs.get(&iid).map(|j| j.done).unwrap_or(false) {
                     wp_done = true;

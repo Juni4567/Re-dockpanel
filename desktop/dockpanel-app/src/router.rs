@@ -1365,10 +1365,22 @@ pub fn start_ssl_site_router_checked(
 ) -> (tokio::task::JoinHandle<()>, tokio::sync::oneshot::Receiver<bool>) {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let handle = tokio::spawn(async move {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let mut tls_cfg = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_cert_resolver(state.cert_resolver.clone());
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut tls_cfg = match rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+        {
+            Ok(b) => b
+                .with_no_client_auth()
+                .with_cert_resolver(state.cert_resolver.clone()),
+            Err(e) => {
+                crate::logging::error("router-ssl", &format!("Failed initializing TLS config: {}", e));
+                let _ = tx.send(false);
+                return;
+            }
+        };
         tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));
 

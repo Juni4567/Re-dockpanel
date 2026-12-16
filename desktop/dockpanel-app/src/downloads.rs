@@ -53,7 +53,17 @@ where
         percent: Some(0),
     });
 
+    struct PartFileGuard(Option<std::path::PathBuf>);
+    impl Drop for PartFileGuard {
+        fn drop(&mut self) {
+            if let Some(ref p) = self.0 {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
     let part_path = dest_path.with_extension("part");
+    let mut part_guard = PartFileGuard(Some(part_path.clone()));
     let mut file = tokio::fs::File::create(&part_path)
         .await
         .map_err(|e| format!("Failed creating temp file {}: {}", part_path.display(), e))?;
@@ -91,6 +101,7 @@ where
     tokio::fs::rename(&part_path, dest_path)
         .await
         .map_err(|e| format!("Failed moving downloaded archive into place: {}", e))?;
+    part_guard.0 = None;
 
     on_progress(DownloadProgress {
         downloaded_bytes: downloaded,
