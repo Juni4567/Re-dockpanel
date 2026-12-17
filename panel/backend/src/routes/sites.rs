@@ -3032,6 +3032,203 @@ pub async fn health_summary(
     })))
 }
 
+pub(crate) fn compute_cloud_settings_score(
+    domain: &str,
+    runtime: &str,
+    php_version: Option<&str>,
+    php_memory_mb: i32,
+    max_upload_mb: i32,
+    ssl_enabled: bool,
+    fastcgi_cache: bool,
+    redis_cache: bool,
+    waf_enabled: bool,
+    csp_policy: Option<&str>,
+    has_schedule: bool,
+) -> serde_json::Value {
+    let is_php = runtime == "php";
+    let php_ver = php_version.unwrap_or("8.3");
+    let php_supported = !is_php || {
+        let mut parts = php_ver.trim().split('.');
+        let maj: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let min: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        (maj, min) >= (8, 2)
+    };
+    let mem_ok = !is_php || php_memory_mb >= 256;
+    let upload_ok = max_upload_mb >= 64;
+    let cache_or_sec = if is_php {
+        fastcgi_cache || redis_cache || waf_enabled
+    } else {
+        waf_enabled || csp_policy.map(|c| !c.trim().is_empty()).unwrap_or(false)
+    };
+
+    let checks = vec![
+        serde_json::json!({
+            "id": "php_version",
+            "label": "PHP Runtime Currency",
+            "category": "runtime",
+            "passed": php_supported,
+            "points": if php_supported { 20 } else { 5 },
+            "max_points": 20,
+            "detail": if !is_php {
+                format!("Using {runtime} runtime.")
+            } else if php_supported {
+                format!("Running actively supported PHP {php_ver}.")
+            } else {
+                format!("PHP {php_ver} is End-of-Life — upgrade to PHP 8.2+.")
+            },
+            "fix_action": if php_supported { serde_json::Value::Null } else { serde_json::json!("open_config") },
+            "fix_label": if php_supported { serde_json::Value::Null } else { serde_json::json!("Upgrade PHP") },
+            "auto_fixable": false,
+        }),
+        serde_json::json!({
+            "id": "php_memory",
+            "label": "PHP Memory Limit",
+            "category": "performance",
+            "passed": mem_ok,
+            "points": if mem_ok { 20 } else if php_memory_mb >= 128 { 10 } else { 0 },
+            "max_points": 20,
+            "detail": if !is_php {
+                "Not applicable for non-PHP runtime.".to_string()
+            } else if mem_ok {
+                format!("PHP memory_limit is {php_memory_mb}MB.")
+            } else {
+                format!("PHP memory_limit is {php_memory_mb}MB — recommend >= 256MB.")
+            },
+            "fix_action": if mem_ok { serde_json::Value::Null } else { serde_json::json!("raise_memory") },
+            "fix_label": if mem_ok { serde_json::Value::Null } else { serde_json::json!("Set 256MB") },
+            "auto_fixable": !mem_ok,
+        }),
+        serde_json::json!({
+            "id": "upload_limit",
+            "label": "Upload & POST Limit",
+            "category": "runtime",
+            "passed": upload_ok,
+            "points": if upload_ok { 15 } else if max_upload_mb >= 32 { 8 } else { 0 },
+            "max_points": 15,
+            "detail": if upload_ok {
+                format!("Max upload limit is {max_upload_mb}MB.")
+            } else {
+                format!("Max upload limit is {max_upload_mb}MB — recommend >= 64MB.")
+            },
+            "fix_action": if upload_ok { serde_json::Value::Null } else { serde_json::json!("raise_upload") },
+            "fix_label": if upload_ok { serde_json::Value::Null } else { serde_json::json!("Set 64MB") },
+            "auto_fixable": !upload_ok,
+        }),
+        serde_json::json!({
+            "id": "https_enabled",
+            "label": "HTTPS / SSL Enabled",
+            "category": "security",
+            "passed": ssl_enabled,
+            "points": if ssl_enabled { 20 } else { 0 },
+            "max_points": 20,
+            "detail": if ssl_enabled {
+                format!("HTTPS is active for {domain}.")
+            } else {
+                "Site serves plain HTTP — enable Let's Encrypt SSL.".to_string()
+            },
+            "fix_action": if ssl_enabled { serde_json::Value::Null } else { serde_json::json!("provision_ssl") },
+            "fix_label": if ssl_enabled { serde_json::Value::Null } else { serde_json::json!("Secure Site") },
+            "auto_fixable": false,
+        }),
+        serde_json::json!({
+            "id": "caching_security",
+            "label": "Caching & Hardening",
+            "category": "security",
+            "passed": cache_or_sec,
+            "points": if cache_or_sec { 15 } else { 0 },
+            "max_points": 15,
+            "detail": if cache_or_sec {
+                "Page caching, WAF, or CSP security headers are configured.".to_string()
+            } else {
+                "Enable FastCGI/Redis cache or WAF/CSP headers for production resilience.".to_string()
+            },
+            "fix_action": if cache_or_sec { serde_json::Value::Null } else { serde_json::json!("open_security") },
+            "fix_label": if cache_or_sec { serde_json::Value::Null } else { serde_json::json!("Configure") },
+            "auto_fixable": false,
+        }),
+        serde_json::json!({
+            "id": "backup_schedule",
+            "label": "Automated Backup Schedule",
+            "category": "resilience",
+            "passed": has_schedule,
+            "points": if has_schedule { 10 } else { 0 },
+            "max_points": 10,
+            "detail": if has_schedule {
+                "Automated backup schedule is active.".to_string()
+            } else {
+                "No scheduled backups configured — add a daily or weekly backup rule.".to_string()
+            },
+            "fix_action": if has_schedule { serde_json::Value::Null } else { serde_json::json!("open_backups") },
+            "fix_label": if has_schedule { serde_json::Value::Null } else { serde_json::json!("Set Schedule") },
+            "auto_fixable": false,
+        }),
+    ];
+
+    let score: i64 = checks
+        .iter()
+        .filter_map(|c| c.get("points").and_then(|v| v.as_i64()))
+        .sum();
+    let failing_count = checks
+        .iter()
+        .filter(|c| c.get("passed").and_then(|v| v.as_bool()) == Some(false))
+        .count();
+    let grade = match score {
+        90..=100 => "A",
+        75..=89 => "B",
+        60..=74 => "C",
+        40..=59 => "D",
+        _ => "F",
+    };
+
+    serde_json::json!({
+        "score": score,
+        "grade": grade,
+        "failing_count": failing_count,
+        "checks": checks,
+    })
+}
+
+pub(crate) fn compute_cloud_settings_fix_plan(
+    site: &Site,
+    action: &str,
+) -> (i32, i32, Vec<&'static str>) {
+    let mut applied = Vec::new();
+    let mut new_mem = site.php_memory_mb;
+    let mut new_upload = site.max_upload_mb;
+
+    if (action == "raise_memory" || action == "php_memory" || action == "fix_all")
+        && site.runtime == "php"
+        && site.php_memory_mb < 256
+    {
+        new_mem = 256;
+        applied.push("Raised PHP memory limit to 256MB");
+    }
+    if (action == "raise_upload" || action == "upload_limit" || action == "fix_all")
+        && site.max_upload_mb < 64
+    {
+        new_upload = 64;
+        applied.push("Raised max upload limit to 64MB");
+    }
+
+    (new_mem, new_upload, applied)
+}
+
+pub(crate) async fn push_cloud_settings_fix_to_agent(
+    agent: &crate::services::agent::AgentHandle,
+    site: &Site,
+    new_mem: i32,
+    new_upload: i32,
+) -> Result<(), ApiError> {
+    let mut candidate = site.clone();
+    candidate.php_memory_mb = new_mem;
+    candidate.max_upload_mb = new_upload;
+    agent
+        .put(&format!("/nginx/sites/{}", site.domain), build_nginx_body(&candidate))
+        .await
+        .map_err(|e| agent_error("Settings score fix", e))?;
+    Ok(())
+}
+
 /// GET /api/sites/{id}/settings-score — Itemized Website Settings & Server Configuration Score (0-100).
 pub async fn settings_score(
     State(state): State<AppState>,
@@ -3083,141 +3280,19 @@ pub async fn settings_score(
     .await
     .unwrap_or(false);
 
-    let is_php = runtime == "php";
-    let php_ver = php_version.as_deref().unwrap_or("8.3");
-    let php_supported = !is_php || {
-        let mut parts = php_ver.trim().split('.');
-        let maj: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let min: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        (maj, min) >= (8, 2)
-    };
-    let mem_ok = !is_php || php_memory_mb >= 256;
-    let upload_ok = max_upload_mb >= 64;
-    let cache_or_sec = if is_php {
-        fastcgi_cache || redis_cache || waf_enabled
-    } else {
-        waf_enabled || csp_policy.as_deref().map(|c| !c.trim().is_empty()).unwrap_or(false)
-    };
-
-    let checks = vec![
-        serde_json::json!({
-            "id": "php_version",
-            "label": "PHP Runtime Currency",
-            "category": "runtime",
-            "passed": php_supported,
-            "points": if php_supported { 20 } else { 5 },
-            "max_points": 20,
-            "detail": if !is_php {
-                format!("Using {runtime} runtime.")
-            } else if php_supported {
-                format!("Running actively supported PHP {php_ver}.")
-            } else {
-                format!("PHP {php_ver} is End-of-Life — upgrade to PHP 8.2+.")
-            },
-            "fix_action": if php_supported { serde_json::Value::Null } else { serde_json::json!("open_config") },
-            "fix_label": if php_supported { serde_json::Value::Null } else { serde_json::json!("Upgrade PHP") },
-        }),
-        serde_json::json!({
-            "id": "php_memory",
-            "label": "PHP Memory Limit",
-            "category": "performance",
-            "passed": mem_ok,
-            "points": if mem_ok { 20 } else if php_memory_mb >= 128 { 10 } else { 0 },
-            "max_points": 20,
-            "detail": if !is_php {
-                "Not applicable for non-PHP runtime.".to_string()
-            } else if mem_ok {
-                format!("PHP memory_limit is {php_memory_mb}MB.")
-            } else {
-                format!("PHP memory_limit is {php_memory_mb}MB — recommend >= 256MB.")
-            },
-            "fix_action": if mem_ok { serde_json::Value::Null } else { serde_json::json!("raise_memory") },
-            "fix_label": if mem_ok { serde_json::Value::Null } else { serde_json::json!("Set 256MB") },
-        }),
-        serde_json::json!({
-            "id": "upload_limit",
-            "label": "Upload & POST Limit",
-            "category": "runtime",
-            "passed": upload_ok,
-            "points": if upload_ok { 15 } else if max_upload_mb >= 32 { 8 } else { 0 },
-            "max_points": 15,
-            "detail": if upload_ok {
-                format!("Max upload limit is {max_upload_mb}MB.")
-            } else {
-                format!("Max upload limit is {max_upload_mb}MB — recommend >= 64MB.")
-            },
-            "fix_action": if upload_ok { serde_json::Value::Null } else { serde_json::json!("raise_upload") },
-            "fix_label": if upload_ok { serde_json::Value::Null } else { serde_json::json!("Set 64MB") },
-        }),
-        serde_json::json!({
-            "id": "https_enabled",
-            "label": "HTTPS / SSL Enabled",
-            "category": "security",
-            "passed": ssl_enabled,
-            "points": if ssl_enabled { 20 } else { 0 },
-            "max_points": 20,
-            "detail": if ssl_enabled {
-                format!("HTTPS is active for {domain}.")
-            } else {
-                "Site serves plain HTTP — enable Let's Encrypt SSL.".to_string()
-            },
-            "fix_action": if ssl_enabled { serde_json::Value::Null } else { serde_json::json!("provision_ssl") },
-            "fix_label": if ssl_enabled { serde_json::Value::Null } else { serde_json::json!("Secure Site") },
-        }),
-        serde_json::json!({
-            "id": "caching_security",
-            "label": "Caching & Hardening",
-            "category": "security",
-            "passed": cache_or_sec,
-            "points": if cache_or_sec { 15 } else { 0 },
-            "max_points": 15,
-            "detail": if cache_or_sec {
-                "Page caching, WAF, or CSP security headers are configured.".to_string()
-            } else {
-                "Enable FastCGI/Redis cache or WAF/CSP headers for production resilience.".to_string()
-            },
-            "fix_action": if cache_or_sec { serde_json::Value::Null } else { serde_json::json!("open_security") },
-            "fix_label": if cache_or_sec { serde_json::Value::Null } else { serde_json::json!("Configure") },
-        }),
-        serde_json::json!({
-            "id": "backup_schedule",
-            "label": "Automated Backup Schedule",
-            "category": "resilience",
-            "passed": has_schedule,
-            "points": if has_schedule { 10 } else { 0 },
-            "max_points": 10,
-            "detail": if has_schedule {
-                "Automated backup schedule is active.".to_string()
-            } else {
-                "No scheduled backups configured — add a daily or weekly backup rule.".to_string()
-            },
-            "fix_action": if has_schedule { serde_json::Value::Null } else { serde_json::json!("open_backups") },
-            "fix_label": if has_schedule { serde_json::Value::Null } else { serde_json::json!("Set Schedule") },
-        }),
-    ];
-
-    let score: i64 = checks
-        .iter()
-        .filter_map(|c| c.get("points").and_then(|v| v.as_i64()))
-        .sum();
-    let failing_count = checks
-        .iter()
-        .filter(|c| c.get("passed").and_then(|v| v.as_bool()) == Some(false))
-        .count();
-    let grade = match score {
-        90..=100 => "A",
-        75..=89 => "B",
-        60..=74 => "C",
-        40..=59 => "D",
-        _ => "F",
-    };
-
-    Ok(Json(serde_json::json!({
-        "score": score,
-        "grade": grade,
-        "failing_count": failing_count,
-        "checks": checks,
-    })))
+    Ok(Json(compute_cloud_settings_score(
+        &domain,
+        &runtime,
+        php_version.as_deref(),
+        php_memory_mb,
+        max_upload_mb,
+        ssl_enabled,
+        fastcgi_cache,
+        redis_cache,
+        waf_enabled,
+        csp_policy.as_deref(),
+        has_schedule,
+    )))
 }
 
 /// POST /api/sites/{id}/settings-score/fix — Apply 1-click safe limit fixes for Cloud sites.
@@ -3233,38 +3308,22 @@ pub async fn settings_score_fix(
         .and_then(|v| v.as_str())
         .unwrap_or("fix_all");
 
-    let row: Option<(String, String, i32, i32)> = sqlx::query_as(&format!(
-        "SELECT s.domain, s.runtime, s.php_memory_mb, s.max_upload_mb FROM sites s WHERE {}",
-        crate::helpers::SITE_CALLER_PREDICATE
-    ))
-    .bind(id)
-    .bind(claims.sub)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| internal_error("settings score fix", e))?;
+    let site: Site = sqlx::query_as(SITE_FOR_CALLER_ALL.as_str())
+        .bind(id)
+        .bind(claims.sub)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| internal_error("settings score fix", e))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Site not found"))?;
+    let agent = crate::helpers::agent_for_site_server(&state, site.server_id, &site.domain).await?;
 
-    let (_domain, runtime, php_memory_mb, max_upload_mb) =
-        row.ok_or_else(|| err(StatusCode::NOT_FOUND, "Site not found"))?;
-
-    let mut applied = Vec::new();
-    let mut new_mem = php_memory_mb;
-    let mut new_upload = max_upload_mb;
-
-    if (action == "raise_memory" || action == "php_memory" || action == "fix_all")
-        && runtime == "php"
-        && php_memory_mb < 256
-    {
-        new_mem = 256;
-        applied.push("Raised PHP memory limit to 256MB");
-    }
-    if (action == "raise_upload" || action == "upload_limit" || action == "fix_all")
-        && max_upload_mb < 64
-    {
-        new_upload = 64;
-        applied.push("Raised max upload limit to 64MB");
-    }
+    let (new_mem, new_upload, applied) = compute_cloud_settings_fix_plan(&site, action);
 
     if !applied.is_empty() {
+        // Apply to agent first so an unreachable agent leaves Postgres untouched
+        // and never returns ok: true with an inflated score.
+        push_cloud_settings_fix_to_agent(&agent, &site, new_mem, new_upload).await?;
+
         sqlx::query(
             "UPDATE sites SET php_memory_mb = $1, max_upload_mb = $2, updated_at = NOW() WHERE id = $3",
         )
@@ -5324,5 +5383,211 @@ mod tests {
         assert!(is_safe_proxy_port(3000));
         assert!(is_safe_proxy_port(5001));
         assert!(is_safe_proxy_port(65535));
+    }
+
+    #[test]
+    fn test_cloud_settings_check_auto_fixable_flags() {
+        let weak = compute_cloud_settings_score(
+            "example.com",
+            "php",
+            Some("8.3"),
+            128,
+            32,
+            false,
+            false,
+            false,
+            false,
+            None,
+            false,
+        );
+        let checks = weak["checks"].as_array().expect("checks array");
+        assert_eq!(checks.len(), 6);
+        for c in checks {
+            assert!(
+                c.get("auto_fixable").and_then(|v| v.as_bool()).is_some(),
+                "check {} must carry boolean auto_fixable",
+                c["id"]
+            );
+        }
+
+        let raise_mem = checks
+            .iter()
+            .find(|c| c["fix_action"] == "raise_memory")
+            .expect("raise_memory check");
+        assert_eq!(raise_mem["auto_fixable"], true);
+
+        let raise_upload = checks
+            .iter()
+            .find(|c| c["fix_action"] == "raise_upload")
+            .expect("raise_upload check");
+        assert_eq!(raise_upload["auto_fixable"], true);
+
+        let provision_ssl = checks
+            .iter()
+            .find(|c| c["fix_action"] == "provision_ssl")
+            .expect("provision_ssl check");
+        assert_eq!(provision_ssl["auto_fixable"], false);
+
+        for non_auto in ["open_security", "open_backups"] {
+            let item = checks
+                .iter()
+                .find(|c| c["fix_action"] == non_auto)
+                .unwrap_or_else(|| panic!("missing {non_auto}"));
+            assert_eq!(item["auto_fixable"], false);
+        }
+
+        let passing = compute_cloud_settings_score(
+            "example.com",
+            "php",
+            Some("8.4"),
+            256,
+            64,
+            true,
+            true,
+            false,
+            true,
+            Some("default-src 'self'"),
+            true,
+        );
+        assert_eq!(passing["score"], 100);
+        assert_eq!(passing["grade"], "A");
+        for c in passing["checks"].as_array().expect("passing checks") {
+            assert_eq!(c["auto_fixable"], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_cloud_settings_score_fix_pushes_candidate_and_fails_on_unreachable_agent() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let now = chrono::Utc::now();
+        let site = Site {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            server_id: Some(Uuid::new_v4()),
+            domain: "cloud.example.com".to_string(),
+            runtime: "php".to_string(),
+            status: "active".to_string(),
+            proxy_port: None,
+            php_version: Some("8.4".to_string()),
+            root_path: None,
+            ssl_enabled: true,
+            ssl_cert_path: Some("/etc/ssl/cert.pem".to_string()),
+            ssl_key_path: Some("/etc/ssl/key.pem".to_string()),
+            ssl_expiry: None,
+            ssl_profile: None,
+            ssl_renewal_at: None,
+            ssl_renewal_checked_at: None,
+            ssl_challenge: None,
+            ssl_cert_subject: None,
+            ssl_wildcard: None,
+            ssl_dns_zone_id: None,
+            rate_limit: Some(120),
+            max_upload_mb: 16,
+            php_memory_mb: 128,
+            php_max_workers: 5,
+            custom_nginx: None,
+            php_preset: Some("wordpress".to_string()),
+            app_command: None,
+            parent_site_id: None,
+            synced_at: None,
+            enabled: true,
+            fastcgi_cache: true,
+            redis_cache: false,
+            redis_db: 0,
+            waf_enabled: true,
+            waf_mode: "on".to_string(),
+            csp_policy: Some("default-src 'self'".to_string()),
+            permissions_policy: None,
+            bot_protection: "off".to_string(),
+            bandwidth_quota_mb: None,
+            bandwidth_suspended_at: None,
+            sftp_enabled: false,
+            sftp_uid: None,
+            sftp_gid: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let (new_mem, new_upload, applied) = compute_cloud_settings_fix_plan(&site, "fix_all");
+        assert_eq!(new_mem, 256);
+        assert_eq!(new_upload, 64);
+        assert_eq!(applied.len(), 2);
+
+        // Unreachable agent must return Err (502 Bad Gateway) before DB update.
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        let dead_agent = crate::services::agent::AgentHandle::Remote(
+            crate::services::agent::RemoteAgentClient::new_with_pin(
+                format!("http://127.0.0.1:{closed_port}"),
+                "tok".to_string(),
+                None,
+            ),
+        );
+        let err_res = push_cloud_settings_fix_to_agent(&dead_agent, &site, new_mem, new_upload).await;
+        assert!(err_res.is_err(), "unreachable agent must abort before UPDATE sites");
+
+        // Reachable mock agent must receive PUT /nginx/sites/{domain} with full candidate body.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let mut collected = Vec::new();
+            loop {
+                let n = sock.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                collected.extend_from_slice(&buf[..n]);
+                let s = String::from_utf8_lossy(&collected);
+                if let Some(hdr_end) = s.find("\r\n\r\n") {
+                    let headers = &s[..hdr_end];
+                    let content_len: usize = headers
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.eq_ignore_ascii_case("content-length") {
+                                v.trim().parse().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    if collected.len() >= hdr_end + 4 + content_len {
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"ok":true}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&collected).to_string()
+        });
+
+        let live_agent = crate::services::agent::AgentHandle::Remote(
+            crate::services::agent::RemoteAgentClient::new_with_pin(
+                format!("http://127.0.0.1:{port}"),
+                "tok".to_string(),
+                None,
+            ),
+        );
+        push_cloud_settings_fix_to_agent(&live_agent, &site, new_mem, new_upload)
+            .await
+            .expect("live agent PUT should succeed");
+
+        let raw_req = server_task.await.unwrap();
+        assert!(raw_req.starts_with("PUT /nginx/sites/cloud.example.com "), "raw req: {raw_req}");
+        let (_, req_body) = raw_req.split_once("\r\n\r\n").unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(req_body).unwrap();
+        assert_eq!(parsed["php_memory_mb"], 256);
+        assert_eq!(parsed["max_upload_mb"], 64);
+        assert_eq!(parsed["waf_enabled"], true);
+        assert_eq!(parsed["php_preset"], "wordpress");
     }
 }

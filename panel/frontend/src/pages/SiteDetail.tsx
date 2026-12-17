@@ -979,6 +979,10 @@ export default function SiteDetail() {
     );
   }
 
+  const autoFixableCount = settingsScore
+    ? settingsScore.checks.filter((c) => !c.passed && c.auto_fixable === true).length
+    : 0;
+
   const headerBadges = (
     <>
       {healthSummary && (
@@ -1020,9 +1024,9 @@ export default function SiteDetail() {
             label="Website Settings Score (0–100)"
             description="Measures PHP currency, memory & upload limits, HTTPS, Xdebug/caching overhead, and backup schedules."
             items={settingsScore.checks.map((c) => `${c.passed ? "✓" : "!"} ${c.label}: ${c.points}/${c.max_points} pts`)}
-            ctaLabel={settingsScore.score < 100 ? "Fix All Settings" : "Open Config"}
+            ctaLabel={autoFixableCount > 0 ? "Fix All Settings" : "Open Config"}
             onCtaClick={() =>
-              settingsScore.score < 100 ? void handleFixSiteSetting("fix_all") : selectSiteTab("config")
+              autoFixableCount > 0 ? void handleFixSiteSetting("fix_all") : selectSiteTab("config")
             }
           />
         </span>

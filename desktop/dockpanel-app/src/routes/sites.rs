@@ -2087,6 +2087,17 @@ pub(crate) struct ScoreCheckItem {
     pub detail: String,
     pub fix_action: Option<&'static str>,
     pub fix_label: Option<&'static str>,
+    pub auto_fixable: bool,
+}
+
+pub(crate) fn score_grade(score: u32) -> &'static str {
+    match score {
+        90..=100 => "A",
+        75..=89 => "B",
+        60..=74 => "C",
+        40..=59 => "D",
+        _ => "F",
+    }
 }
 
 pub(crate) fn is_php_version_supported(version: &str) -> bool {
@@ -2151,6 +2162,7 @@ pub(crate) fn compute_desktop_health_checks(
         detail: reach_detail,
         fix_action: reach_fix,
         fix_label: reach_fix_lbl,
+        auto_fixable: false,
     });
 
     // 2. HTTPS / Local SSL (25 pts)
@@ -2168,6 +2180,7 @@ pub(crate) fn compute_desktop_health_checks(
         },
         fix_action: if ssl_ready { None } else { Some("provision_ssl") },
         fix_label: if ssl_ready { None } else { Some("Enable HTTPS") },
+        auto_fixable: !ssl_ready,
     });
 
     // 3. Backup freshness (25 pts)
@@ -2187,6 +2200,7 @@ pub(crate) fn compute_desktop_health_checks(
         detail: bk_detail,
         fix_action: if bk_pass { None } else { Some("open_backups") },
         fix_label: if bk_pass { None } else { Some("Open Backups") },
+        auto_fixable: false,
     });
 
     // 4. Error log hygiene (15 pts)
@@ -2215,6 +2229,7 @@ pub(crate) fn compute_desktop_health_checks(
         detail: err_detail,
         fix_action: if err_pass { None } else { Some("view_logs") },
         fix_label: if err_pass { None } else { Some("Inspect Logs") },
+        auto_fixable: false,
     });
 
     let total: u32 = checks.iter().map(|c| c.points).sum();
@@ -2246,6 +2261,7 @@ pub(crate) fn compute_desktop_settings_checks(
         },
         fix_action: if php_ok { None } else { Some("upgrade_php") },
         fix_label: if php_ok { None } else { Some("Upgrade PHP") },
+        auto_fixable: !php_ok,
     });
 
     // 2. PHP Memory Limit (20 pts)
@@ -2266,6 +2282,7 @@ pub(crate) fn compute_desktop_settings_checks(
         },
         fix_action: if mem_ok { None } else { Some("raise_memory") },
         fix_label: if mem_ok { None } else { Some("Set 256MB") },
+        auto_fixable: !mem_ok,
     });
 
     // 3. Upload / POST Size Limit (15 pts)
@@ -2284,6 +2301,7 @@ pub(crate) fn compute_desktop_settings_checks(
         },
         fix_action: if upload_ok { None } else { Some("raise_upload") },
         fix_label: if upload_ok { None } else { Some("Set 64MB") },
+        auto_fixable: !upload_ok,
     });
 
     // 4. HTTPS Enabled (20 pts)
@@ -2301,6 +2319,7 @@ pub(crate) fn compute_desktop_settings_checks(
         },
         fix_action: if ssl_ready { None } else { Some("provision_ssl") },
         fix_label: if ssl_ready { None } else { Some("Enable HTTPS") },
+        auto_fixable: !ssl_ready,
     });
 
     // 5. Xdebug Performance Mode (15 pts)
@@ -2319,6 +2338,7 @@ pub(crate) fn compute_desktop_settings_checks(
         },
         fix_action: if xdebug_off { None } else { Some("disable_xdebug") },
         fix_label: if xdebug_off { None } else { Some("Turn Off Xdebug") },
+        auto_fixable: !xdebug_off,
     });
 
     // 6. Automated Backup Schedule (10 pts)
@@ -2337,6 +2357,7 @@ pub(crate) fn compute_desktop_settings_checks(
         },
         fix_action: if sched_on { None } else { Some("enable_backup_schedule") },
         fix_label: if sched_on { None } else { Some("Enable Daily") },
+        auto_fixable: !sched_on,
     });
 
     let total: u32 = checks.iter().map(|c| c.points).sum();
@@ -2456,13 +2477,7 @@ pub(crate) async fn site_settings_score_handler(
     let ssl_ready = site.ssl_enabled && cert_exists && state.get_ssl_port().is_some();
     let (score, checks) = compute_desktop_settings_checks(&site, ssl_ready);
     let failing_count = checks.iter().filter(|c| !c.passed).count();
-    let grade = match score {
-        90..=100 => "A",
-        75..=89 => "B",
-        60..=74 => "C",
-        40..=59 => "D",
-        _ => "F",
-    };
+    let grade = score_grade(score);
 
     Json(serde_json::json!({
         "score": score,
@@ -2595,6 +2610,7 @@ pub(crate) async fn site_settings_score_fix_handler(
         "warnings": warnings,
         "site": updated,
         "score": score,
+        "grade": score_grade(score),
         "failing_count": checks.iter().filter(|c| !c.passed).count(),
         "checks": checks
     }))
@@ -3967,6 +3983,99 @@ mod health_settings_score_tests {
         assert!(is_php_version_supported("8.3"));
         assert!(is_php_version_supported("8.4"));
         assert!(is_php_version_supported("8.5"));
+    }
+
+    #[tokio::test]
+    async fn test_settings_score_fix_returns_grade_and_auto_fixable() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        // 1. score_grade boundaries A..F
+        assert_eq!(score_grade(100), "A");
+        assert_eq!(score_grade(90), "A");
+        assert_eq!(score_grade(89), "B");
+        assert_eq!(score_grade(75), "B");
+        assert_eq!(score_grade(74), "C");
+        assert_eq!(score_grade(60), "C");
+        assert_eq!(score_grade(59), "D");
+        assert_eq!(score_grade(40), "D");
+        assert_eq!(score_grade(39), "F");
+        assert_eq!(score_grade(0), "F");
+
+        // 2. compute_desktop_settings_checks sets auto_fixable properly
+        let perfect_site = sample_site();
+        let (_, perfect_checks) = compute_desktop_settings_checks(&perfect_site, true);
+        assert!(perfect_checks.iter().all(|c| !c.auto_fixable));
+
+        let mut weak = sample_site();
+        weak.id = "weak-1".to_string();
+        weak.domain = "weak.local".to_string();
+        weak.status = "stopped".to_string();
+        weak.php_version = "7.4".to_string();
+        weak.php_memory_mb = 64;
+        weak.max_upload_mb = 16;
+        weak.xdebug_mode = "debug".to_string();
+        weak.backup_schedule = "off".to_string();
+        weak.ssl_enabled = false;
+
+        let (_, weak_checks) = compute_desktop_settings_checks(&weak, false);
+        assert!(weak_checks.iter().all(|c| !c.passed && c.auto_fixable));
+        let ssl_chk = weak_checks
+            .iter()
+            .find(|c| c.fix_action == Some("provision_ssl"))
+            .expect("provision_ssl check");
+        assert!(ssl_chk.auto_fixable);
+
+        // 3. POST /sites/{id}/settings-score/fix emits grade + auto_fixable in JSON
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_settings_fix_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites")));
+        {
+            let mut data = state.data.lock().unwrap();
+            data.sites.push(weak.clone());
+        }
+
+        let router = build_api_router(state);
+        let res = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sites/{}/settings-score/fix", weak.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"action":"raise_memory"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["ok"], true);
+        let score = body["score"].as_u64().expect("score") as u32;
+        let expected_grade = score_grade(score);
+        assert_eq!(body["grade"].as_str(), Some(expected_grade));
+        assert!(["A", "B", "C", "D", "F"].contains(&expected_grade));
+
+        let resp_checks = body["checks"].as_array().expect("checks array");
+        let mem = resp_checks
+            .iter()
+            .find(|c| c["id"] == "php_memory")
+            .expect("php_memory check");
+        assert_eq!(mem["passed"], true);
+        assert_eq!(mem["auto_fixable"], false);
+
+        let ssl = resp_checks
+            .iter()
+            .find(|c| c["fix_action"] == "provision_ssl")
+            .expect("provision_ssl check");
+        assert_eq!(ssl["passed"], false);
+        assert_eq!(ssl["auto_fixable"], true);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

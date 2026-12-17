@@ -12,6 +12,7 @@ export interface ScoreCheckItem {
   detail: string;
   fix_action?: string | null;
   fix_label?: string | null;
+  auto_fixable?: boolean;
 }
 
 export interface SiteHealthSummaryData {
@@ -151,13 +152,8 @@ export default function SiteHealthGaugeCard({
   const healthFailing = healthChecks.filter((c) => !c.passed);
 
   const activeChecks = activeView === "settings" ? settingsChecks : healthChecks;
-  const hasAutoFixableSettings = settingsFailing.some(
-    (c) =>
-      c.fix_action &&
-      !["open_backups", "open_config", "open_security", "view_logs", "open_monitors"].includes(
-        c.fix_action
-      )
-  );
+  const autoFixableCount = settingsFailing.filter((c) => c.auto_fixable === true).length;
+  const hasAutoFixableSettings = autoFixableCount > 0;
 
   const handleAction = (action: string) => {
     if (action === "view_logs") {
