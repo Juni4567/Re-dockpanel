@@ -14,6 +14,7 @@ export interface ComponentUpdateItem {
   updatable: boolean;
   detail: string;
   release_url?: string | null;
+  note?: string | null;
 }
 
 export interface ComponentUpdatesSnapshot {
@@ -118,7 +119,11 @@ export function ComponentsUpdateView({
                   <span className="px-1.5 py-0.5 rounded bg-dark-900 border border-dark-700 text-[10px] font-mono uppercase text-dark-400">
                     {comp.category}
                   </span>
-                  {comp.update_available ? (
+                  {comp.id === "mariadb" && comp.installed && !comp.updatable ? (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-dark-700/80 text-dark-300">
+                      Installed (manual upgrade)
+                    </span>
+                  ) : comp.update_available ? (
                     <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
                       Update Available
                     </span>
@@ -129,6 +134,11 @@ export function ComponentsUpdateView({
                   ) : (
                     <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-dark-900 border border-dark-700 text-dark-400">
                       Not installed
+                    </span>
+                  )}
+                  {comp.note && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                      {comp.note}
                     </span>
                   )}
                 </div>

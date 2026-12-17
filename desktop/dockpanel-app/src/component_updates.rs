@@ -45,6 +45,23 @@ pub struct ComponentUpdateItem {
     pub updatable: bool,
     pub detail: String,
     pub release_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpstreamComponentsCatalog {
+    pub fetched_at_unix: u64,
+    pub checked_at: String,
+    pub php_source: String,
+    pub php_catalog: Vec<PhpReleaseEntry>,
+    pub mariadb: Option<(String, String)>,
+    pub redis: Option<(String, String)>,
+    pub cloudflared: Option<(String, String)>,
+    pub mkcert: Option<(String, String)>,
+    pub wp_cli: Option<(String, String)>,
+    pub composer: Option<(String, String)>,
+    pub adminer: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,7 +303,7 @@ fn detect_cli_version(exe: &Path, args: &[&str]) -> Option<String> {
     extract_version(&combined)
 }
 
-/// Discover all locally installed PHP branch folders (`php8.4`, `php8.3`, etc.) under USERPROFILE\DockPanel\php.
+/// Discover all locally installed PHP branch folders (`php8.4`, `php8.3`, etc.) under USERPROFILE\DockPanel\bin\php.
 pub fn discover_installed_php_branches() -> Vec<String> {
     let mut branches = Vec::new();
     if let Some(base) = crate::state::dockpanel_php_dir() {
@@ -297,7 +314,9 @@ pub fn discover_installed_php_branches() -> Vec<String> {
                 }
                 let name = entry.file_name().to_string_lossy().to_lowercase();
                 if let Some(ver) = name.strip_prefix("php") {
-                    if entry.path().join("php.exe").is_file() {
+                    if crate::frameworks::validate_php_version(ver).is_ok()
+                        && entry.path().join("php.exe").is_file()
+                    {
                         branches.push(ver.to_string());
                     }
                 }
@@ -441,35 +460,26 @@ async fn fetch_latest_composer(client: &reqwest::Client) -> Option<(String, Stri
     Some((ver.to_string(), "https://getcomposer.org/changelog/".to_string()))
 }
 
-pub fn load_component_updates_cache(data_dir: &Path) -> Option<ComponentUpdatesSnapshot> {
-    let path = cache_dir_for(data_dir).join("components_updates.json");
+pub fn load_upstream_catalog_cache(data_dir: &Path) -> Option<UpstreamComponentsCatalog> {
+    let path = cache_dir_for(data_dir).join("components_upstream_catalog.json");
     let raw = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
-fn save_component_updates_cache(data_dir: &Path, snap: &ComponentUpdatesSnapshot) {
+pub fn save_upstream_catalog_cache(data_dir: &Path, catalog: &UpstreamComponentsCatalog) {
     let dir = cache_dir_for(data_dir);
     let _ = std::fs::create_dir_all(&dir);
-    if let Ok(json) = serde_json::to_string_pretty(snap) {
-        let _ = std::fs::write(dir.join("components_updates.json"), json);
+    if let Ok(json) = serde_json::to_string_pretty(catalog) {
+        let _ = std::fs::write(dir.join("components_upstream_catalog.json"), json);
     }
 }
 
-/// Inspect all managed Desktop components (PHP branches, MariaDB, Redis, cloudflared, wp-cli, composer, mkcert, adminer)
-/// against their live upstream release APIs (cached for 24h unless `force_refresh = true`).
-pub async fn check_all_component_updates(
-    state: &crate::state::AppState,
+async fn fetch_upstream_components_catalog(
+    data_dir: &Path,
     force_refresh: bool,
-) -> ComponentUpdatesSnapshot {
+    stale: Option<UpstreamComponentsCatalog>,
+) -> (UpstreamComponentsCatalog, String) {
     let now = now_unix();
-    if !force_refresh {
-        if let Some(cached) = load_component_updates_cache(&state.config_dir) {
-            if now.saturating_sub(cached.fetched_at_unix) < CACHE_TTL_SECS {
-                return cached;
-            }
-        }
-    }
-
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent(format!("DockPanel-Desktop/{}", env!("CARGO_PKG_VERSION")))
@@ -477,7 +487,7 @@ pub async fn check_all_component_updates(
         .unwrap_or_default();
 
     let (php_fut, mdb_fut, cf_fut, wp_fut, mkcert_fut, comp_fut, adminer_fut, redis_fut) = (
-        get_php_release_catalog(&state.config_dir, force_refresh),
+        get_php_release_catalog(data_dir, force_refresh),
         fetch_latest_mariadb_lts(&client),
         fetch_github_latest_tag(&client, "cloudflare/cloudflared"),
         fetch_github_latest_tag(&client, "wp-cli/wp-cli"),
@@ -487,11 +497,62 @@ pub async fn check_all_component_updates(
         fetch_github_latest_tag(&client, "redis-windows/redis-windows"),
     );
 
-    let ((php_catalog, php_source, checked_at), latest_mdb, latest_cf, latest_wp, latest_mkcert, latest_comp, latest_adminer, latest_redis) =
-        tokio::join!(php_fut, mdb_fut, cf_fut, wp_fut, mkcert_fut, comp_fut, adminer_fut, redis_fut);
+    let (
+        (php_catalog, php_source, checked_at),
+        latest_mdb,
+        latest_cf,
+        latest_wp,
+        latest_mkcert,
+        latest_comp,
+        latest_adminer,
+        latest_redis,
+    ) = tokio::join!(
+        php_fut,
+        mdb_fut,
+        cf_fut,
+        wp_fut,
+        mkcert_fut,
+        comp_fut,
+        adminer_fut,
+        redis_fut
+    );
 
+    let any_tool_live = latest_mdb.is_some()
+        || latest_cf.is_some()
+        || latest_wp.is_some()
+        || latest_mkcert.is_some()
+        || latest_comp.is_some()
+        || latest_adminer.is_some()
+        || latest_redis.is_some();
+
+    let catalog = UpstreamComponentsCatalog {
+        fetched_at_unix: now,
+        checked_at,
+        php_source: php_source.clone(),
+        php_catalog,
+        mariadb: latest_mdb.or_else(|| stale.as_ref().and_then(|s| s.mariadb.clone())),
+        redis: latest_redis.or_else(|| stale.as_ref().and_then(|s| s.redis.clone())),
+        cloudflared: latest_cf.or_else(|| stale.as_ref().and_then(|s| s.cloudflared.clone())),
+        mkcert: latest_mkcert.or_else(|| stale.as_ref().and_then(|s| s.mkcert.clone())),
+        wp_cli: latest_wp.or_else(|| stale.as_ref().and_then(|s| s.wp_cli.clone())),
+        composer: latest_comp.or_else(|| stale.as_ref().and_then(|s| s.composer.clone())),
+        adminer: latest_adminer.or_else(|| stale.as_ref().and_then(|s| s.adminer.clone())),
+    };
+
+    if php_source == "live" || any_tool_live {
+        save_upstream_catalog_cache(data_dir, &catalog);
+    }
+
+    (catalog, php_source)
+}
+
+fn build_component_items_from_local(
+    config_dir: &Path,
+    catalog: &UpstreamComponentsCatalog,
+) -> Vec<ComponentUpdateItem> {
     let mut components: Vec<ComponentUpdateItem> = Vec::new();
-    let php_map: HashMap<String, PhpReleaseEntry> = php_catalog
+    let php_map: HashMap<String, PhpReleaseEntry> = catalog
+        .php_catalog
         .iter()
         .cloned()
         .map(|e| (e.branch.clone(), e))
@@ -499,7 +560,7 @@ pub async fn check_all_component_updates(
 
     // 1. PHP branches (every installed branch + newest active upstream branch if not installed)
     let mut php_branches = discover_installed_php_branches();
-    if let Some(newest) = php_catalog.first() {
+    if let Some(newest) = catalog.php_catalog.first() {
         if !php_branches.contains(&newest.branch) {
             php_branches.insert(0, newest.branch.clone());
         }
@@ -542,14 +603,17 @@ pub async fn check_all_component_updates(
                 )
             },
             release_url: Some("https://windows.php.net/download/".to_string()),
+            note: None,
         });
     }
 
     // 2. MariaDB
     let mdb_exe = crate::mariadb::find_mariadbd_binary();
     let mdb_installed = mdb_exe.is_some();
-    let mdb_ver = mdb_exe.as_deref().and_then(|p| detect_cli_version(p, &["--version"]));
-    let mdb_upd = match (mdb_ver.as_deref(), latest_mdb.as_ref().map(|x| x.0.as_str())) {
+    let mdb_ver = mdb_exe
+        .as_deref()
+        .and_then(|p| detect_cli_version(p, &["--version"]));
+    let mdb_upd = match (mdb_ver.as_deref(), catalog.mariadb.as_ref().map(|x| x.0.as_str())) {
         (Some(inst), Some(lat)) => is_newer_version(lat, inst),
         _ => false,
     };
@@ -559,7 +623,7 @@ pub async fn check_all_component_updates(
         category: "database".to_string(),
         installed: mdb_installed,
         installed_version: mdb_ver,
-        latest_version: latest_mdb.as_ref().map(|x| x.0.clone()),
+        latest_version: catalog.mariadb.as_ref().map(|x| x.0.clone()),
         update_available: mdb_upd,
         updatable: !mdb_installed,
         detail: if mdb_installed {
@@ -567,14 +631,27 @@ pub async fn check_all_component_updates(
         } else {
             "Not installed yet — click Install to enable local databases.".to_string()
         },
-        release_url: latest_mdb.map(|x| x.1),
+        release_url: catalog.mariadb.as_ref().map(|x| x.1.clone()),
+        note: None,
     });
 
     // 3. Redis
     let redis_exe = crate::redis_service::find_redis_binary();
     let redis_installed = redis_exe.is_some();
-    let redis_ver = redis_exe.as_deref().and_then(|p| detect_cli_version(p, &["--version"]));
-    let redis_upd = match (redis_ver.as_deref(), latest_redis.as_ref().map(|x| x.0.as_str())) {
+    let redis_managed = redis_exe
+        .as_deref()
+        .map(crate::redis_service::is_managed_redis_binary)
+        .unwrap_or(false);
+    let redis_updatable = !redis_installed || redis_managed;
+    let redis_note = if redis_installed && !redis_managed {
+        Some("Externally managed".to_string())
+    } else {
+        None
+    };
+    let redis_ver = redis_exe
+        .as_deref()
+        .and_then(|p| detect_cli_version(p, &["--version"]));
+    let redis_upd = match (redis_ver.as_deref(), catalog.redis.as_ref().map(|x| x.0.as_str())) {
         (Some(inst), Some(lat)) => is_newer_version(lat, inst),
         _ => false,
     };
@@ -584,22 +661,35 @@ pub async fn check_all_component_updates(
         category: "service".to_string(),
         installed: redis_installed,
         installed_version: redis_ver,
-        latest_version: latest_redis.as_ref().map(|x| x.0.clone()),
+        latest_version: catalog.redis.as_ref().map(|x| x.0.clone()),
         update_available: redis_upd,
-        updatable: true,
+        updatable: redis_updatable,
         detail: if redis_installed {
-            "Local Redis object & queue cache.".to_string()
+            if redis_managed {
+                "Local Redis object & queue cache.".to_string()
+            } else {
+                format!(
+                    "Using external Redis binary ({}).",
+                    redis_exe
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                )
+            }
         } else {
             "Optional in-memory cache for WordPress & Laravel.".to_string()
         },
-        release_url: latest_redis.map(|x| x.1),
+        release_url: catalog.redis.as_ref().map(|x| x.1.clone()),
+        note: redis_note,
     });
 
     // 4. cloudflared
     let cf_exe = crate::tunnels::find_cloudflared_binary();
     let cf_installed = cf_exe.is_some();
-    let cf_ver = cf_exe.as_deref().and_then(|p| detect_cli_version(p, &["--version"]));
-    let cf_upd = match (cf_ver.as_deref(), latest_cf.as_ref().map(|x| x.0.as_str())) {
+    let cf_ver = cf_exe
+        .as_deref()
+        .and_then(|p| detect_cli_version(p, &["--version"]));
+    let cf_upd = match (cf_ver.as_deref(), catalog.cloudflared.as_ref().map(|x| x.0.as_str())) {
         (Some(inst), Some(lat)) => is_newer_version(lat, inst),
         _ => false,
     };
@@ -609,18 +699,21 @@ pub async fn check_all_component_updates(
         category: "tool".to_string(),
         installed: cf_installed,
         installed_version: cf_ver,
-        latest_version: latest_cf.as_ref().map(|x| x.0.clone()),
+        latest_version: catalog.cloudflared.as_ref().map(|x| x.0.clone()),
         update_available: cf_upd,
         updatable: true,
         detail: "Powers 1-click Live Preview sharing URLs.".to_string(),
-        release_url: latest_cf.map(|x| x.1),
+        release_url: catalog.cloudflared.as_ref().map(|x| x.1.clone()),
+        note: None,
     });
 
     // 5. mkcert
     let mk_exe = crate::ssl::find_mkcert_binary();
     let mk_installed = mk_exe.is_some();
-    let mk_ver = mk_exe.as_deref().and_then(|p| detect_cli_version(p, &["-version"]));
-    let mk_upd = match (mk_ver.as_deref(), latest_mkcert.as_ref().map(|x| x.0.as_str())) {
+    let mk_ver = mk_exe
+        .as_deref()
+        .and_then(|p| detect_cli_version(p, &["-version"]));
+    let mk_upd = match (mk_ver.as_deref(), catalog.mkcert.as_ref().map(|x| x.0.as_str())) {
         (Some(inst), Some(lat)) => is_newer_version(lat, inst),
         _ => false,
     };
@@ -630,26 +723,26 @@ pub async fn check_all_component_updates(
         category: "tool".to_string(),
         installed: mk_installed,
         installed_version: mk_ver,
-        latest_version: latest_mkcert.as_ref().map(|x| x.0.clone()),
+        latest_version: catalog.mkcert.as_ref().map(|x| x.0.clone()),
         update_available: mk_upd,
         updatable: true,
         detail: "Issues browser-trusted local HTTPS certificates.".to_string(),
-        release_url: latest_mkcert.map(|x| x.1),
+        release_url: catalog.mkcert.as_ref().map(|x| x.1.clone()),
+        note: None,
     });
 
     // 6. WP-CLI
     let wp_phar = crate::state::dockpanel_php_dir().map(|d| d.join("wp-cli.phar"));
     let wp_installed = wp_phar.as_ref().map(|p| p.is_file()).unwrap_or(false);
     let wp_ver = if wp_installed {
-        crate::state::find_php_binary(None)
-            .and_then(|php| {
-                let phar = wp_phar.as_ref()?;
-                detect_cli_version(&php, &[&phar.to_string_lossy(), "--version"])
-            })
+        crate::state::find_php_binary(None).and_then(|php| {
+            let phar = wp_phar.as_ref()?;
+            detect_cli_version(&php, &[&phar.to_string_lossy(), "--version"])
+        })
     } else {
         None
     };
-    let wp_upd = match (wp_ver.as_deref(), latest_wp.as_ref().map(|x| x.0.as_str())) {
+    let wp_upd = match (wp_ver.as_deref(), catalog.wp_cli.as_ref().map(|x| x.0.as_str())) {
         (Some(inst), Some(lat)) => is_newer_version(lat, inst),
         _ => false,
     };
@@ -659,11 +752,12 @@ pub async fn check_all_component_updates(
         category: "tool".to_string(),
         installed: wp_installed,
         installed_version: wp_ver,
-        latest_version: latest_wp.as_ref().map(|x| x.0.clone()),
+        latest_version: catalog.wp_cli.as_ref().map(|x| x.0.clone()),
         update_available: wp_upd,
         updatable: true,
         detail: "WordPress command-line toolkit for updates, search-replace, and cron.".to_string(),
-        release_url: latest_wp.map(|x| x.1),
+        release_url: catalog.wp_cli.as_ref().map(|x| x.1.clone()),
+        note: None,
     });
 
     // 7. Composer
@@ -677,7 +771,7 @@ pub async fn check_all_component_updates(
     } else {
         None
     };
-    let comp_upd = match (comp_ver.as_deref(), latest_comp.as_ref().map(|x| x.0.as_str())) {
+    let comp_upd = match (comp_ver.as_deref(), catalog.composer.as_ref().map(|x| x.0.as_str())) {
         (Some(inst), Some(lat)) => is_newer_version(lat, inst),
         _ => false,
     };
@@ -687,29 +781,28 @@ pub async fn check_all_component_updates(
         category: "tool".to_string(),
         installed: comp_installed,
         installed_version: comp_ver,
-        latest_version: latest_comp.as_ref().map(|x| x.0.clone()),
+        latest_version: catalog.composer.as_ref().map(|x| x.0.clone()),
         update_available: comp_upd,
         updatable: true,
         detail: "PHP dependency manager used for Laravel & CodeIgniter installs.".to_string(),
-        release_url: latest_comp.map(|x| x.1),
+        release_url: catalog.composer.as_ref().map(|x| x.1.clone()),
+        note: None,
     });
 
     // 8. Adminer
-    let adminer_path = crate::adminer::adminer_php_path(&state.config_dir);
+    let adminer_path = crate::adminer::adminer_php_path(config_dir);
     let adminer_installed = adminer_path.is_file();
     let adminer_ver = if adminer_installed {
-        std::fs::read_to_string(&adminer_path)
-            .ok()
-            .and_then(|txt| {
-                txt.lines()
-                    .take(40)
-                    .find(|l| l.contains("@version") || l.contains("Adminer "))
-                    .and_then(extract_version)
-            })
+        std::fs::read_to_string(&adminer_path).ok().and_then(|txt| {
+            txt.lines()
+                .take(40)
+                .find(|l| l.contains("@version") || l.contains("Adminer "))
+                .and_then(extract_version)
+        })
     } else {
         None
     };
-    let adminer_upd = match (adminer_ver.as_deref(), latest_adminer.as_ref().map(|x| x.0.as_str())) {
+    let adminer_upd = match (adminer_ver.as_deref(), catalog.adminer.as_ref().map(|x| x.0.as_str())) {
         (Some(inst), Some(lat)) => is_newer_version(lat, inst),
         _ => false,
     };
@@ -719,26 +812,152 @@ pub async fn check_all_component_updates(
         category: "database".to_string(),
         installed: adminer_installed,
         installed_version: adminer_ver,
-        latest_version: latest_adminer.as_ref().map(|x| x.0.clone()),
+        latest_version: catalog.adminer.as_ref().map(|x| x.0.clone()),
         update_available: adminer_upd,
         updatable: true,
         detail: "Lightweight web SQL browser for local MariaDB & SQLite databases.".to_string(),
-        release_url: latest_adminer.map(|x| x.1),
+        release_url: catalog.adminer.as_ref().map(|x| x.1.clone()),
+        note: None,
     });
 
-    let updates_available = components.iter().filter(|c| c.update_available).count();
-    let snap = ComponentUpdatesSnapshot {
-        checked_at,
-        fetched_at_unix: now,
-        source: php_source,
-        updates_available,
-        components,
-    };
-    save_component_updates_cache(&state.config_dir, &snap);
-    snap
+    components
 }
 
-/// Download a file to a temp path and atomically replace `target`.
+/// Inspect all managed Desktop components (PHP branches, MariaDB, Redis, cloudflared, wp-cli, composer, mkcert, adminer)
+/// using a 24h cache for upstream release metadata while always probing local binary/version status fresh
+/// inside `spawn_blocking`.
+pub async fn check_all_component_updates(
+    state: &crate::state::AppState,
+    force_refresh: bool,
+) -> ComponentUpdatesSnapshot {
+    let now = now_unix();
+    let stale = load_upstream_catalog_cache(&state.config_dir);
+    let cached_fresh = (!force_refresh)
+        .then_some(stale.as_ref())
+        .flatten()
+        .filter(|c| now.saturating_sub(c.fetched_at_unix) < CACHE_TTL_SECS)
+        .cloned();
+    let (catalog, source) = match cached_fresh {
+        Some(cached) => {
+            let src = if cached.php_source == "fallback" {
+                "fallback".to_string()
+            } else {
+                "cache".to_string()
+            };
+            (cached, src)
+        }
+        None => fetch_upstream_components_catalog(&state.config_dir, force_refresh, stale).await,
+    };
+
+    let config_dir = state.config_dir.clone();
+    let checked_at = catalog.checked_at.clone();
+    let fetched_at_unix = catalog.fetched_at_unix;
+    let catalog_clone = catalog;
+    let components = tokio::task::spawn_blocking(move || {
+        build_component_items_from_local(&config_dir, &catalog_clone)
+    })
+    .await
+    .unwrap_or_default();
+
+    let updates_available = components.iter().filter(|c| c.update_available).count();
+    ComponentUpdatesSnapshot {
+        checked_at,
+        fetched_at_unix,
+        source,
+        updates_available,
+        components,
+    }
+}
+
+pub(crate) fn sibling_with_suffix(path: &Path, suffix: &str) -> Result<PathBuf, String> {
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| format!("Invalid path (missing final component): {}", path.display()))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Invalid path (missing parent): {}", path.display()))?;
+    let mut name = file_name.to_os_string();
+    name.push(suffix);
+    Ok(parent.join(name))
+}
+
+/// Atomically swaps `staging` into `live` on the same volume, backing up an existing `live`
+/// directory to `<live>.bak`, restoring `<live>.bak` on activation failure, and deleting `<live>.bak`
+/// on success. Cleanly handles first-time installs when `live` does not exist yet.
+pub fn swap_dir_with_rollback(live: &Path, staging: &Path) -> Result<(), String> {
+    if !staging.is_dir() {
+        return Err(format!(
+            "Staging directory does not exist: {}",
+            staging.display()
+        ));
+    }
+    if let Some(parent) = live.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating parent directory {}: {e}", parent.display()))?;
+        }
+    }
+    let bak = sibling_with_suffix(live, ".bak")?;
+    let had_live = live.exists();
+    if had_live {
+        if bak.exists() {
+            std::fs::remove_dir_all(&bak)
+                .map_err(|e| format!("Failed removing stale backup {}: {e}", bak.display()))?;
+        }
+        std::fs::rename(live, &bak)
+            .map_err(|e| format!("Failed moving {} to backup: {e}", live.display()))?;
+    }
+    if let Err(e) = std::fs::rename(staging, live) {
+        if had_live {
+            if let Err(rb_err) = std::fs::rename(&bak, live) {
+                return Err(format!(
+                    "Failed activating staged directory {} ({e}); rollback from {} also failed ({rb_err})",
+                    live.display(),
+                    bak.display()
+                ));
+            }
+        }
+        return Err(format!("Failed activating staged directory {}: {e}", live.display()));
+    }
+    if had_live && bak.exists() {
+        let _ = std::fs::remove_dir_all(&bak);
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_executable_exits_zero(
+    exe: &Path,
+    args: &[&str],
+    label: &str,
+) -> Result<(), String> {
+    if !exe.is_file() {
+        return Err(format!("{label} was not found at {}", exe.display()));
+    }
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed executing {} {}: {e}", exe.display(), args.join(" ")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(format!(
+            "{label} {} verification failed (exit {:?}): {}",
+            args.join(" "),
+            out.status.code(),
+            detail
+        ));
+    }
+    Ok(())
+}
+
+/// Download a file to a temp path and atomically replace `target` with backup rollback.
 async fn download_replace(url: &str, target: &Path) -> Result<(), String> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Could not create directory: {e}"))?;
@@ -756,12 +975,30 @@ async fn download_replace(url: &str, target: &Path) -> Result<(), String> {
     if bytes.len() < 1024 {
         return Err("Downloaded file was unexpectedly small".to_string());
     }
-    let tmp = target.with_extension("tmp.download");
+    let tmp = sibling_with_suffix(target, ".tmp.download")?;
+    let bak = sibling_with_suffix(target, ".bak")?;
     std::fs::write(&tmp, &bytes).map_err(|e| format!("Failed writing temp file: {e}"))?;
-    if target.exists() {
-        let _ = std::fs::remove_file(target);
+
+    let had_target = target.exists();
+    if had_target {
+        if bak.exists() {
+            let _ = std::fs::remove_file(&bak);
+        }
+        if let Err(e) = std::fs::rename(target, &bak) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Failed backing up existing file {}: {e}", target.display()));
+        }
     }
-    std::fs::rename(&tmp, target).map_err(|e| format!("Failed replacing target file: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        if had_target {
+            let _ = std::fs::rename(&bak, target);
+        }
+        return Err(format!("Failed replacing target file: {e}"));
+    }
+    if had_target {
+        let _ = std::fs::remove_file(&bak);
+    }
     Ok(())
 }
 
@@ -772,31 +1009,63 @@ pub async fn update_component(
 ) -> Result<String, String> {
     if let Some(branch) = component_id.strip_prefix("php:") {
         let clean = crate::frameworks::validate_php_version(branch)?;
-        // Stop any workers currently running this PHP branch so Windows unlocks php.exe / DLLs.
+        let base = crate::state::dockpanel_php_dir()
+            .ok_or_else(|| "Could not determine DockPanel PHP runtimes directory".to_string())?;
+        let dir = base.join(format!("php{clean}"));
+        let staging = sibling_with_suffix(&dir, ".staging")?;
+        if staging.exists() {
+            std::fs::remove_dir_all(&staging)
+                .map_err(|e| format!("Failed clearing stale staging dir {}: {e}", staging.display()))?;
+        }
+
+        if let Err(e) =
+            crate::frameworks::install_php_version_to_dir(&clean, &staging, |_, _, _, _| {}).await
+        {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+
+        let staging_php = staging.join("php.exe");
+        let verify_res = tokio::task::spawn_blocking(move || {
+            verify_executable_exits_zero(&staging_php, &["-v"], "php.exe")
+        })
+        .await
+        .map_err(|e| format!("PHP verification task failed: {e}"))?;
+        if let Err(e) = verify_res {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+
+        // Preserve existing php.ini across patch updates
+        let existing_ini = dir.join("php.ini");
+        if existing_ini.is_file() {
+            if let Err(e) = std::fs::copy(&existing_ini, staging.join("php.ini")) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!("Failed preserving php.ini: {e}"));
+            }
+        }
+
+        // Stop active workers using this PHP branch so Windows unlocks php.exe / DLLs before swap
         let active_sites: Vec<crate::state::LocalSite> = state
             .list_sites()
             .into_iter()
-            .filter(|s| s.runtime == "php" && s.php_version == clean)
+            .filter(|s| s.runtime == "php" && s.php_version.trim() == clean)
             .collect();
         for s in &active_sites {
             state.stop_domain_workers(&s.domain);
         }
-        // Preserve php.ini across in-place patch update
-        if let Some(base) = crate::state::dockpanel_php_dir() {
-            let dir = base.join(format!("php{clean}"));
-            let saved_ini = std::fs::read_to_string(dir.join("php.ini")).ok();
-            let _ = std::fs::remove_dir_all(&dir);
-            let res = crate::frameworks::ensure_php_version_installed(&clean, |_, _, _, _| {}).await;
-            if let Some(ini) = saved_ini {
-                let _ = std::fs::write(dir.join("php.ini"), ini);
-            }
-            for s in &active_sites {
-                if s.status == "active" && s.enabled {
-                    state.spawn_site_worker(s);
-                }
-            }
-            res?;
+
+        let swap_res = swap_dir_with_rollback(&dir, &staging);
+        if swap_res.is_err() {
+            let _ = std::fs::remove_dir_all(&staging);
         }
+        crate::state::invalidate_php_binary_cache();
+        for s in &active_sites {
+            if s.status == "active" && s.enabled {
+                state.spawn_site_worker(s);
+            }
+        }
+        swap_res?;
         return Ok(format!("PHP {clean} installed/updated to latest Windows build"));
     }
 
@@ -827,13 +1096,41 @@ pub async fn update_component(
             Ok("Adminer updated to latest release".to_string())
         }
         "cloudflared" => {
+            let active_tunnels: Vec<(String, String)> = state
+                .list_sites()
+                .into_iter()
+                .filter(|s| crate::tunnels::get_site_tunnel(state, &s.domain).is_some())
+                .map(|s| (s.id, s.domain))
+                .collect();
+            if !active_tunnels.is_empty() {
+                crate::tunnels::stop_all_tunnels(state);
+            }
             let dir = crate::tunnels::tools_bin_dir();
-            download_replace(
+            if let Err(e) = download_replace(
                 "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe",
                 &dir.join("cloudflared.exe"),
             )
-            .await?;
-            Ok("cloudflared updated to latest release".to_string())
+            .await
+            {
+                for (site_id, _) in &active_tunnels {
+                    let _ = crate::tunnels::start_site_tunnel(state, site_id).await;
+                }
+                return Err(e);
+            }
+            let mut restart_failures = Vec::new();
+            for (site_id, domain) in &active_tunnels {
+                if let Err(e) = crate::tunnels::start_site_tunnel(state, site_id).await {
+                    restart_failures.push(format!("{domain}: {e}"));
+                }
+            }
+            if restart_failures.is_empty() {
+                Ok("cloudflared updated to latest release".to_string())
+            } else {
+                Ok(format!(
+                    "cloudflared updated to latest release, but failed to restart tunnel(s): {}",
+                    restart_failures.join("; ")
+                ))
+            }
         }
         "mkcert" => {
             let dir = crate::tunnels::tools_bin_dir();
@@ -845,8 +1142,16 @@ pub async fn update_component(
             Ok("mkcert updated to latest release".to_string())
         }
         "redis" => {
-            let _ = crate::redis_service::ensure_redis_installed().await?;
-            Ok("Redis installed/updated".to_string())
+            if let Some(existing) = crate::redis_service::find_redis_binary() {
+                if !crate::redis_service::is_managed_redis_binary(&existing) {
+                    return Err(format!(
+                        "Redis is externally managed at {} and cannot be updated by DockPanel",
+                        existing.display()
+                    ));
+                }
+            }
+            let _ = crate::redis_service::install_or_update_redis(state, true).await?;
+            Ok("Redis installed/updated to latest release".to_string())
         }
         "mariadb" => {
             let _ = crate::mariadb::install_mariadb_with_progress(|_, _, _, _| {}).await?;
@@ -917,5 +1222,110 @@ mod tests {
         assert_eq!(merged_with_live[0]["version"], "9.0");
         assert_eq!(merged_with_live[0]["latest_patch"], "9.0.0");
         assert!(merged_with_live.iter().any(|v| v["version"] == "8.6"));
+    }
+
+    #[test]
+    fn swap_dir_with_rollback_restores_previous_dir_on_missing_staging() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_swap_rb_{}", uuid::Uuid::new_v4()));
+        let live = tmp.join("php8.4");
+        let staging = tmp.join("php8.4.staging");
+        let bak = tmp.join("php8.4.bak");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("php.exe"), b"old").unwrap();
+
+        let res = swap_dir_with_rollback(&live, &staging);
+        assert!(res.is_err());
+        assert_eq!(std::fs::read(live.join("php.exe")).unwrap(), b"old");
+        assert!(!bak.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn swap_dir_with_rollback_succeeds_and_removes_backup() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_swap_ok_{}", uuid::Uuid::new_v4()));
+        let live = tmp.join("php8.4");
+        let staging = tmp.join("php8.4.staging");
+        let bak = tmp.join("php8.4.bak");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("php.exe"), b"old").unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("php.exe"), b"new").unwrap();
+
+        swap_dir_with_rollback(&live, &staging).unwrap();
+        assert_eq!(std::fs::read(live.join("php.exe")).unwrap(), b"new");
+        assert!(!staging.exists());
+        assert!(!bak.exists());
+        assert!(!tmp.join("php8.bak").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn swap_dir_with_rollback_handles_first_time_install_when_live_missing() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_swap_new_{}", uuid::Uuid::new_v4()));
+        let live = tmp.join("redis");
+        let staging = tmp.join("redis.staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("redis-server.exe"), b"fresh").unwrap();
+
+        swap_dir_with_rollback(&live, &staging).unwrap();
+        assert_eq!(std::fs::read(live.join("redis-server.exe")).unwrap(), b"fresh");
+        assert!(!staging.exists());
+        assert!(!tmp.join("redis.bak").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn check_all_component_updates_reuses_upstream_cache_with_fresh_local_probing() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_cache_fresh_{}", uuid::Uuid::new_v4()));
+        let config_dir = tmp.join("config");
+        let sites_dir = tmp.join("sites");
+        let state = crate::state::AppState::new_with_dirs(config_dir.clone(), sites_dir);
+
+        let catalog = UpstreamComponentsCatalog {
+            fetched_at_unix: now_unix(),
+            checked_at: "2026-12-17T00:00:00Z".to_string(),
+            php_source: "live".to_string(),
+            php_catalog: vec![PhpReleaseEntry {
+                branch: "8.4".to_string(),
+                latest_patch: "8.4.9".to_string(),
+                download_url: None,
+                eol: false,
+            }],
+            mariadb: Some(("11.8.1".to_string(), "https://mariadb.org/".to_string())),
+            redis: Some(("8.0.0".to_string(), "https://github.com/redis-windows/redis-windows".to_string())),
+            cloudflared: None,
+            mkcert: None,
+            wp_cli: None,
+            composer: None,
+            adminer: Some(("5.0.0".to_string(), "https://www.adminer.org/".to_string())),
+        };
+        save_upstream_catalog_cache(&config_dir, &catalog);
+
+        // First call: adminer is NOT installed locally
+        let adminer_path = crate::adminer::adminer_php_path(&config_dir);
+        let _ = std::fs::remove_file(&adminer_path);
+        let snap1 = check_all_component_updates(&state, false).await;
+        assert_eq!(snap1.source, "cache");
+        let adm1 = snap1.components.iter().find(|c| c.id == "adminer").unwrap();
+        assert!(!adm1.installed);
+        assert_eq!(adm1.installed_version, None);
+        assert!(!adm1.update_available);
+        assert_eq!(adm1.latest_version.as_deref(), Some("5.0.0"));
+
+        // Install adminer locally WITHOUT force_refresh (still inside 24h TTL)
+        std::fs::create_dir_all(adminer_path.parent().unwrap()).unwrap();
+        std::fs::write(&adminer_path, "<?php // @version 4.8.1\n").unwrap();
+
+        let snap2 = check_all_component_updates(&state, false).await;
+        assert_eq!(snap2.source, "cache");
+        let adm2 = snap2.components.iter().find(|c| c.id == "adminer").unwrap();
+        assert!(adm2.installed);
+        assert_eq!(adm2.installed_version.as_deref(), Some("4.8.1"));
+        assert!(adm2.update_available);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

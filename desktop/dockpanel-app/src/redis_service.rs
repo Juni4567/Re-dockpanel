@@ -1,14 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::state::AppState;
 
 const PORTABLE_REDIS_ZIP_URL: &str =
     "https://github.com/tporadowski/redis/releases/download/v5.0.14.1/Redis-x64-5.0.14.1.zip";
+const REDIS_WINDOWS_LATEST_API: &str =
+    "https://api.github.com/repos/redis-windows/redis-windows/releases/latest";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RedisStatus {
@@ -57,36 +60,271 @@ pub fn find_redis_binary() -> Option<PathBuf> {
     None
 }
 
-/// Downloads & extracts a lightweight portable Windows Redis binary on demand (~4 MB),
-/// deleting the installer ZIP immediately after extraction.
-pub async fn ensure_redis_installed() -> Result<PathBuf, String> {
-    if let Some(existing) = find_redis_binary() {
-        return Ok(existing);
+/// Selects the standalone `msys2` `.zip` asset from `redis-windows/redis-windows` release
+/// assets, excluding `service`, `with-service`, `cygwin`, and `.sha256` checksum files.
+pub fn select_redis_windows_asset(assets: &[(String, String)]) -> Option<(String, String)> {
+    let all: Vec<&(String, String)> = assets
+        .iter()
+        .filter(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".zip")
+                && lower.contains("msys2")
+                && !lower.contains("service")
+                && !lower.contains("cygwin")
+                && !lower.contains("sha256")
+        })
+        .collect();
+    if let Some(x64) = all.iter().find(|(name, _)| {
+        let lower = name.to_ascii_lowercase();
+        lower.contains("x64") || lower.contains("amd64")
+    }) {
+        return Some((*x64).clone());
     }
+    all.first().map(|entry| (*entry).clone())
+}
+
+fn normalize_components(path: &Path) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => {
+                let s = p.as_os_str().to_string_lossy();
+                out.push(if cfg!(windows) {
+                    s.to_ascii_lowercase()
+                } else {
+                    s.into_owned()
+                });
+            }
+            Component::RootDir => out.push("/".to_string()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop()?;
+            }
+            Component::Normal(s) => {
+                let seg = s.to_string_lossy();
+                out.push(if cfg!(windows) {
+                    seg.to_ascii_lowercase()
+                } else {
+                    seg.into_owned()
+                });
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Returns `true` iff `path` resides inside DockPanel's managed `redis_base_dir()`.
+pub fn is_managed_redis_binary(path: &Path) -> bool {
+    let base = redis_base_dir();
+    if let (Ok(canon_path), Ok(canon_base)) = (path.canonicalize(), base.canonicalize()) {
+        return canon_path.starts_with(&canon_base);
+    }
+    let (Some(p_comps), Some(b_comps)) = (normalize_components(path), normalize_components(&base))
+    else {
+        return false;
+    };
+    !b_comps.is_empty() && p_comps.len() >= b_comps.len() && p_comps[..b_comps.len()] == b_comps[..]
+}
+
+async fn fetch_latest_redis_windows_zip_url() -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(format!("DockPanel-Desktop/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let resp = client
+        .get(REDIS_WINDOWS_LATEST_API)
+        .send()
+        .await
+        .map_err(|e| format!("Failed querying redis-windows latest release: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "GitHub API returned HTTP {} for redis-windows latest release",
+            resp.status()
+        ));
+    }
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed parsing redis-windows release JSON: {e}"))?;
+    let assets: Vec<(String, String)> = val
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let name = item.get("name").and_then(|v| v.as_str())?.to_string();
+                    let url = item
+                        .get("browser_download_url")
+                        .and_then(|v| v.as_str())?
+                        .to_string();
+                    if url.trim().is_empty() {
+                        None
+                    } else {
+                        Some((name, url))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    select_redis_windows_asset(&assets)
+        .map(|(_, url)| url)
+        .ok_or_else(|| {
+            "No standalone msys2 .zip asset found in latest redis-windows release".to_string()
+        })
+}
+
+/// Flattens a single nested top-level directory inside `dir` (so `redis-server.exe` and
+/// companion runtime DLLs such as `msys-2.0.dll` sit directly at `dir/` root).
+pub fn flatten_single_top_dir(dir: &Path) -> Result<(), String> {
+    if dir.join("redis-server.exe").is_file() {
+        return Ok(());
+    }
+    let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
+        .map_err(|e| format!("Failed reading {}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .collect();
+    if entries.len() != 1 || !entries[0].path().is_dir() {
+        return Ok(());
+    }
+    let single_dir = entries[0].path();
+    let tmp_holder = dir.join(format!("__dp_flatten_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::rename(&single_dir, &tmp_holder)
+        .map_err(|e| format!("Failed flattening {}: {e}", single_dir.display()))?;
+    for child in std::fs::read_dir(&tmp_holder)
+        .map_err(|e| format!("Failed reading {}: {e}", tmp_holder.display()))?
+        .filter_map(Result::ok)
+    {
+        let dest = dir.join(child.file_name());
+        std::fs::rename(child.path(), &dest).map_err(|e| {
+            format!(
+                "Failed moving {} to {}: {e}",
+                child.path().display(),
+                dest.display()
+            )
+        })?;
+    }
+    let _ = std::fs::remove_dir(&tmp_holder);
+    Ok(())
+}
+
+async fn download_and_stage_redis(force: bool) -> Result<PathBuf, String> {
     let dest = redis_base_dir();
-    std::fs::create_dir_all(&dest)
-        .map_err(|e| format!("Failed creating Redis dir {}: {e}", dest.display()))?;
-    crate::cleanup::preflight_disk_space(&dest, 50 * 1024 * 1024, "Portable Redis installation")?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| format!("Invalid Redis base directory: {}", dest.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed creating Redis parent dir {}: {e}", parent.display()))?;
+    crate::cleanup::preflight_disk_space(parent, 50 * 1024 * 1024, "Portable Redis installation")?;
+
+    let download_url = match fetch_latest_redis_windows_zip_url().await {
+        Ok(url) => url,
+        Err(e) => {
+            if force {
+                return Err(e);
+            }
+            PORTABLE_REDIS_ZIP_URL.to_string()
+        }
+    };
+
+    let staging = crate::component_updates::sibling_with_suffix(&dest, ".staging")?;
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)
+            .map_err(|e| format!("Failed clearing stale staging dir {}: {e}", staging.display()))?;
+    }
 
     let zip_path = crate::cleanup::canonical_download_cache_dir().join("dockpanel-redis-win64.zip");
-    if let Err(e) = crate::downloads::download_with_progress(PORTABLE_REDIS_ZIP_URL, &zip_path, 120, |_| {}).await {
+    if let Err(e) = crate::downloads::download_with_progress(&download_url, &zip_path, 120, |_| {}).await
+    {
         let _ = std::fs::remove_file(&zip_path);
         return Err(format!("Failed downloading portable Redis: {e}"));
     }
 
     let zc = zip_path.clone();
-    let dc = dest.clone();
-    let extract = tokio::task::spawn_blocking(move || crate::files::unzip_to_dir_native(&zc, &dc))
-        .await
-        .map_err(|e| e.to_string())?;
+    let sc = staging.clone();
+    let prepare_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        crate::files::unzip_to_dir_native(&zc, &sc)
+            .map_err(|e| format!("Failed extracting portable Redis: {e}"))?;
+        flatten_single_top_dir(&sc)?;
+        for junk in [
+            "redis.windows-service.conf",
+            "Windows Service Documentation.docx",
+            "Redis on Windows.docx",
+        ] {
+            let _ = std::fs::remove_file(sc.join(junk));
+        }
+        crate::component_updates::verify_executable_exits_zero(
+            &sc.join("redis-server.exe"),
+            &["--version"],
+            "redis-server.exe",
+        )?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Redis staging task failed: {e}"))?;
     let _ = std::fs::remove_file(&zip_path);
-    extract.map_err(|e| format!("Failed extracting portable Redis: {e}"))?;
 
-    // Slim non-runtime docs/pdb files if present
-    for junk in ["redis.windows-service.conf", "Windows Service Documentation.docx", "Redis on Windows.docx"] {
-        let _ = std::fs::remove_file(dest.join(junk));
+    if let Err(e) = prepare_res {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    Ok(staging)
+}
+
+/// Installs or updates DockPanel's managed Redis runtime from `redis-windows/redis-windows`,
+/// staging and verifying the new binary before atomically swapping `redis_base_dir()`.
+pub async fn install_or_update_redis(state: &Arc<AppState>, force: bool) -> Result<PathBuf, String> {
+    if let Some(existing) = find_redis_binary() {
+        if !is_managed_redis_binary(&existing) {
+            return Err(format!(
+                "Redis is externally managed at {} and cannot be modified by DockPanel",
+                existing.display()
+            ));
+        }
+        if !force {
+            return Ok(existing);
+        }
     }
 
+    let staging = download_and_stage_redis(force).await?;
+    let dest = redis_base_dir();
+    let was_running = get_redis_port(state).is_some();
+    if was_running {
+        stop_redis(state);
+    }
+
+    let swap_res = crate::component_updates::swap_dir_with_rollback(&dest, &staging);
+    if let Err(e) = swap_res {
+        let _ = std::fs::remove_dir_all(&staging);
+        if was_running {
+            let _ = start_redis(state).await;
+        }
+        return Err(e);
+    }
+
+    if was_running {
+        start_redis(state)
+            .await
+            .map_err(|e| format!("Redis updated, but failed to restart: {e}"))?;
+    }
+
+    find_redis_binary().ok_or_else(|| "redis-server.exe was not found after installation".to_string())
+}
+
+/// Downloads & extracts a portable Windows Redis binary on demand,
+/// deleting the installer ZIP immediately after extraction.
+pub async fn ensure_redis_installed() -> Result<PathBuf, String> {
+    if let Some(existing) = find_redis_binary() {
+        return Ok(existing);
+    }
+    let staging = download_and_stage_redis(false).await?;
+    let dest = redis_base_dir();
+    if let Err(e) = crate::component_updates::swap_dir_with_rollback(&dest, &staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
     find_redis_binary().ok_or_else(|| "redis-server.exe was not found after extraction".to_string())
 }
 
@@ -288,5 +526,77 @@ mod tests {
         assert_eq!(parse_redis_info_memory(sample).as_deref(), Some("1.00M"));
         assert_eq!(parse_resp_integer(":42\r\n"), Some(42));
         assert_eq!(parse_resp_integer("+PONG\r\n"), None);
+    }
+
+    #[test]
+    fn select_redis_windows_asset_picks_standalone_msys2_zip() {
+        let assets = vec![
+            (
+                "Redis-8.0.0-Windows-x64-cygwin.zip".to_string(),
+                "https://example.invalid/cygwin.zip".to_string(),
+            ),
+            (
+                "Redis-8.0.0-Windows-x64-msys2-with-Service.zip".to_string(),
+                "https://example.invalid/with-service.zip".to_string(),
+            ),
+            (
+                "Redis-8.0.0-Windows-x64-msys2.zip".to_string(),
+                "https://example.invalid/msys2.zip".to_string(),
+            ),
+            (
+                "Redis-8.0.0-Windows-x64-msys2.zip.sha256".to_string(),
+                "https://example.invalid/msys2.zip.sha256".to_string(),
+            ),
+        ];
+        assert_eq!(
+            select_redis_windows_asset(&assets),
+            Some((
+                "Redis-8.0.0-Windows-x64-msys2.zip".to_string(),
+                "https://example.invalid/msys2.zip".to_string(),
+            ))
+        );
+
+        let only_excluded = vec![
+            (
+                "Redis-8.0.0-Windows-x64-cygwin.zip".to_string(),
+                "https://example.invalid/cygwin.zip".to_string(),
+            ),
+            (
+                "Redis-8.0.0-Windows-x64-msys2-with-Service.zip".to_string(),
+                "https://example.invalid/with-service.zip".to_string(),
+            ),
+        ];
+        assert_eq!(select_redis_windows_asset(&only_excluded), None);
+    }
+
+    #[test]
+    fn is_managed_redis_binary_checks_redis_base_dir() {
+        let managed = redis_base_dir().join("redis-server.exe");
+        assert!(is_managed_redis_binary(&managed));
+        assert!(!is_managed_redis_binary(Path::new(r"C:\Program Files\Redis\redis-server.exe")));
+        assert!(!is_managed_redis_binary(Path::new(r"C:\Program Files\Memurai\memurai.exe")));
+        let sibling = redis_base_dir().parent().unwrap().join("redis-other").join("redis-server.exe");
+        assert!(!is_managed_redis_binary(&sibling));
+        let traversal = redis_base_dir().join("..").join("redis-other").join("redis-server.exe");
+        assert!(!is_managed_redis_binary(&traversal));
+    }
+
+    #[test]
+    fn flatten_single_top_dir_moves_nested_msys2_files_to_staging_root() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_redis_flat_{}", uuid::Uuid::new_v4()));
+        let nested = tmp.join("Redis-8.0.0-Windows-x64-msys2");
+        std::fs::create_dir_all(nested.join("etc")).unwrap();
+        std::fs::write(nested.join("redis-server.exe"), b"exe").unwrap();
+        std::fs::write(nested.join("msys-2.0.dll"), b"dll").unwrap();
+        std::fs::write(nested.join("etc").join("redis.conf"), b"port 6379").unwrap();
+
+        flatten_single_top_dir(&tmp).unwrap();
+
+        assert!(tmp.join("redis-server.exe").is_file());
+        assert!(tmp.join("msys-2.0.dll").is_file());
+        assert!(tmp.join("etc").join("redis.conf").is_file());
+        assert!(!nested.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

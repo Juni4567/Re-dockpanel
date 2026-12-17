@@ -20,41 +20,59 @@ fn dockpanel_bin_dir() -> Result<PathBuf, String> {
 }
 
 /// Strictly validate a requested PHP major.minor version string (e.g. "8.3").
+/// Accepts `major.minor` where `7 <= major <= 99`, `0 <= minor <= 99`, digits only,
+/// and no multi-digit leading zeros (e.g. `08.1` or `8.04`).
 pub fn validate_php_version(version: &str) -> Result<String, String> {
     let clean = version.trim();
-    const ALLOWED_VERSIONS: &[&str] = &["7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"];
-    if ALLOWED_VERSIONS.contains(&clean) {
+    let invalid = || {
+        Err(format!(
+            "Unsupported PHP version '{}'. Expected major.minor (7.0 through 99.99).",
+            clean
+        ))
+    };
+    let Some((maj_str, min_str)) = clean.split_once('.') else {
+        return invalid();
+    };
+    let is_canonical_digits = |s: &str| -> bool {
+        !s.is_empty()
+            && s.bytes().all(|b| b.is_ascii_digit())
+            && (s.len() == 1 || !s.starts_with('0'))
+    };
+    if !is_canonical_digits(maj_str) || !is_canonical_digits(min_str) {
+        return invalid();
+    }
+    let Ok(major) = maj_str.parse::<u8>() else {
+        return invalid();
+    };
+    let Ok(minor) = min_str.parse::<u8>() else {
+        return invalid();
+    };
+    if (7..=99).contains(&major) && minor <= 99 {
         Ok(clean.to_string())
     } else {
-        Err(format!(
-            "Unsupported PHP version '{}'. Supported versions: {}",
-            clean,
-            ALLOWED_VERSIONS.join(", ")
-        ))
+        invalid()
     }
 }
 
-/// Ensures the requested PHP major.minor version (e.g. "8.3") is installed locally,
-/// downloading it from windows.php.net if missing.
-pub async fn ensure_php_version_installed<F>(version: &str, mut on_progress: F) -> Result<PathBuf, String>
+/// Downloads and extracts the requested PHP `major.minor` version directly into `target_dir`
+/// without short-circuiting on existing installations.
+pub async fn install_php_version_to_dir<F>(
+    version: &str,
+    target_dir: &Path,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
 where
     F: FnMut(&str, &str, &str, Option<u8>),
 {
     let clean_ver = validate_php_version(version)?;
-    if let Some(existing) = state::find_php_binary_exact(&clean_ver) {
-        on_progress(
-            "php",
-            &format!("PHP {} runtime ready ({})", clean_ver, existing.display()),
-            "done",
-            Some(100),
-        );
-        return Ok(existing);
-    }
-
-    let base_dir = state::dockpanel_php_dir()
-        .ok_or_else(|| "Could not determine USERPROFILE directory for PHP runtime".to_string())?;
-    let target_dir = base_dir.join(format!("php{}", clean_ver));
-    crate::cleanup::preflight_disk_space(&base_dir, 200 * 1024 * 1024, &format!("PHP {} installation", clean_ver))?;
+    let preflight_base = target_dir.parent().unwrap_or(target_dir);
+    fs::create_dir_all(preflight_base)
+        .map_err(|e| format!("Failed to create {}: {}", preflight_base.display(), e))?;
+    crate::cleanup::preflight_disk_space(
+        preflight_base,
+        200 * 1024 * 1024,
+        &format!("PHP {} installation", clean_ver),
+    )?;
 
     on_progress(
         "php",
@@ -123,7 +141,7 @@ Write-Output $phpExe
 "#;
 
     let env_ver = clean_ver.clone();
-    let env_dest = target_dir.clone();
+    let env_dest = target_dir.to_path_buf();
     let out = tokio::task::spawn_blocking(move || {
         let mut cmd = std::process::Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", PS_SCRIPT])
@@ -147,14 +165,38 @@ Write-Output $phpExe
     if !exe_path.is_file() {
         return Err(format!("Installed PHP binary not found at {}", exe_path.display()));
     }
-    let _ = slim_php_installation(&target_dir);
-    state::invalidate_php_binary_cache();
+    let _ = slim_php_installation(target_dir);
     on_progress(
         "php",
         &format!("PHP {} installed ({})", clean_ver, exe_path.display()),
         "done",
         Some(100),
     );
+    Ok(exe_path)
+}
+
+/// Ensures the requested PHP major.minor version (e.g. "8.3") is installed locally,
+/// downloading it from windows.php.net if missing.
+pub async fn ensure_php_version_installed<F>(version: &str, mut on_progress: F) -> Result<PathBuf, String>
+where
+    F: FnMut(&str, &str, &str, Option<u8>),
+{
+    let clean_ver = validate_php_version(version)?;
+    if let Some(existing) = state::find_php_binary_exact(&clean_ver) {
+        on_progress(
+            "php",
+            &format!("PHP {} runtime ready ({})", clean_ver, existing.display()),
+            "done",
+            Some(100),
+        );
+        return Ok(existing);
+    }
+
+    let base_dir = state::dockpanel_php_dir()
+        .ok_or_else(|| "Could not determine USERPROFILE directory for PHP runtime".to_string())?;
+    let target_dir = base_dir.join(format!("php{}", clean_ver));
+    let exe_path = install_php_version_to_dir(&clean_ver, &target_dir, on_progress).await?;
+    state::invalidate_php_binary_cache();
     Ok(exe_path)
 }
 
@@ -718,5 +760,22 @@ mod tests {
         assert_eq!(uninstall_php_version_in_dir(&st, &php_base, "8.4").unwrap_err().0, 404);
 
         let _ = st.stop_site(&site.id);
+    }
+
+    #[test]
+    fn validate_php_version_accepts_future_branches_and_rejects_junk() {
+        for ok_ver in ["7.4", "8.0", "8.4", "8.7", "9.0", "10.2", " 8.4 "] {
+            assert_eq!(
+                validate_php_version(ok_ver).as_deref(),
+                Ok(ok_ver.trim()),
+                "expected {ok_ver:?} to be valid"
+            );
+        }
+        for bad_ver in ["5.6", "6.9", "8", "8.3.1", "8.04", "08.1", "../8.4", "8.4;calc", "", "100.0", "8.100"] {
+            assert!(
+                validate_php_version(bad_ver).is_err(),
+                "expected {bad_ver:?} to be rejected"
+            );
+        }
     }
 }
