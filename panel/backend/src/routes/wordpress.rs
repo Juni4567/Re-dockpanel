@@ -186,16 +186,16 @@ pub async fn info(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
 
-    let resp: serde_json::Value = agent
-        .get(&format!("/wordpress/{domain}/info"))
-        .await
-        .map_err(|e| { tracing::warn!("WordPress info failed for {domain}: {e}"); err(StatusCode::BAD_GATEWAY, "WordPress service unavailable") })?;
+    let info_path = format!("/wordpress/{domain}/info");
+    let auto_path = format!("/wordpress/{domain}/auto-update");
+    let (info_res, auto_res) = tokio::join!(agent.get(&info_path), agent.get(&auto_path));
 
-    // Also get auto-update status
-    let auto: serde_json::Value = agent
-        .get(&format!("/wordpress/{domain}/auto-update"))
-        .await
-        .unwrap_or(serde_json::json!({ "enabled": false }));
+    let resp: serde_json::Value = info_res.map_err(|e| {
+        tracing::warn!("WordPress info failed for {domain}: {e}");
+        err(StatusCode::BAD_GATEWAY, "WordPress service unavailable")
+    })?;
+
+    let auto: serde_json::Value = auto_res.unwrap_or(serde_json::json!({ "enabled": false }));
 
     let mut result = resp;
     result["auto_update"] = auto
@@ -380,16 +380,37 @@ pub async fn install(
     Ok((StatusCode::CREATED, Json(resp)))
 }
 
+#[derive(serde::Deserialize, Default)]
+pub struct WpRefreshQuery {
+    #[serde(default)]
+    pub refresh: Option<String>,
+}
+
+impl WpRefreshQuery {
+    fn is_refresh(&self) -> bool {
+        matches!(
+            self.refresh.as_deref().map(str::trim),
+            Some("1" | "true" | "TRUE" | "yes" | "YES")
+        )
+    }
+}
+
 /// GET /api/sites/{id}/wordpress/plugins — List plugins.
 pub async fn plugins(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path(id): Path<Uuid>,
+    Query(q): Query<WpRefreshQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
+    let path = if q.is_refresh() {
+        format!("/wordpress/{domain}/plugins?refresh=1")
+    } else {
+        format!("/wordpress/{domain}/plugins")
+    };
 
     let resp: serde_json::Value = agent
-        .get(&format!("/wordpress/{domain}/plugins"))
+        .get(&path)
         .await
         .map_err(|e| { tracing::warn!("WordPress plugins failed for {domain}: {e}"); err(StatusCode::BAD_GATEWAY, "WordPress service unavailable") })?;
 
@@ -401,11 +422,17 @@ pub async fn themes(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path(id): Path<Uuid>,
+    Query(q): Query<WpRefreshQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
+    let path = if q.is_refresh() {
+        format!("/wordpress/{domain}/themes?refresh=1")
+    } else {
+        format!("/wordpress/{domain}/themes")
+    };
 
     let resp: serde_json::Value = agent
-        .get(&format!("/wordpress/{domain}/themes"))
+        .get(&path)
         .await
         .map_err(|e| { tracing::warn!("WordPress themes failed for {domain}: {e}"); err(StatusCode::BAD_GATEWAY, "WordPress service unavailable") })?;
 
@@ -684,6 +711,24 @@ pub async fn set_auto_update(
 // WordPress Toolkit endpoints
 // ---------------------------------------------------------------------------
 
+/// Parse the agent's `update_available` field (handles bool or non-empty version string).
+pub(crate) fn parse_wp_update_available(val: Option<&serde_json::Value>) -> bool {
+    match val {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::String(s)) => !s.trim().is_empty(),
+        _ => false,
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct SiteHardeningHistoryRow {
+    site_id: Uuid,
+    check_name: String,
+    status: String,
+    details: Option<String>,
+    checked_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// GET /api/wordpress/sites — List all WordPress sites with overview info.
 pub async fn all_wp_sites(
     State(state): State<AppState>,
@@ -729,56 +774,152 @@ pub async fn all_wp_sites(
         .map(|(sid, total, crit)| (sid, (total, crit)))
         .collect();
 
-    // Probe sites concurrently with bounded concurrency instead of serial round-trips
-    use futures::stream::{self, StreamExt};
-    let mut wp_sites: Vec<(String, serde_json::Value)> = stream::iter(sites)
-        .map(|(site_id, domain)| {
-            let agent = agent.clone();
-            let scan = scan_map.get(&site_id).copied();
-            async move {
-                let info = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    agent.get(&format!("/wordpress/{domain}/info")),
-                )
-                .await
-                .ok()
-                .and_then(|r| r.ok())?;
+    // Batch-load latest hardening history rows per site in a single SQL query (zero N+1)
+    let hardening_rows: Vec<SiteHardeningHistoryRow> = sqlx::query_as(
+        "SELECT site_id, check_name, status, details, checked_at \
+         FROM wp_hardening WHERE site_id = ANY($1) ORDER BY site_id, check_name",
+    )
+    .bind(&site_ids)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    let mut hardening_map: std::collections::HashMap<Uuid, Vec<HardeningHistoryRow>> =
+        std::collections::HashMap::new();
+    for row in hardening_rows {
+        hardening_map
+            .entry(row.site_id)
+            .or_default()
+            .push(HardeningHistoryRow {
+                check_name: row.check_name,
+                status: row.status,
+                details: row.details,
+                checked_at: row.checked_at,
+            });
+    }
 
-                let installed = info.get("installed").and_then(|v| v.as_bool()).unwrap_or(false);
-                if !installed {
-                    return None;
-                }
-                let version = info
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if version.is_empty() || version == "unknown" {
-                    return None;
-                }
-                let update_available = info
-                    .get("update_available")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+    let domains: Vec<String> = sites.iter().map(|(_, d)| d.clone()).collect();
+    let site_lookup: std::collections::HashMap<String, Uuid> = sites
+        .iter()
+        .map(|(id, domain)| (domain.clone(), *id))
+        .collect();
 
-                Some((
-                    domain.clone(),
-                    serde_json::json!({
-                        "site_id": site_id,
-                        "domain": domain,
-                        "wp_version": version,
-                        "update_available": update_available,
-                        "vulns": scan.map(|s| s.0).unwrap_or(0),
-                        "critical_vulns": scan.map(|s| s.1).unwrap_or(0),
-                    }),
-                ))
+    let mut wp_sites: Vec<(String, serde_json::Value)> = match agent
+        .post(
+            "/wordpress/sites/batch",
+            Some(serde_json::json!({ "domains": domains })),
+        )
+        .await
+    {
+        Ok(batch_val) => {
+            let entries = batch_val
+                .as_array()
+                .or_else(|| batch_val.get("sites").and_then(|v| v.as_array()));
+            let mut out = Vec::new();
+            if let Some(items) = entries {
+                for info in items {
+                    let Some(domain) = info.get("domain").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let Some(&site_id) = site_lookup.get(domain) else {
+                        continue;
+                    };
+                    let installed = info
+                        .get("installed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !installed {
+                        continue;
+                    }
+                    let version = info
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if version.is_empty() || version == "unknown" {
+                        continue;
+                    }
+                    let update_available =
+                        parse_wp_update_available(info.get("update_available"));
+                    let scan = scan_map.get(&site_id).copied();
+                    let history = hardening_map.get(&site_id).cloned().unwrap_or_default();
+
+                    out.push((
+                        domain.to_string(),
+                        serde_json::json!({
+                            "site_id": site_id,
+                            "domain": domain,
+                            "wp_version": version,
+                            "update_available": update_available,
+                            "vulns": scan.map(|s| s.0).unwrap_or(0),
+                            "critical_vulns": scan.map(|s| s.1).unwrap_or(0),
+                            "hardening_history": history,
+                        }),
+                    ));
+                }
             }
-        })
-        .buffer_unordered(8)
-        .filter_map(|opt| async move { opt })
-        .collect()
-        .await;
+            out
+        }
+        Err(crate::services::agent::AgentError::Status(404 | 405, _)) => {
+            // Backwards-compatible fallback for older agents without /wordpress/sites/batch
+            use futures::stream::{self, StreamExt};
+            stream::iter(sites)
+                .map(|(site_id, domain)| {
+                    let agent = agent.clone();
+                    let scan = scan_map.get(&site_id).copied();
+                    let history = hardening_map.get(&site_id).cloned().unwrap_or_default();
+                    async move {
+                        let info = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            agent.get(&format!("/wordpress/{domain}/info")),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())?;
+
+                        let installed = info
+                            .get("installed")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if !installed {
+                            return None;
+                        }
+                        let version = info
+                            .get("version")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if version.is_empty() || version == "unknown" {
+                            return None;
+                        }
+                        let update_available =
+                            parse_wp_update_available(info.get("update_available"));
+
+                        Some((
+                            domain.clone(),
+                            serde_json::json!({
+                                "site_id": site_id,
+                                "domain": domain,
+                                "wp_version": version,
+                                "update_available": update_available,
+                                "vulns": scan.map(|s| s.0).unwrap_or(0),
+                                "critical_vulns": scan.map(|s| s.1).unwrap_or(0),
+                                "hardening_history": history,
+                            }),
+                        ))
+                    }
+                })
+                .buffer_unordered(8)
+                .filter_map(|opt| async move { opt })
+                .collect()
+                .await
+        }
+        Err(e) => {
+            tracing::warn!("WordPress batch sites failed: {e}");
+            Vec::new()
+        }
+    };
 
     wp_sites.sort_by(|a, b| a.0.cmp(&b.0));
     let sorted: Vec<serde_json::Value> = wp_sites.into_iter().map(|(_, v)| v).collect();
@@ -948,7 +1089,7 @@ pub async fn security_check(
 /// of what a site's hardening status was or when it was last checked") was
 /// still literally true of the running product because only the storage
 /// half of that fix ever shipped. This is the read half.
-#[derive(serde::Serialize, sqlx::FromRow)]
+#[derive(Clone, serde::Serialize, sqlx::FromRow)]
 pub struct HardeningHistoryRow {
     check_name: String,
     status: String,
@@ -1236,21 +1377,47 @@ pub async fn scan_all_sites(
             .map_err(|e| internal_error("scan all wp sites", e))?
     };
 
-    let mut scanned = 0;
-    let mut total_vulns = 0;
-    let mut critical_count = 0;
-
-    for (site_id, user_id, domain) in sites {
-        if let Ok(info) = agent.get(&format!("/wordpress/{domain}/detect")).await {
-            let is_wp = info.get("detected").and_then(|v| v.as_bool()).unwrap_or(false);
-            if is_wp {
-                if let Ok(res) = scan_and_store(&state.db, site_id, user_id, &domain, &agent).await {
-                    scanned += 1;
-                    total_vulns += res.get("total_vulns").and_then(|v| v.as_i64()).unwrap_or(0);
-                    critical_count += res.get("critical_count").and_then(|v| v.as_i64()).unwrap_or(0);
+    use futures::stream::{self, StreamExt};
+    let outcomes: Vec<(i64, i64, i64)> = stream::iter(sites)
+        .map(|(site_id, user_id, domain)| {
+            let pool = state.db.clone();
+            let agent = agent.clone();
+            async move {
+                if let Ok(info) = agent.get(&format!("/wordpress/{domain}/detect")).await {
+                    let is_wp = info
+                        .get("detected")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if is_wp {
+                        if let Ok(res) =
+                            scan_and_store(&pool, site_id, user_id, &domain, &agent).await
+                        {
+                            let tv = res
+                                .get("total_vulns")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(0);
+                            let cc = res
+                                .get("critical_count")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(0);
+                            return (1i64, tv, cc);
+                        }
+                    }
                 }
+                (0i64, 0i64, 0i64)
             }
-        }
+        })
+        .buffer_unordered(6)
+        .collect()
+        .await;
+
+    let mut scanned = 0i64;
+    let mut total_vulns = 0i64;
+    let mut critical_count = 0i64;
+    for (s, tv, cc) in outcomes {
+        scanned += s;
+        total_vulns += tv;
+        critical_count += cc;
     }
 
     Ok(Json(serde_json::json!({
@@ -1923,5 +2090,14 @@ mod tests {
             .is_err(),
             "invalid core value must be rejected"
         );
+    }
+
+    #[test]
+    fn parse_wp_update_available_handles_string_bool_and_none() {
+        assert!(parse_wp_update_available(Some(&serde_json::json!("6.8.1"))));
+        assert!(!parse_wp_update_available(Some(&serde_json::json!(""))));
+        assert!(parse_wp_update_available(Some(&serde_json::json!(true))));
+        assert!(!parse_wp_update_available(Some(&serde_json::json!(false))));
+        assert!(!parse_wp_update_available(None));
     }
 }

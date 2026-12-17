@@ -108,6 +108,33 @@ pub struct CopyDataRequest {
     copy_db: bool,
 }
 
+#[derive(serde::Deserialize, Default)]
+pub struct RefreshQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+impl RefreshQuery {
+    fn is_refresh(&self) -> bool {
+        matches!(
+            self.refresh.as_deref().map(str::trim),
+            Some("1" | "true" | "TRUE" | "yes" | "YES")
+        )
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct BatchSitesQuery {
+    #[serde(default)]
+    domains: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct BatchSitesRequest {
+    #[serde(default)]
+    domains: Vec<String>,
+}
+
 fn validate_domain(domain: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     if !is_valid_domain(domain) {
         return Err((
@@ -120,6 +147,8 @@ fn validate_domain(domain: &str) -> Result<(), (StatusCode, Json<serde_json::Val
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/wordpress/sites", get(batch_sites_get))
+        .route("/wordpress/sites/batch", post(batch_sites_post))
         .route("/wordpress/{domain}/detect", get(detect))
         .route("/wordpress/{domain}/info", get(info))
         .route("/wordpress/{domain}/plugins", get(plugins))
@@ -207,11 +236,37 @@ async fn info(
     })
 }
 
+async fn batch_sites_get(Query(q): Query<BatchSitesQuery>) -> Json<serde_json::Value> {
+    let domains: Vec<String> = q
+        .domains
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(500)
+        .collect();
+    let sites = wordpress::batch_list_sites(&domains).await;
+    Json(serde_json::Value::Array(sites))
+}
+
+async fn batch_sites_post(Json(body): Json<BatchSitesRequest>) -> Json<serde_json::Value> {
+    let domains: Vec<String> = body
+        .domains
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(500)
+        .collect();
+    let sites = wordpress::batch_list_sites(&domains).await;
+    Json(serde_json::Value::Array(sites))
+}
+
 async fn plugins(
     Path(domain): Path<String>,
+    Query(q): Query<RefreshQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     validate_domain(&domain)?;
-    wordpress::plugins(&domain).await.map(Json).map_err(|e| {
+    wordpress::plugins(&domain, q.is_refresh()).await.map(Json).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e})),
@@ -221,9 +276,10 @@ async fn plugins(
 
 async fn themes(
     Path(domain): Path<String>,
+    Query(q): Query<RefreshQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     validate_domain(&domain)?;
-    wordpress::themes(&domain).await.map(Json).map_err(|e| {
+    wordpress::themes(&domain, q.is_refresh()).await.map(Json).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e})),

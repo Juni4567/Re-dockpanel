@@ -255,14 +255,31 @@ pub(crate) async fn wp_at_root(
 /// Check if WordPress is installed at the site's document root.
 pub fn detect(domain: &str) -> bool {
     match site_path(domain) {
-        Ok(path) => std::path::Path::new(&format!("{path}/wp-config.php")).exists(),
+        Ok(path) => {
+            if std::path::Path::new(&format!("{path}/wp-config.php")).exists() {
+                return true;
+            }
+            let p = std::path::Path::new(&path);
+            p.file_name().and_then(|n| n.to_str()) == Some("public")
+                && p.parent().is_some_and(|parent| {
+                    parent.join("wp-config.php").exists()
+                        && p.join("wp-includes").join("version.php").exists()
+                })
+        }
         Err(_) => false,
     }
 }
 
 /// Get WP version and update availability.
 pub async fn info(domain: &str) -> Result<serde_json::Value, String> {
-    let version = wp(domain, &["core", "version"]).await?;
+    let path = site_path(domain)?;
+    let version = match tokio::fs::read_to_string(format!("{path}/wp-includes/version.php")).await {
+        Ok(contents) => match parse_wp_version_php(&contents) {
+            Some(v) => v,
+            None => wp(domain, &["core", "version"]).await?,
+        },
+        Err(_) => wp(domain, &["core", "version"]).await?,
+    };
 
     // Check for available updates
     let update_check = wp(domain, &["core", "check-update", "--format=json"])
@@ -282,61 +299,714 @@ pub async fn info(domain: &str) -> Result<serde_json::Value, String> {
     }))
 }
 
-/// Parse a PHP constant value `define('KEY', 'VALUE')` or `$table_prefix = '...'` without executing wp-config.php.
-fn parse_wp_config_define(cfg: &str, key: &str) -> Option<String> {
-    let sq = format!("'{}'", key);
-    let dq = format!("\"{}\"", key);
-    for line in cfg.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with('*') {
-            continue;
+/// Static constants parsed from `wp-config.php` without executing PHP.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WpConfigConstants {
+    pub db_name: Option<String>,
+    pub db_user: Option<String>,
+    pub db_host: Option<String>,
+    pub db_password: Option<String>,
+    pub table_prefix: Option<String>,
+    pub wp_debug: Option<bool>,
+    pub wp_debug_log: Option<bool>,
+    pub wp_debug_display: Option<bool>,
+    pub disable_wp_cron: Option<bool>,
+    pub disallow_file_edit: Option<bool>,
+    pub dynamic_keys: std::collections::BTreeSet<String>,
+}
+
+fn is_php_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn skip_ws_and_php_comments(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'#' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            break;
         }
-        let pos = trimmed
-            .find(&sq)
-            .map(|i| i + sq.len())
-            .or_else(|| trimmed.find(&dq).map(|i| i + dq.len()));
-        if let Some(after_key) = pos {
-            if !trimmed.contains("define") {
+    }
+    i
+}
+
+/// Parse a single- or double-quoted PHP literal starting at byte offset `start`.
+/// Returns `(decoded_value, has_double_quoted_interpolation, end_byte_offset)`.
+fn parse_php_quoted_literal(content: &str, start: usize) -> Option<(String, bool, usize)> {
+    let bytes = content.as_bytes();
+    if start >= bytes.len() || (bytes[start] != b'\'' && bytes[start] != b'"') {
+        return None;
+    }
+    let quote = bytes[start];
+    let mut i = start + 1;
+    let mut out = String::new();
+    let mut has_interpolation = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote == b'\'' {
+            if b == b'\\'
+                && i + 1 < bytes.len()
+                && (bytes[i + 1] == b'\\' || bytes[i + 1] == b'\'')
+            {
+                out.push(bytes[i + 1] as char);
+                i += 2;
                 continue;
             }
-            if let Some((_, rest)) = trimmed[after_key..].split_once(',') {
-                let val_part = rest.trim();
-                let q = val_part.chars().next()?;
-                if q == '\'' || q == '"' {
-                    if let Some(end) = val_part[1..].find(q) {
-                        return Some(val_part[1..1 + end].to_string());
-                    }
+        } else if b == b'\\' && i + 1 < bytes.len() {
+            let next_b = bytes[i + 1];
+            match next_b {
+                b'\\' | b'"' | b'$' => {
+                    out.push(next_b as char);
+                    i += 2;
+                    continue;
+                }
+                b'n' => {
+                    out.push('\n');
+                    i += 2;
+                    continue;
+                }
+                b'r' => {
+                    out.push('\r');
+                    i += 2;
+                    continue;
+                }
+                b't' => {
+                    out.push('\t');
+                    i += 2;
+                    continue;
+                }
+                _ => {
+                    let next_ch = content[i + 1..].chars().next()?;
+                    out.push('\\');
+                    out.push(next_ch);
+                    i += 1 + next_ch.len_utf8();
+                    continue;
                 }
             }
+        }
+        if b == quote {
+            return Some((out, has_interpolation, i + 1));
+        }
+        if quote == b'"' && b == b'$' {
+            has_interpolation = true;
+        }
+        let ch = content[i..].chars().next()?;
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    None
+}
+
+fn extract_static_php_string(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let start = skip_ws_and_php_comments(bytes, 0);
+    let (val, has_interp, end_idx) = parse_php_quoted_literal(raw, start)?;
+    if has_interp {
+        return None;
+    }
+    let tail = skip_ws_and_php_comments(bytes, end_idx);
+    if tail == bytes.len() {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+fn extract_static_php_bool(raw: &str) -> Option<bool> {
+    let bytes = raw.as_bytes();
+    let start = skip_ws_and_php_comments(bytes, 0);
+    let mut e = start;
+    while e < bytes.len() && is_php_ident_byte(bytes[e]) {
+        e += 1;
+    }
+    if e > start && skip_ws_and_php_comments(bytes, e) == bytes.len() {
+        let token = &raw[start..e];
+        if token.eq_ignore_ascii_case("true") || token == "1" {
+            return Some(true);
+        }
+        if token.eq_ignore_ascii_case("false") || token == "0" {
+            return Some(false);
+        }
+        return None;
+    }
+    if let Some(s) = extract_static_php_string(raw) {
+        if s.eq_ignore_ascii_case("true") || s == "1" {
+            return Some(true);
+        }
+        if s == "0" || s.is_empty() {
+            return Some(false);
         }
     }
     None
 }
 
-fn parse_wp_config_prefix(cfg: &str) -> String {
-    for line in cfg.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with('*') {
+fn has_conditional_syntax_between(slice: &str) -> bool {
+    [
+        "if(", "if (", "if\t(", "elseif", "} else", "else{", "else {", "else\n", "else\r",
+        "switch(", "switch (",
+    ]
+    .iter()
+    .any(|kw| slice.contains(kw))
+}
+
+/// Parse static `define('KEY', ...)` string/bool constants and `$table_prefix = '...';` from
+/// `wp-config.php` without executing PHP. Dynamic expressions (such as `getenv(...)`, variables,
+/// concatenation, or conditional re-definitions) leave the corresponding field `None` and add the
+/// key to `dynamic_keys` so callers fall back to `wp-cli` safely.
+pub fn parse_wp_config_constants(contents: &str) -> WpConfigConstants {
+    let bytes = contents.as_bytes();
+    let mut defines: std::collections::HashMap<String, Vec<(usize, String)>> =
+        std::collections::HashMap::new();
+    let mut prefix_hits: Vec<(usize, Option<String>)> = Vec::new();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let next = skip_ws_and_php_comments(bytes, i);
+        if next != i {
+            i = next;
             continue;
         }
-        if let Some(idx) = trimmed.find("$table_prefix") {
-            if let Some((_, rhs)) = trimmed[idx..].split_once('=') {
-                let rhs = rhs.trim();
-                if let Some(q) = rhs.chars().next().filter(|c| *c == '\'' || *c == '"') {
-                    if let Some(end) = rhs[1..].find(q) {
-                        let p = rhs[1..1 + end].trim();
-                        if !p.is_empty() {
-                            return p.to_string();
+        if bytes[i] == b'\'' || bytes[i] == b'"' {
+            if let Some((_, _, end_idx)) = parse_php_quoted_literal(contents, i) {
+                i = end_idx;
+            } else {
+                break;
+            }
+            continue;
+        }
+        if i + 6 <= bytes.len()
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"define")
+            && (i == 0 || !is_php_ident_byte(bytes[i - 1]))
+            && (i + 6 == bytes.len() || !is_php_ident_byte(bytes[i + 6]))
+        {
+            let mut j = skip_ws_and_php_comments(bytes, i + 6);
+            if j < bytes.len() && bytes[j] == b'(' {
+                j = skip_ws_and_php_comments(bytes, j + 1);
+                if let Some((arg_key, has_interp, after_key)) =
+                    parse_php_quoted_literal(contents, j)
+                {
+                    if !has_interp {
+                        j = skip_ws_and_php_comments(bytes, after_key);
+                        if j < bytes.len() && bytes[j] == b',' {
+                            let val_start = skip_ws_and_php_comments(bytes, j + 1);
+                            let mut k = val_start;
+                            let mut depth = 1usize;
+                            while k < bytes.len() && depth > 0 {
+                                let c_next = skip_ws_and_php_comments(bytes, k);
+                                if c_next != k
+                                    && bytes[k] != b'\n'
+                                    && !bytes[k].is_ascii_whitespace()
+                                {
+                                    k = c_next;
+                                    continue;
+                                }
+                                if bytes[k] == b'\'' || bytes[k] == b'"' {
+                                    if let Some((_, _, str_end)) =
+                                        parse_php_quoted_literal(contents, k)
+                                    {
+                                        k = str_end;
+                                    } else {
+                                        k = bytes.len();
+                                    }
+                                    continue;
+                                }
+                                if bytes[k] == b'(' {
+                                    depth += 1;
+                                } else if bytes[k] == b')' {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                k += 1;
+                            }
+                            if depth == 0 && k < bytes.len() {
+                                let raw_val = contents[val_start..k].trim().to_string();
+                                defines.entry(arg_key).or_default().push((i, raw_val));
+                                i = k + 1;
+                                continue;
+                            }
                         }
                     }
                 }
             }
         }
+        if contents[i..].starts_with("$table_prefix") {
+            let after_var = i + "$table_prefix".len();
+            if after_var == bytes.len() || !is_php_ident_byte(bytes[after_var]) {
+                let mut j = skip_ws_and_php_comments(bytes, after_var);
+                if j < bytes.len() && bytes[j] == b'=' {
+                    j = skip_ws_and_php_comments(bytes, j + 1);
+                    let mut parsed_prefix = None;
+                    if let Some((val, has_interp, end_idx)) = parse_php_quoted_literal(contents, j)
+                    {
+                        if !has_interp {
+                            let k = skip_ws_and_php_comments(bytes, end_idx);
+                            let terminates = k >= bytes.len()
+                                || bytes[k] == b';'
+                                || (k + 1 < bytes.len() && &bytes[k..k + 2] == b"?>");
+                            if terminates {
+                                let clean = val.trim();
+                                if !clean.is_empty() {
+                                    parsed_prefix = Some(clean.to_string());
+                                }
+                            }
+                        }
+                    }
+                    prefix_hits.push((i, parsed_prefix));
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        let Some(ch) = contents[i..].chars().next() else {
+            break;
+        };
+        i += ch.len_utf8();
     }
-    "wp_".to_string()
+
+    let mut out = WpConfigConstants::default();
+
+    out.db_name = resolve_wp_define(
+        &defines,
+        contents,
+        &mut out.dynamic_keys,
+        "DB_NAME",
+        extract_static_php_string,
+    );
+    out.db_user = resolve_wp_define(
+        &defines,
+        contents,
+        &mut out.dynamic_keys,
+        "DB_USER",
+        extract_static_php_string,
+    );
+    out.db_host = resolve_wp_define(
+        &defines,
+        contents,
+        &mut out.dynamic_keys,
+        "DB_HOST",
+        extract_static_php_string,
+    );
+    out.db_password = resolve_wp_define(
+        &defines,
+        contents,
+        &mut out.dynamic_keys,
+        "DB_PASSWORD",
+        extract_static_php_string,
+    );
+    out.wp_debug = resolve_wp_define(
+        &defines,
+        contents,
+        &mut out.dynamic_keys,
+        "WP_DEBUG",
+        extract_static_php_bool,
+    );
+    out.wp_debug_log = resolve_wp_define(
+        &defines,
+        contents,
+        &mut out.dynamic_keys,
+        "WP_DEBUG_LOG",
+        extract_static_php_bool,
+    );
+    out.wp_debug_display = resolve_wp_define(
+        &defines,
+        contents,
+        &mut out.dynamic_keys,
+        "WP_DEBUG_DISPLAY",
+        extract_static_php_bool,
+    );
+    out.disable_wp_cron = resolve_wp_define(
+        &defines,
+        contents,
+        &mut out.dynamic_keys,
+        "DISABLE_WP_CRON",
+        extract_static_php_bool,
+    );
+    out.disallow_file_edit = resolve_wp_define(
+        &defines,
+        contents,
+        &mut out.dynamic_keys,
+        "DISALLOW_FILE_EDIT",
+        extract_static_php_bool,
+    );
+
+    if !prefix_hits.is_empty() {
+        let any_dynamic = prefix_hits.iter().any(|(_, v)| v.is_none());
+        let conditional = prefix_hits.len() > 1
+            && has_conditional_syntax_between(
+                &contents[prefix_hits[0].0..prefix_hits[prefix_hits.len() - 1].0],
+            );
+        if any_dynamic || conditional {
+            out.dynamic_keys.insert("table_prefix".to_string());
+        } else if let Some((_, Some(last_prefix))) = prefix_hits.last() {
+            out.table_prefix = Some(last_prefix.clone());
+        }
+    }
+
+    out
 }
 
-/// Standalone Direct-DB PHP PDO fallback that executes WordPress toolkit operations directly
+fn resolve_wp_define<T>(
+    defines: &std::collections::HashMap<String, Vec<(usize, String)>>,
+    contents: &str,
+    dynamic_keys: &mut std::collections::BTreeSet<String>,
+    key: &str,
+    parse_val: fn(&str) -> Option<T>,
+) -> Option<T> {
+    let entries = defines.get(key)?;
+    if entries.len() > 1 {
+        let first = entries.first()?.0;
+        let last = entries.last()?.0;
+        if has_conditional_syntax_between(&contents[first..last]) {
+            dynamic_keys.insert(key.to_string());
+            return None;
+        }
+    }
+    let raw = &entries.first()?.1;
+    match parse_val(raw) {
+        Some(v) => Some(v),
+        None => {
+            dynamic_keys.insert(key.to_string());
+            None
+        }
+    }
+}
+
+/// Extract `$wp_version = '...';` from WordPress `wp-includes/version.php` without executing PHP.
+pub fn parse_wp_version_php(contents: &str) -> Option<String> {
+    let bytes = contents.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let next = skip_ws_and_php_comments(bytes, i);
+        if next != i {
+            i = next;
+            continue;
+        }
+        if bytes[i] == b'\'' || bytes[i] == b'"' {
+            if let Some((_, _, end_idx)) = parse_php_quoted_literal(contents, i) {
+                i = end_idx;
+            } else {
+                break;
+            }
+            continue;
+        }
+        if contents[i..].starts_with("$wp_version") {
+            let after_var = i + "$wp_version".len();
+            if after_var == bytes.len() || !is_php_ident_byte(bytes[after_var]) {
+                let mut j = skip_ws_and_php_comments(bytes, after_var);
+                if j < bytes.len() && bytes[j] == b'=' {
+                    j = skip_ws_and_php_comments(bytes, j + 1);
+                    if let Some((val, has_interp, end_idx)) = parse_php_quoted_literal(contents, j)
+                    {
+                        if !has_interp {
+                            let k = skip_ws_and_php_comments(bytes, end_idx);
+                            let terminates = k >= bytes.len()
+                                || bytes[k] == b';'
+                                || (k + 1 < bytes.len() && &bytes[k..k + 2] == b"?>");
+                            if terminates {
+                                let clean = val.trim();
+                                if !clean.is_empty() && !clean.contains('\0') {
+                                    return Some(clean.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let ch = contents[i..].chars().next()?;
+        i += ch.len_utf8();
+    }
+    None
+}
+
+fn parse_wp_semver(s: &str) -> Option<(Vec<u64>, bool)> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let no_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core, is_pre) = match no_build.split_once('-') {
+        Some((c, rest)) => (c, !rest.is_empty()),
+        None => (no_build, false),
+    };
+    if core.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for p in core.split('.') {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        parts.push(p.parse::<u64>().ok()?);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some((parts, is_pre))
+    }
+}
+
+fn is_wp_version_outdated(current: &str, latest: &str) -> bool {
+    let (Some((va, a_pre)), Some((vb, b_pre))) = (parse_wp_semver(current), parse_wp_semver(latest))
+    else {
+        return false;
+    };
+    for i in 0..va.len().max(vb.len()) {
+        let x = va.get(i).copied().unwrap_or(0);
+        let y = vb.get(i).copied().unwrap_or(0);
+        if x < y {
+            return true;
+        }
+        if x > y {
+            return false;
+        }
+    }
+    a_pre && !b_pre
+}
+
+const WP_CORE_CACHE_TTL_SECS: u64 = 6 * 3600;
+const WP_CORE_REFRESH_COOLDOWN_SECS: u64 = 120;
+
+struct CoreVersionCacheState {
+    cached: Option<(std::time::Instant, String)>,
+    in_flight: bool,
+    last_attempt: Option<std::time::Instant>,
+}
+
+fn core_version_cache() -> &'static std::sync::Mutex<CoreVersionCacheState> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<CoreVersionCacheState>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::sync::Mutex::new(CoreVersionCacheState {
+            cached: None,
+            in_flight: false,
+            last_attempt: None,
+        })
+    })
+}
+
+#[cfg(not(test))]
+fn wp_core_http_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(5))
+                .user_agent(concat!("DockPanel-Agent/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+/// Non-blocking 6h in-memory latest WP core version lookup with deduplicated background refresh.
+fn get_cached_latest_wp_core_version() -> Option<String> {
+    let (cached_ver, should_refresh) = {
+        let mut guard = core_version_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (ver, stale) = match &guard.cached {
+            Some((ts, v)) => (
+                Some(v.clone()),
+                ts.elapsed().as_secs() >= WP_CORE_CACHE_TTL_SECS,
+            ),
+            None => (None, true),
+        };
+        let can_spawn = stale
+            && !guard.in_flight
+            && guard
+                .last_attempt
+                .is_none_or(|t| t.elapsed().as_secs() >= WP_CORE_REFRESH_COOLDOWN_SECS);
+        if can_spawn {
+            guard.in_flight = true;
+            guard.last_attempt = Some(std::time::Instant::now());
+        }
+        (ver, can_spawn)
+    };
+
+    #[cfg(not(test))]
+    if should_refresh {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                struct ResetInFlight;
+                impl Drop for ResetInFlight {
+                    fn drop(&mut self) {
+                        let mut g = core_version_cache()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        g.in_flight = false;
+                    }
+                }
+                let _reset = ResetInFlight;
+                let Some(client) = wp_core_http_client() else {
+                    return;
+                };
+                let Ok(resp) = client
+                    .get("https://api.wordpress.org/core/version-check/1.7/")
+                    .send()
+                    .await
+                else {
+                    return;
+                };
+                if !resp.status().is_success() {
+                    return;
+                }
+                let Ok(body) = resp.json::<serde_json::Value>().await else {
+                    return;
+                };
+                let latest = body
+                    .get("offers")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|o| {
+                                o.get("response").and_then(|r| r.as_str()) == Some("upgrade")
+                            })
+                            .or_else(|| arr.first())
+                    })
+                    .and_then(|o| {
+                        o.get("version")
+                            .or_else(|| o.get("current"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .map(str::trim)
+                    .filter(|v| parse_wp_semver(v).is_some())
+                    .map(String::from);
+                if let Some(ver) = latest {
+                    let mut g = core_version_cache()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    g.cached = Some((std::time::Instant::now(), ver));
+                }
+            });
+        } else {
+            let mut g = core_version_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            g.in_flight = false;
+        }
+    }
+    #[cfg(test)]
+    if should_refresh {
+        let mut g = core_version_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        g.in_flight = false;
+    }
+
+    cached_ver
+}
+
+/// Fast batch inspection of WordPress installations across `domains` (zero `wp-cli` spawns).
+pub async fn batch_list_sites(domains: &[String]) -> Vec<serde_json::Value> {
+    if domains.is_empty() {
+        return Vec::new();
+    }
+    let latest_core = get_cached_latest_wp_core_version();
+    let owned: Vec<String> = domains.to_vec();
+    tokio::task::spawn_blocking(move || {
+        batch_list_sites_in_root(WP_ROOT, &owned, latest_core.as_deref())
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn batch_list_sites_in_root(
+    base_root: &str,
+    domains: &[String],
+    latest_core: Option<&str>,
+) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for domain in domains {
+        if !crate::routes::is_valid_domain(domain)
+            || domain.contains('\\')
+            || domain.contains('\0')
+            || domain.contains("..")
+            || domain.contains('/')
+        {
+            continue;
+        }
+        if base_root == WP_ROOT && site_path(domain).is_err() {
+            continue;
+        }
+        let p1 = format!("{base_root}/{domain}/public");
+        let p2 = format!("{base_root}/{domain}");
+        let root = if std::path::Path::new(&p1).exists() {
+            let has_cfg = std::path::Path::new(&format!("{p1}/wp-config.php")).is_file()
+                || std::path::Path::new(&format!("{p2}/wp-config.php")).is_file();
+            if !has_cfg {
+                continue;
+            }
+            p1
+        } else if std::path::Path::new(&format!("{p2}/wp-config.php")).is_file() {
+            p2
+        } else {
+            continue;
+        };
+
+        let version_path = format!("{root}/wp-includes/version.php");
+        let Ok(ver_contents) = std::fs::read_to_string(&version_path) else {
+            continue;
+        };
+        let Some(version) = parse_wp_version_php(&ver_contents) else {
+            continue;
+        };
+        let update_available = latest_core.and_then(|latest| {
+            if is_wp_version_outdated(&version, latest) {
+                Some(latest.to_string())
+            } else {
+                None
+            }
+        });
+
+        out.push(serde_json::json!({
+            "domain": domain,
+            "installed": true,
+            "version": version,
+            "update_available": update_available,
+        }));
+    }
+    out
+}
+
+async fn read_wp_config_for_root(root: &str) -> Result<String, String> {
+    let direct = format!("{root}/wp-config.php");
+    match tokio::fs::read_to_string(&direct).await {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            let p = std::path::Path::new(root);
+            if p.file_name().and_then(|n| n.to_str()) == Some("public") {
+                if let Some(parent) = p.parent() {
+                    if let Ok(s) = tokio::fs::read_to_string(parent.join("wp-config.php")).await {
+                        return Ok(s);
+                    }
+                }
+            }
+            Err(format!("Failed reading wp-config.php: {e}"))
+        }
+    }
+}
+
+/// Standalone Direct-DB PHP PDO helper that executes WordPress toolkit operations directly
 /// against the database + plugin/theme file headers WITHOUT loading `wp-config.php` or `wp-load.php`.
 async fn wp_direct_db_fallback(
     domain: &str,
@@ -344,21 +1014,29 @@ async fn wp_direct_db_fallback(
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let path = site_path(domain)?;
-    let cfg = tokio::fs::read_to_string(format!("{path}/wp-config.php"))
-        .await
-        .map_err(|e| format!("Failed reading wp-config.php: {e}"))?;
-    let db_name = parse_wp_config_define(&cfg, "DB_NAME")
+    let cfg = read_wp_config_for_root(&path).await?;
+    let consts = parse_wp_config_constants(&cfg);
+    if consts.dynamic_keys.contains("DB_NAME")
+        || consts.dynamic_keys.contains("DB_USER")
+        || consts.dynamic_keys.contains("DB_PASSWORD")
+        || consts.dynamic_keys.contains("DB_HOST")
+        || consts.dynamic_keys.contains("table_prefix")
+    {
+        return Err("Dynamic wp-config.php DB settings require wp-cli".to_string());
+    }
+    let db_name = consts
+        .db_name
         .ok_or_else(|| "DB_NAME not found in wp-config.php".to_string())?;
-    let db_user = parse_wp_config_define(&cfg, "DB_USER").unwrap_or_else(|| "root".to_string());
-    let db_pass = parse_wp_config_define(&cfg, "DB_PASSWORD").unwrap_or_default();
-    let raw_host = parse_wp_config_define(&cfg, "DB_HOST").unwrap_or_else(|| "127.0.0.1".to_string());
+    let db_user = consts.db_user.unwrap_or_else(|| "root".to_string());
+    let db_pass = consts.db_password.unwrap_or_default();
+    let raw_host = consts.db_host.unwrap_or_else(|| "127.0.0.1".to_string());
     let (db_host, db_port) = match raw_host.rsplit_once(':') {
         Some((h, p)) if !h.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
             (h.to_string(), p.to_string())
         }
         _ => (raw_host, "3306".to_string()),
     };
-    let prefix = parse_wp_config_prefix(&cfg);
+    let prefix = consts.table_prefix.unwrap_or_else(|| "wp_".to_string());
 
     let php_script = r#"
 error_reporting(E_ERROR | E_PARSE);
@@ -412,7 +1090,7 @@ $unser = function($raw) {
     if (!is_string($raw)) return $raw;
     $t = trim($raw);
     if ($t !== '' && (preg_match('/^(a|O|s|i|d|b|N):/', $t) || $t === 'b:0;')) {
-        $u = @unserialize($raw, ['allowed_classes' => false]);
+        $u = @unserialize($raw, ['allowed_classes' => ['stdClass']]);
         if ($u !== false || $t === 'b:0;') return $u;
     }
     return $raw;
@@ -472,16 +1150,35 @@ if ($action === 'plugins') {
     $all = $scanPlugins();
     $active = array_values(array_map('strval', (array)$unser($getOpt('active_plugins', 'a:0:{}'))));
     $auto = array_values(array_map('strval', (array)$unser($getOpt('auto_update_plugins', 'a:0:{}'))));
+    $updRaw = $unser($getOpt('_site_transient_update_plugins', ''));
+    $resp = (is_object($updRaw) && isset($updRaw->response) && is_array($updRaw->response))
+        ? $updRaw->response
+        : ((is_array($updRaw) && isset($updRaw['response']) && is_array($updRaw['response'])) ? $updRaw['response'] : []);
     $items = [];
     foreach ($all as $file => $h) {
-        $items[] = [
-            'name' => $file,
-            'title' => $h['Name'] ?? $file,
+        $slug = preg_replace('/\.php$/i', '', explode('/', $file)[0]);
+        $hasUpdate = isset($resp[$file]);
+        $newVer = null;
+        if ($hasUpdate) {
+            $entry = $resp[$file];
+            if (is_object($entry) && !empty($entry->new_version)) {
+                $newVer = (string)$entry->new_version;
+            } elseif (is_array($entry) && !empty($entry['new_version'])) {
+                $newVer = (string)$entry['new_version'];
+            }
+        }
+        $row = [
+            'name' => $slug,
+            'title' => $h['Name'] ?? $slug,
             'version' => $h['Version'] ?? '1.0.0',
             'status' => in_array($file, $active, true) ? 'active' : 'inactive',
-            'update' => 'none',
+            'update' => $hasUpdate ? 'available' : 'none',
             'auto_update' => in_array($file, $auto, true) ? 'on' : 'off',
         ];
+        if ($newVer !== null) {
+            $row['update_version'] = $newVer;
+        }
+        $items[] = $row;
     }
     echo json_encode(['ok' => true, 'items' => $items]);
     exit;
@@ -490,18 +1187,53 @@ if ($action === 'themes') {
     $all = $scanThemes();
     $sheet = trim((string)$getOpt('stylesheet', ''));
     $auto = array_values(array_map('strval', (array)$unser($getOpt('auto_update_themes', 'a:0:{}'))));
+    $updRaw = $unser($getOpt('_site_transient_update_themes', ''));
+    $resp = (is_object($updRaw) && isset($updRaw->response) && is_array($updRaw->response))
+        ? $updRaw->response
+        : ((is_array($updRaw) && isset($updRaw['response']) && is_array($updRaw['response'])) ? $updRaw['response'] : []);
     $items = [];
     foreach ($all as $slug => $h) {
-        $items[] = [
+        $hasUpdate = isset($resp[$slug]);
+        $newVer = null;
+        if ($hasUpdate) {
+            $entry = $resp[$slug];
+            if (is_object($entry) && !empty($entry->new_version)) {
+                $newVer = (string)$entry->new_version;
+            } elseif (is_array($entry) && !empty($entry['new_version'])) {
+                $newVer = (string)$entry['new_version'];
+            }
+        }
+        $row = [
             'name' => $slug,
             'title' => $h['Name'] ?? $slug,
             'version' => $h['Version'] ?? '1.0',
             'status' => ($slug === $sheet) ? 'active' : 'inactive',
-            'update' => 'none',
+            'update' => $hasUpdate ? 'available' : 'none',
             'auto_update' => in_array($slug, $auto, true) ? 'on' : 'off',
         ];
+        if ($newVer !== null) {
+            $row['update_version'] = $newVer;
+        }
+        $items[] = $row;
     }
     echo json_encode(['ok' => true, 'items' => $items]);
+    exit;
+}
+if ($action === 'features_status') {
+    $blogPublic = $getOpt('blog_public', '1');
+    $blogName = (string)$getOpt('blogname', '');
+    $usersTbl = '`' . preg_replace('/[^A-Za-z0-9_]/', '', $prefix . 'users') . '`';
+    $metaTbl  = '`' . preg_replace('/[^A-Za-z0-9_]/', '', $prefix . 'usermeta') . '`';
+    $st = $pdo->prepare("SELECT u.user_login, u.user_email FROM {$usersTbl} u INNER JOIN {$metaTbl} m ON m.user_id = u.ID WHERE m.meta_key = ? AND m.meta_value LIKE '%administrator%' ORDER BY u.ID ASC LIMIT 1");
+    $st->execute([$prefix . 'capabilities']);
+    $adminRow = $st->fetch(PDO::FETCH_ASSOC);
+    echo json_encode([
+        'ok' => true,
+        'blog_public' => $blogPublic === null ? '1' : (string)$blogPublic,
+        'blogname' => $blogName,
+        'admin_user' => $adminRow ? (string)($adminRow['user_login'] ?? '') : '',
+        'admin_email' => $adminRow ? (string)($adminRow['user_email'] ?? '') : '',
+    ]);
     exit;
 }
 if ($action === 'plugin_action') {
@@ -671,28 +1403,55 @@ if ($action === 'setup_admin') {
     Ok(val)
 }
 
-/// List plugins with status and update info (using --skip-plugins --skip-themes, with Direct-DB fallback
-/// so fatal errors in active themes/plugins never break the toolkit).
-pub async fn plugins(domain: &str) -> Result<serde_json::Value, String> {
-    if let Ok(out) = wp(domain, &["plugin", "list", "--fields=name,title,status,update,version,auto_update", "--format=json"]).await {
+async fn list_extensions(domain: &str, refresh: bool, kind: &str) -> Result<serde_json::Value, String> {
+    let cli_subcmd = if kind == "themes" { "theme" } else { "plugin" };
+    if !refresh {
+        if let Ok(fb) = wp_direct_db_fallback(domain, kind, serde_json::json!({})).await {
+            return Ok(fb["items"].clone());
+        }
+        let out = wp(
+            domain,
+            &[
+                cli_subcmd,
+                "list",
+                "--fields=name,title,status,update,version,auto_update",
+                "--format=json",
+            ],
+        )
+        .await?;
+        return serde_json::from_str::<serde_json::Value>(&out)
+            .map_err(|e| format!("Invalid {cli_subcmd} list JSON: {e}"));
+    }
+
+    if let Ok(out) = wp(
+        domain,
+        &[
+            cli_subcmd,
+            "list",
+            "--fields=name,title,status,update,version,auto_update",
+            "--format=json",
+        ],
+    )
+    .await
+    {
         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&out) {
             return Ok(parsed);
         }
     }
-    let fb = wp_direct_db_fallback(domain, "plugins", serde_json::json!({})).await?;
+    let fb = wp_direct_db_fallback(domain, kind, serde_json::json!({})).await?;
     Ok(fb["items"].clone())
 }
 
-/// List themes with status and update info (using --skip-plugins --skip-themes, with Direct-DB fallback
-/// so fatal errors in broken themes/plugins never break the toolkit).
-pub async fn themes(domain: &str) -> Result<serde_json::Value, String> {
-    if let Ok(out) = wp(domain, &["theme", "list", "--fields=name,title,status,update,version,auto_update", "--format=json"]).await {
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&out) {
-            return Ok(parsed);
-        }
-    }
-    let fb = wp_direct_db_fallback(domain, "themes", serde_json::json!({})).await?;
-    Ok(fb["items"].clone())
+/// List plugins with status and update info (Direct-DB PDO primary when `!refresh`, falling back to
+/// `wp-cli` on error or when `refresh == true` to probe live WordPress.org updates).
+pub async fn plugins(domain: &str, refresh: bool) -> Result<serde_json::Value, String> {
+    list_extensions(domain, refresh, "plugins").await
+}
+
+/// List themes with status and update info (Direct-DB PDO primary when `!refresh`, falling back to
+/// `wp-cli` on error or when `refresh == true` to probe live WordPress.org updates).
+pub async fn themes(domain: &str, refresh: bool) -> Result<serde_json::Value, String> {
+    list_extensions(domain, refresh, "themes").await
 }
 
 /// Update WordPress core.
@@ -1573,8 +2332,26 @@ pub async fn update_with_rollback(domain: &str) -> Result<serde_json::Value, Str
     }))
 }
 
-/// Get database connection details from wp-config.php
+/// Get database connection details from wp-config.php (pure-Rust parse, wp-cli fallback).
 pub async fn db_info(domain: &str) -> Result<serde_json::Value, String> {
+    let path = site_path(domain)?;
+    if let Ok(cfg) = read_wp_config_for_root(&path).await {
+        let consts = parse_wp_config_constants(&cfg);
+        if let (Some(db_name), Some(db_user), Some(db_host), Some(table_prefix)) = (
+            consts.db_name.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            consts.db_user.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            consts.db_host.as_deref().map(str::trim),
+            consts.table_prefix.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            return Ok(serde_json::json!({
+                "db_name": db_name,
+                "db_user": db_user,
+                "db_host": if db_host.is_empty() { "localhost:3306" } else { db_host },
+                "table_prefix": table_prefix,
+            }));
+        }
+    }
+
     let db_name = wp(domain, &["config", "get", "DB_NAME"]).await.unwrap_or_default();
     let db_user = wp(domain, &["config", "get", "DB_USER"]).await.unwrap_or_default();
     let db_host = wp(domain, &["config", "get", "DB_HOST"]).await.unwrap_or_default();
@@ -1682,25 +2459,60 @@ pub async fn run_cli(domain: &str, command: &str) -> Result<(bool, String), Stri
     Ok((out.status.success(), combined))
 }
 
+async fn wp_config_bool(domain: &str, key: &str) -> bool {
+    let val = wp(domain, &["config", "get", key]).await.unwrap_or_default();
+    val.trim().eq_ignore_ascii_case("true") || val.trim() == "1"
+}
+
 /// Get current feature status for Plesk-like WP Toolkit dashboard.
 pub async fn get_features_status(domain: &str) -> Result<serde_json::Value, String> {
     let path = site_path(domain)?;
 
-    // 1. WP_DEBUG (+ log/display flags)
-    let debug_val = wp(domain, &["config", "get", "WP_DEBUG"]).await.unwrap_or_default();
-    let wp_debug = debug_val.trim().eq_ignore_ascii_case("true") || debug_val.trim() == "1";
-    let debug_log_val = wp(domain, &["config", "get", "WP_DEBUG_LOG"]).await.unwrap_or_default();
-    let wp_debug_log = debug_log_val.trim().eq_ignore_ascii_case("true") || debug_log_val.trim() == "1";
-    let debug_disp_val = wp(domain, &["config", "get", "WP_DEBUG_DISPLAY"]).await.unwrap_or_default();
-    let wp_debug_display = debug_disp_val.trim().eq_ignore_ascii_case("true") || debug_disp_val.trim() == "1";
-
-    // 2. Search engine indexing (blog_public)
-    let public_val = wp(domain, &["option", "get", "blog_public"]).await.unwrap_or_default();
-    let search_indexing = public_val.trim() != "0";
-
-    // 3. Take over wp-cron.php (DISABLE_WP_CRON)
-    let cron_val = wp(domain, &["config", "get", "DISABLE_WP_CRON"]).await.unwrap_or_default();
-    let takeover_cron = cron_val.trim().eq_ignore_ascii_case("true") || cron_val.trim() == "1";
+    // 1, 3, 8. Config flags from wp-config.php (fall back to wp-cli only when unreadable/dynamic)
+    let (wp_debug, wp_debug_log, wp_debug_display, takeover_cron, vuln_protect) =
+        if let Ok(cfg) = read_wp_config_for_root(&path).await {
+            let consts = parse_wp_config_constants(&cfg);
+            let wp_debug = if consts.dynamic_keys.contains("WP_DEBUG") {
+                wp_config_bool(domain, "WP_DEBUG").await
+            } else {
+                consts.wp_debug.unwrap_or(false)
+            };
+            let wp_debug_log = if consts.dynamic_keys.contains("WP_DEBUG_LOG") {
+                wp_config_bool(domain, "WP_DEBUG_LOG").await
+            } else {
+                consts.wp_debug_log.unwrap_or(false)
+            };
+            let wp_debug_display = if consts.dynamic_keys.contains("WP_DEBUG_DISPLAY") {
+                wp_config_bool(domain, "WP_DEBUG_DISPLAY").await
+            } else {
+                consts.wp_debug_display.unwrap_or(false)
+            };
+            let takeover_cron = if consts.dynamic_keys.contains("DISABLE_WP_CRON") {
+                wp_config_bool(domain, "DISABLE_WP_CRON").await
+            } else {
+                consts.disable_wp_cron.unwrap_or(false)
+            };
+            let vuln_protect = if consts.dynamic_keys.contains("DISALLOW_FILE_EDIT") {
+                wp_config_bool(domain, "DISALLOW_FILE_EDIT").await
+            } else {
+                consts.disallow_file_edit.unwrap_or(false)
+            };
+            (
+                wp_debug,
+                wp_debug_log,
+                wp_debug_display,
+                takeover_cron,
+                vuln_protect,
+            )
+        } else {
+            (
+                wp_config_bool(domain, "WP_DEBUG").await,
+                wp_config_bool(domain, "WP_DEBUG_LOG").await,
+                wp_config_bool(domain, "WP_DEBUG_DISPLAY").await,
+                wp_config_bool(domain, "DISABLE_WP_CRON").await,
+                wp_config_bool(domain, "DISALLOW_FILE_EDIT").await,
+            )
+        };
 
     // 4. Maintenance mode (.maintenance file or wp maintenance-mode)
     let maintenance_file = format!("{path}/.maintenance");
@@ -1727,19 +2539,43 @@ pub async fn get_features_status(domain: &str) -> Result<serde_json::Value, Stri
     let nocache_flag = format!("/var/www/{domain}/.wp_nocache");
     let caching = std::path::Path::new(&cache_flag).exists() || !std::path::Path::new(&nocache_flag).exists();
 
-    // 8. Vulnerability protection (DISALLOW_FILE_EDIT)
-    let file_edit = wp(domain, &["config", "get", "DISALLOW_FILE_EDIT"]).await.unwrap_or_default();
-    let vuln_protect = file_edit.trim().eq_ignore_ascii_case("true") || file_edit.trim() == "1";
-
-    // 9. Site title
-    let site_title = wp(domain, &["option", "get", "blogname"]).await.unwrap_or_else(|_| domain.to_string());
-
-    // 10. Admin user & email
-    let admin_user = wp(domain, &["user", "list", "--role=administrator", "--field=user_login"]).await.unwrap_or_default();
-    let first_admin = admin_user.lines().next().unwrap_or("admin").trim().to_string();
-
-    let admin_email = wp(domain, &["user", "list", "--role=administrator", "--field=user_email"]).await.unwrap_or_default();
-    let first_email = admin_email.lines().next().unwrap_or("").trim().to_string();
+    // 2, 9, 10. Search indexing, site title, and admin user/email via single Direct-DB PDO query (wp-cli fallback)
+    let (search_indexing, site_title, first_admin, first_email) =
+        if let Ok(db_res) = wp_direct_db_fallback(domain, "features_status", serde_json::json!({})).await {
+            let public_val = db_res
+                .get("blog_public")
+                .and_then(|v| v.as_str())
+                .unwrap_or("1");
+            let search_indexing = public_val.trim() != "0";
+            let site_title = db_res
+                .get("blogname")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let first_admin = db_res
+                .get("admin_user")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let first_email = db_res
+                .get("admin_email")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            (search_indexing, site_title, first_admin, first_email)
+        } else {
+            let public_val = wp(domain, &["option", "get", "blog_public"]).await.unwrap_or_default();
+            let search_indexing = public_val.trim() != "0";
+            let site_title = wp(domain, &["option", "get", "blogname"]).await.unwrap_or_else(|_| domain.to_string());
+            let admin_user = wp(domain, &["user", "list", "--role=administrator", "--field=user_login"]).await.unwrap_or_default();
+            let first_admin = admin_user.lines().next().unwrap_or("admin").trim().to_string();
+            let admin_email = wp(domain, &["user", "list", "--role=administrator", "--field=user_email"]).await.unwrap_or_default();
+            let first_email = admin_email.lines().next().unwrap_or("").trim().to_string();
+            (search_indexing, site_title, first_admin, first_email)
+        };
 
     Ok(serde_json::json!({
         "wp_debug": wp_debug,
@@ -2647,5 +3483,113 @@ mod canonical_url_tests {
             parse_auto_update_policy_from_crontab(&community_line, "example.community"),
             minor_plugins
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        batch_list_sites, batch_list_sites_in_root, parse_wp_config_constants, parse_wp_version_php,
+    };
+
+    #[test]
+    fn parse_wp_config_constants_handles_static_and_skips_dynamic() {
+        let cfg = r#"<?php
+// define( 'DB_NAME', 'commented_out' );
+/* define( 'WP_DEBUG', true ); */
+define( 'DB_NAME', 'prod_wp' );
+define( "DB_USER", "wp_user" );
+define('DB_HOST', '127.0.0.1:3307');
+define( 'DB_PASSWORD', getenv('WP_DB_PASS') );
+define( 'WP_DEBUG', false );
+define(
+    'WP_DEBUG_LOG',
+    true
+);
+define( 'WP_DEBUG_DISPLAY', getenv('WP_DEBUG_DISPLAY') );
+define( 'DISABLE_WP_CRON', 1 );
+define( 'DISALLOW_FILE_EDIT', TRUE );
+$table_prefix  =  "dp_" ;
+"#;
+        let parsed = parse_wp_config_constants(cfg);
+        assert_eq!(parsed.db_name.as_deref(), Some("prod_wp"));
+        assert_eq!(parsed.db_user.as_deref(), Some("wp_user"));
+        assert_eq!(parsed.db_host.as_deref(), Some("127.0.0.1:3307"));
+        assert_eq!(parsed.db_password, None);
+        assert!(parsed.dynamic_keys.contains("DB_PASSWORD"));
+        assert_eq!(parsed.table_prefix.as_deref(), Some("dp_"));
+        assert_eq!(parsed.wp_debug, Some(false));
+        assert_eq!(parsed.wp_debug_log, Some(true));
+        assert_eq!(parsed.wp_debug_display, None);
+        assert!(parsed.dynamic_keys.contains("WP_DEBUG_DISPLAY"));
+        assert_eq!(parsed.disable_wp_cron, Some(true));
+        assert_eq!(parsed.disallow_file_edit, Some(true));
+
+        let dyn_prefix = "<?php\n$table_prefix = getenv('PREFIX');\n";
+        let dyn_parsed = parse_wp_config_constants(dyn_prefix);
+        assert_eq!(dyn_parsed.table_prefix, None);
+        assert!(dyn_parsed.dynamic_keys.contains("table_prefix"));
+    }
+
+    #[test]
+    fn parse_wp_version_php_extracts_version() {
+        let content = r#"<?php
+/**
+ * The WordPress version string.
+ * $wp_version = '0.0.0';
+ */
+// $wp_version = '1.0.0';
+$wp_version = '6.8.1';
+$wp_db_version = 58975;
+"#;
+        assert_eq!(parse_wp_version_php(content).as_deref(), Some("6.8.1"));
+        assert_eq!(
+            parse_wp_version_php("<?php\n$wp_version  =  \"6.7.2-RC1\" ;\n").as_deref(),
+            Some("6.7.2-RC1")
+        );
+        assert_eq!(parse_wp_version_php("<?php\n$wp_version = $dyn;\n"), None);
+    }
+
+    #[tokio::test]
+    async fn batch_list_sites_rejects_traversal_domains() {
+        let bad_domains = vec![
+            "".to_string(),
+            "..".to_string(),
+            "../etc/passwd".to_string(),
+            "foo/bar.com".to_string(),
+            "foo\\bar.com".to_string(),
+            "bad\0.com".to_string(),
+            "bad domain.com".to_string(),
+            "-bad.com".to_string(),
+        ];
+        assert!(batch_list_sites(&bad_domains).await.is_empty());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_wp_batch_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let site_pub = tmp.join("good.example.com").join("public");
+        std::fs::create_dir_all(site_pub.join("wp-includes")).unwrap();
+        std::fs::write(tmp.join("good.example.com").join("wp-config.php"), "<?php\n").unwrap();
+        std::fs::write(
+            site_pub.join("wp-includes").join("version.php"),
+            "<?php\n$wp_version = '6.7.1';\n",
+        )
+        .unwrap();
+
+        let mut mixed = bad_domains;
+        mixed.push("good.example.com".to_string());
+        let rows = batch_list_sites_in_root(
+            tmp.to_str().unwrap(),
+            &mixed,
+            Some("6.8.1"),
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["domain"], "good.example.com");
+        assert_eq!(rows[0]["installed"], true);
+        assert_eq!(rows[0]["version"], "6.7.1");
+        assert_eq!(rows[0]["update_available"], "6.8.1");
     }
 }
