@@ -2,6 +2,7 @@ use axum::{routing::{get, post}, Json, Router};
 use axum::body::Body;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::time::Duration;
 use tokio_stream::StreamExt;
 use crate::safe_cmd::{safe_command, safe_command_unsandboxed};
@@ -343,6 +344,36 @@ async fn apply_updates(Json(body): Json<ApplyRequest>) -> Response {
         .unwrap()
 }
 
+/// Parse `dnf`/`yum updateinfo list --security --available -q` output into a
+/// count of unique security-updatable packages.
+///
+/// Format: `<advisory-id> <severity/type> <package-nevra>` (3 whitespace-
+/// separated columns). Skips blank lines, metadata/summary banners, and lines
+/// without 3 columns, and deduplicates by the 3rd column so multiple
+/// advisories for the same package are counted once.
+fn parse_rpm_security_update_count(stdout: &str) -> usize {
+    let mut packages = HashSet::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("Last metadata")
+            || trimmed.starts_with("Updateinfo")
+            || trimmed.starts_with("updateinfo")
+            || trimmed.starts_with("Security:")
+        {
+            continue;
+        }
+        let mut cols = trimmed.split_whitespace();
+        let (Some(_advisory), Some(_kind), Some(pkg), None) =
+            (cols.next(), cols.next(), cols.next(), cols.next())
+        else {
+            continue;
+        };
+        packages.insert(pkg);
+    }
+    packages.len()
+}
+
 /// GET /system/updates/count — quick count of available updates (no apt update).
 async fn update_count() -> Json<UpdateCount> {
     let (count, security) = if matches!(pkg::manager().await, PkgMgr::Rpm) {
@@ -353,10 +384,32 @@ async fn update_count() -> Json<UpdateCount> {
         };
         match bin {
             Some(b) => match rpm_check_update(b).await {
-                Some(stdout) => (
-                    stdout.lines().filter(|l| parse_rpm_update_line(l).is_some()).count(),
-                    0, // security classification not implemented for RPM this session
-                ),
+                Some(stdout) => {
+                    let total = stdout
+                        .lines()
+                        .filter(|l| parse_rpm_update_line(l).is_some())
+                        .count();
+                    let security = if total == 0 {
+                        0
+                    } else {
+                        let sec_output = tokio::time::timeout(
+                            Duration::from_secs(60),
+                            safe_command(b)
+                                .args(["updateinfo", "list", "--security", "--available", "-q"])
+                                .kill_on_drop(true)
+                                .output(),
+                        )
+                        .await;
+                        match sec_output {
+                            Ok(Ok(output)) if output.status.success() => {
+                                let sec_stdout = String::from_utf8_lossy(&output.stdout);
+                                parse_rpm_security_update_count(&sec_stdout).min(total)
+                            }
+                            _ => 0,
+                        }
+                    };
+                    (total, security)
+                }
                 None => (0, 0),
             },
             None => (0, 0),
@@ -483,5 +536,35 @@ mod tests {
         let pkg = parse_rpm_update_line("python3.11-libs.x86_64    3.11.7-1.el9    appstream")
             .expect("dotted package name must still parse");
         assert_eq!(pkg.name, "python3.11-libs");
+    }
+
+    #[test]
+    fn parse_rpm_security_update_count_deduplicates_and_skips_headers() {
+        let sample = "\
+Last metadata expiration check: 0:12:34 ago on Mon 04 Sep 2026.
+Updateinfo list
+updateinfo list done
+Security: 3 patches
+
+RHSA-2026:1001 Important/Sec. openssl-3.0.7.x86_64
+RHSA-2026:1002 Moderate/Sec.  openssl-3.0.7.x86_64
+RHSA-2026:1003 Important/Sec. curl-7.76.1.x86_64
+";
+        assert_eq!(parse_rpm_security_update_count(sample), 2);
+    }
+
+    #[test]
+    fn parse_rpm_security_update_count_handles_empty_and_malformed_lines() {
+        assert_eq!(parse_rpm_security_update_count(""), 0);
+        assert_eq!(
+            parse_rpm_security_update_count(
+                "Last metadata expiration check: 0:05:00 ago.\nUpdateinfo\n\n"
+            ),
+            0
+        );
+        assert_eq!(
+            parse_rpm_security_update_count("RHSA-2026:1001 Important/Sec.\n"),
+            0
+        );
     }
 }
