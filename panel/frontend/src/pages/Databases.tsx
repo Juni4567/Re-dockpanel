@@ -91,6 +91,9 @@ function AdvancedDatabaseManager({
   onClose: () => void;
   onDatabaseRenamed?: (newDbId: string, newDbName: string) => void;
 }) {
+  const desktop = isDesktopApp();
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const [activeTab, setActiveTab] = useState<ManagerTab>(initialTab);
   const [tables, setTables] = useState<string[]>([]);
   const [tableDetails, setTableDetails] = useState<Record<string, { rows: string; sizeKb: string }>>({});
@@ -742,6 +745,11 @@ function AdvancedDatabaseManager({
   };
 
   const loadDumps = useCallback(async () => {
+    if (!desktop && !isAdmin) {
+      setDumps([]);
+      setDumpsError("");
+      return;
+    }
     setDumpsLoading(true);
     setDumpsError("");
     try {
@@ -752,13 +760,13 @@ function AdvancedDatabaseManager({
     } finally {
       setDumpsLoading(false);
     }
-  }, [database.id]);
+  }, [database.id, desktop, isAdmin]);
 
   useEffect(() => {
-    if (activeTab === "import" || activeTab === "export") {
+    if ((desktop || isAdmin) && (activeTab === "import" || activeTab === "export")) {
       loadDumps();
     }
-  }, [activeTab, loadDumps]);
+  }, [activeTab, desktop, isAdmin, loadDumps]);
 
   const handleUploadDumpFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -939,8 +947,16 @@ function AdvancedDatabaseManager({
             loadBrowseData();
           }
         } catch (e) {
-          const msg = e instanceof ApiError ? e.message : e instanceof Error ? e.message : "Import failed";
-          showGlobalNotification("error", msg);
+          if (e instanceof ApiError && (e.status === 504 || e.status === 524)) {
+            showGlobalNotification(
+              "warn",
+              "Import is still running on the server — it was NOT cancelled. Wait a moment and refresh before retrying.",
+              "Import Still Running"
+            );
+          } else {
+            const msg = e instanceof ApiError ? e.message : e instanceof Error ? e.message : "Import failed";
+            showGlobalNotification("error", msg);
+          }
         } finally {
           setImportingDump(null);
           setConfirmModal(null);
@@ -978,6 +994,7 @@ function AdvancedDatabaseManager({
 
   /* ──────────────── Export Tab State ──────────────── */
   const [exporting, setExporting] = useState(false);
+  const [lastExportFilename, setLastExportFilename] = useState<string | null>(null);
   const [exportSourceDomain, setExportSourceDomain] = useState(currentSiteDomain);
   const [exportTargetDomain, setExportTargetDomain] = useState("");
   const [exportRenameDb, setExportRenameDb] = useState(false);
@@ -1018,6 +1035,7 @@ function AdvancedDatabaseManager({
           ? ` (${res.replacements} domain reference${res.replacements === 1 ? "" : "s"} updated)`
           : "";
       showGlobalNotification("success", `Export "${res.filename}" generated successfully!${extra}`);
+      setLastExportFilename(res.filename);
       loadDumps();
     } catch (e) {
       showGlobalNotification("error", e instanceof Error ? e.message : "Export failed");
@@ -2167,6 +2185,7 @@ function AdvancedDatabaseManager({
               </div>
 
               {/* Available Server Dumps */}
+              {(desktop || isAdmin) && (
               <div className="bg-dark-800 rounded-lg border border-dark-600 overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-dark-600 flex items-center justify-between">
                   <div>
@@ -2191,19 +2210,33 @@ function AdvancedDatabaseManager({
 
                 {dumpsLoading ? (
                   <div className="p-8 text-center text-xs text-dark-400">Loading dumps from server...</div>
-                ) : dumps.length === 0 ? (
+                ) : !dumpsError && dumps.length === 0 ? (
                   <div className="p-10 text-center text-xs text-dark-400">
                     No dump files found for this database. Use the upload box above or create an export to generate one.
                   </div>
-                ) : (
+                ) : !dumpsError ? (
                   <div className="divide-y divide-dark-700/60 font-mono text-xs">
-                    {dumps.map((d) => (
+                    {dumps.map((d) => {
+                      const blockedReason = d.unsupported || d.import_blocked;
+                      return (
                       <div key={d.filename} className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-dark-700/20">
-                        <div>
-                          <div className="font-semibold text-dark-100">{d.filename}</div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`font-semibold ${blockedReason ? "text-dark-300" : "text-dark-100"}`}>{d.filename}</span>
+                            {blockedReason && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-sans font-medium bg-dark-700 text-dark-300 border border-dark-600">
+                                Not importable
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-dark-400 mt-0.5">
                             {formatBytes(d.size_bytes)} &middot; {d.created_at}
                           </div>
+                          {blockedReason && (
+                            <p className="text-[11px] font-sans text-warn-400 mt-1">
+                              {d.unsupported || d.import_blocked}
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-2">
@@ -2220,13 +2253,16 @@ function AdvancedDatabaseManager({
                           >
                             Download
                           </button>
-                          <button
-                            onClick={() => handleImportDump(d.filename)}
-                            disabled={importingDump === d.filename}
-                            className="px-3 py-1.5 rounded bg-rust-500 text-white hover:bg-rust-600 disabled:opacity-50 transition-colors text-xs font-sans font-medium"
-                          >
-                            {importingDump === d.filename ? "Restoring..." : "Restore"}
-                          </button>
+                          {(desktop || isAdmin) && (
+                            <button
+                              onClick={() => handleImportDump(d.filename)}
+                              disabled={importingDump === d.filename || Boolean(blockedReason)}
+                              title={blockedReason || "Restore this dump into the database"}
+                              className="px-3 py-1.5 rounded bg-rust-500 text-white hover:bg-rust-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-sans font-medium"
+                            >
+                              {importingDump === d.filename ? "Restoring..." : "Restore"}
+                            </button>
+                          )}
                           <button aria-label="Delete dump from disk"
                             onClick={() => handleDeleteDump(d.filename)}
                             disabled={deletingDump === d.filename}
@@ -2239,10 +2275,12 @@ function AdvancedDatabaseManager({
                           </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
-                )}
+                ) : null}
               </div>
+              )}
             </div>
           )}
 
@@ -2332,7 +2370,24 @@ function AdvancedDatabaseManager({
                 </div>
               </div>
 
+              {/* Newly generated export link for non-admin Cloud users */}
+              {!desktop && !isAdmin && lastExportFilename && (
+                <div className="bg-dark-800 rounded-lg border border-dark-600 p-4 flex items-center justify-between gap-3 font-mono text-xs">
+                  <div className="font-semibold text-dark-100 truncate">{lastExportFilename}</div>
+                  <a
+                    href={withDesktopToken(
+                      `/api/databases/${database.id}/dumps/${encodeURIComponent(lastExportFilename)}/download`
+                    )}
+                    download={lastExportFilename}
+                    className="shrink-0 px-3 py-1.5 rounded bg-rust-500/15 text-rust-400 hover:bg-rust-500/25 transition-colors text-xs font-sans font-medium"
+                  >
+                    Download (.sql.gz)
+                  </a>
+                </div>
+              )}
+
               {/* Ready for download list */}
+              {(desktop || isAdmin) && (
               <div className="bg-dark-800 rounded-lg border border-dark-600 overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-dark-600">
                   <h3 className="text-xs font-semibold uppercase font-mono tracking-wider text-dark-300">
@@ -2340,11 +2395,19 @@ function AdvancedDatabaseManager({
                   </h3>
                 </div>
 
-                {dumps.length === 0 ? (
+                {dumpsError && (
+                  <div className="p-4 text-xs text-danger-400 bg-danger-500/10 border-b border-danger-500/20">
+                    {dumpsError}
+                  </div>
+                )}
+
+                {dumpsLoading ? (
+                  <div className="p-8 text-center text-xs text-dark-400">Loading dumps from server...</div>
+                ) : !dumpsError && dumps.length === 0 ? (
                   <div className="p-10 text-center text-xs text-dark-400">
                     No exported backups yet. Click &quot;Create Fresh Export&quot; above to dump this database.
                   </div>
-                ) : (
+                ) : !dumpsError ? (
                   <div className="divide-y divide-dark-700/60 font-mono text-xs">
                     {dumps.map((d) => (
                       <div key={d.filename} className="p-4 flex items-center justify-between gap-3 hover:bg-dark-700/20">
@@ -2382,8 +2445,9 @@ function AdvancedDatabaseManager({
                       </div>
                     ))}
                   </div>
-                )}
+                ) : null}
               </div>
+              )}
             </div>
           )}
 

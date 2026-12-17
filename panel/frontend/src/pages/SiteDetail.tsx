@@ -329,6 +329,7 @@ export default function SiteDetail() {
   const [envMsg, setEnvMsg] = useState("");
 
   const fetchStaging = () => {
+    if (desktop) return;
     api.get<StagingInfo>(`/sites/${id}/staging`).then(setStaging).catch(() => { /* no staging */ });
   };
 
@@ -2326,7 +2327,7 @@ export default function SiteDetail() {
       )}
 
       {/* Redis Object Cache — PHP sites only */}
-      {activeSiteTab === "config" && site.runtime === "php" && site.status === "active" && (
+      {!desktop && activeSiteTab === "config" && site.runtime === "php" && site.status === "active" && (
         <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mt-6">
           <div className="px-5 py-4 border-b border-dark-600 flex items-center justify-between">
             <h2 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Redis Object Cache</h2>
@@ -2400,7 +2401,7 @@ export default function SiteDetail() {
       )}
 
       {/* SFTP Access */}
-      {activeSiteTab === "config" && site.status === "active" && (
+      {!desktop && activeSiteTab === "config" && site.status === "active" && (
         <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mt-6">
           <div className="px-5 py-4 border-b border-dark-600 flex items-center justify-between">
             <h2 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">SFTP Access</h2>
@@ -2826,7 +2827,7 @@ export default function SiteDetail() {
       )}
 
       {/* Staging Environment */}
-      {activeSiteTab === "config" && site.status === "active" && !site.parent_site_id && (
+      {!desktop && activeSiteTab === "config" && site.status === "active" && !site.parent_site_id && (
         <div id="staging-section" className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mt-6">
           <div className="px-5 py-4 border-b border-dark-600 flex items-center justify-between">
             <h2 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Staging Environment</h2>

@@ -180,6 +180,47 @@ async fn wp_inner(domain: &str, args: &[&str], skip_plugins: bool) -> Result<Str
     wp_at_root(&path, args, skip_plugins).await
 }
 
+/// Run a wp-cli command against an EXPLICIT filesystem root and return raw `Output`.
+///
+/// Centralizes binary path (`WP_CLI`), `ensure_cli`, privilege drop via `apply_tenant_drop`,
+/// `--allow-root`, `--skip-plugins`/`--skip-themes`, timeout, and `kill_on_drop(true)`.
+/// When `args` contains `"--"`, shared WP-CLI flags are placed before `"--"` so positional
+/// operands (e.g. `search-replace`) stay after `"--"`.
+async fn wp_output_at_root(
+    root: &str,
+    args: &[&str],
+    skip_plugins: bool,
+    timeout_secs: u64,
+) -> Result<std::process::Output, (bool, String)> {
+    ensure_cli().await.map_err(|e| (false, e))?;
+    let mut cmd = safe_command(WP_CLI);
+    let dropped = apply_tenant_drop(&mut cmd, root).map_err(|e| (false, e))?;
+    let split_idx = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+    cmd.args(&args[..split_idx]).arg(format!("--path={root}"));
+    if !dropped {
+        cmd.arg("--allow-root");
+    }
+    if skip_plugins {
+        cmd.arg("--skip-plugins").arg("--skip-themes");
+    }
+    if split_idx < args.len() {
+        cmd.args(&args[split_idx..]);
+    }
+    // This is the crate's single wp-cli choke point (see the doc comment below),
+    // bounding execution with a timeout and kill_on_drop(true) so cancelled or
+    // stalled requests never orphan a running wp-cli child.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| (true, "wp-cli timed out".to_string()))?
+    .map_err(|e| (false, format!("wp-cli error: {e}")))
+}
+
 /// Run a wp-cli command against an EXPLICIT filesystem root.
 ///
 /// `wp_inner` derives the root from the domain and always lands on `public/`;
@@ -200,35 +241,9 @@ pub(crate) async fn wp_at_root(
     args: &[&str],
     skip_plugins: bool,
 ) -> Result<String, String> {
-    ensure_cli().await?;
-    let mut cmd = safe_command(WP_CLI);
-    let dropped = apply_tenant_drop(&mut cmd, root)?;
-    cmd.args(args).arg(format!("--path={root}"));
-    if !dropped {
-        cmd.arg("--allow-root");
-    }
-    if skip_plugins {
-        cmd.arg("--skip-plugins").arg("--skip-themes");
-    }
-    // This is the crate's single wp-cli choke point (see the doc comment above),
-    // so it ran every plugin install, core update and db import unbounded — no
-    // timeout at all, and no kill_on_drop either. A hang here (a stalled
-    // download, a locked wp_options table) blocked the request forever, and even
-    // an upstream cancellation (the connection closing, a future request-level
-    // timeout) would have left the wp-cli child running orphaned rather than
-    // stopped — the exact "timeout doesn't actually stop the thing" class fixed
-    // elsewhere in the agent crate, just never reaching wordpress.rs's own only
-    // subprocess entry point.
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(600),
-        cmd.stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| "wp-cli timed out".to_string())?
-    .map_err(|e| format!("wp-cli error: {e}"))?;
+    let out = wp_output_at_root(root, args, skip_plugins, 600)
+        .await
+        .map_err(|(_, e)| e)?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -2307,6 +2322,149 @@ pub fn clear_debug_log(domain: &str) -> Result<serde_json::Value, String> {
             .map_err(|e| format!("Failed clearing debug.log: {e}"))?;
     }
     Ok(serde_json::json!({ "ok": true, "message": "debug.log cleared" }))
+}
+
+/// Flush WordPress object cache, expired transients, and `wp-content/cache`.
+pub async fn clear_cache(domain: &str) -> Result<serde_json::Value, String> {
+    let path = site_path(domain)?;
+    let cache_ok = wp_at_root(&path, &["cache", "flush"], true).await.is_ok();
+    let transient_ok = wp_at_root(&path, &["transient", "delete", "--expired"], true)
+        .await
+        .is_ok();
+    let cache_dir = std::path::Path::new(&path).join("wp-content").join("cache");
+    if cache_dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "cache_flushed": cache_ok,
+        "transients_cleared": transient_ok,
+        "message": "Cache cleared successfully",
+    }))
+}
+
+/// Run `wp db optimize` through the shared wp-cli choke point.
+pub async fn optimize_db(domain: &str) -> Result<serde_json::Value, String> {
+    let path = site_path(domain)?;
+    let out = wp_output_at_root(&path, &["db", "optimize"], true, 600)
+        .await
+        .map_err(|(_, e)| format!("Failed to run db optimize: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    Ok(serde_json::json!({
+        "ok": out.status.success(),
+        "message": if out.status.success() {
+            "Database optimized successfully"
+        } else {
+            "Optimization completed with warnings"
+        },
+        "details": stdout,
+    }))
+}
+
+/// Run `wp search-replace` through the shared wp-cli choke point.
+/// Returns `Err((true, msg))` on 120s timeout and `Err((false, msg))` on failure.
+pub async fn search_replace(
+    domain: &str,
+    search: &str,
+    replace: &str,
+    dry_run: bool,
+) -> Result<serde_json::Value, (bool, String)> {
+    if search.trim().is_empty() {
+        return Err((false, "Search string cannot be empty".to_string()));
+    }
+    if search.starts_with('-') || replace.starts_with('-') {
+        return Err((
+            false,
+            "Search and replace values cannot start with '-'".to_string(),
+        ));
+    }
+    let path = site_path(domain).map_err(|e| (false, e))?;
+    let mut args = vec!["search-replace", "--report-changed-only"];
+    if dry_run {
+        args.push("--dry-run");
+    }
+    args.push("--");
+    args.push(search);
+    args.push(replace);
+
+    let out = wp_output_at_root(&path, &args, true, 120)
+        .await
+        .map_err(|(timed_out, e)| {
+            if timed_out {
+                (true, "Search & replace timed out".to_string())
+            } else {
+                (false, format!("Failed to run search-replace: {e}"))
+            }
+        })?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    Ok(serde_json::json!({
+        "ok": out.status.success(),
+        "dry_run": dry_run,
+        "output": stdout,
+        "stderr": if stderr.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::Value::String(stderr)
+        },
+        "message": if dry_run {
+            "Dry run complete — no changes made"
+        } else {
+            "Search & replace completed"
+        },
+    }))
+}
+
+/// Reset the first WordPress administrator user's password via the shared wp-cli choke point.
+/// Returns `Err((true, msg))` when no administrator user exists (HTTP 404)
+/// and `Err((false, msg))` on execution failure (HTTP 500).
+pub async fn reset_admin_password(
+    domain: &str,
+    new_password: &str,
+) -> Result<serde_json::Value, (bool, String)> {
+    let path = site_path(domain).map_err(|e| (false, e))?;
+    let get_admin = wp_output_at_root(
+        &path,
+        &[
+            "user",
+            "list",
+            "--role=administrator",
+            "--fields=user_login",
+            "--format=csv",
+            "--limit=1",
+        ],
+        true,
+        600,
+    )
+    .await
+    .map_err(|(_, e)| (false, format!("Could not list users: {e}")))?;
+
+    let output_str = String::from_utf8_lossy(&get_admin.stdout);
+    let admin_login = output_str
+        .lines()
+        .nth(1)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    if admin_login.is_empty() {
+        return Err((
+            true,
+            "No administrator user found on this WordPress site".to_string(),
+        ));
+    }
+
+    let user_pass_arg = format!("--user_pass={new_password}");
+    wp_at_root(&path, &["user", "update", &admin_login, &user_pass_arg], true)
+        .await
+        .map_err(|e| (false, format!("Failed to reset password: {e}")))?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "admin_login": admin_login,
+        "message": format!("Password reset successfully for user '{admin_login}'"),
+    }))
 }
 
 #[cfg(test)]

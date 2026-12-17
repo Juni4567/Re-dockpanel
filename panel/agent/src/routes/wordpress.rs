@@ -523,43 +523,15 @@ async fn clear_cache(
     Path(domain): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     validate_domain(&domain)?;
-    let path = wordpress::site_path(&domain).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e})),
-        )
-    })?;
-    let cache_result = crate::safe_cmd::safe_command("wp")
-        .args([
-            "cache", "flush",
-            &format!("--path={path}"),
-            "--allow-root",
-        ])
-        .output()
-        .await;
-
-    let transient_result = crate::safe_cmd::safe_command("wp")
-        .args([
-            "transient", "delete", "--expired",
-            &format!("--path={path}"),
-            "--allow-root",
-        ])
-        .output()
-        .await;
-
-    let cache_ok = cache_result.map(|o| o.status.success()).unwrap_or(false);
-    let transient_ok = transient_result.map(|o| o.status.success()).unwrap_or(false);
-    let cache_dir = std::path::Path::new(&path).join("wp-content").join("cache");
-    if cache_dir.is_dir() {
-        let _ = std::fs::remove_dir_all(&cache_dir);
-    }
-
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "cache_flushed": cache_ok,
-        "transients_cleared": transient_ok,
-        "message": "Cache cleared successfully",
-    })))
+    wordpress::clear_cache(&domain)
+        .await
+        .map(Json)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e})),
+            )
+        })
 }
 
 /// POST /wordpress/{domain}/optimize-db — Optimize WP database tables.
@@ -567,35 +539,15 @@ async fn optimize_db(
     Path(domain): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     validate_domain(&domain)?;
-    let path = wordpress::site_path(&domain).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e})),
-        )
-    })?;
-    let output = crate::safe_cmd::safe_command("wp")
-        .args([
-            "db", "optimize",
-            &format!("--path={path}"),
-            "--allow-root",
-        ])
-        .output()
-        .await;
-
-    match output {
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
-            Ok(Json(serde_json::json!({
-                "ok": o.status.success(),
-                "message": if o.status.success() { "Database optimized successfully" } else { "Optimization completed with warnings" },
-                "details": stdout,
-            })))
-        }
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": format!("Failed to run db optimize: {e}")})),
-        )),
-    }
+    wordpress::optimize_db(&domain)
+        .await
+        .map(Json)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e})),
+            )
+        })
 }
 
 #[derive(serde::Deserialize)]
@@ -624,73 +576,17 @@ async fn search_replace_route(
             Json(serde_json::json!({"error": "Search and replace values cannot start with '-'"})),
         ));
     }
-    let path = wordpress::site_path(&domain).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e})),
-        )
-    })?;
-    wordpress::ensure_cli().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e})),
-        )
-    })?;
-
-    let mut cmd = crate::safe_cmd::safe_command("/usr/local/bin/wp");
-    let dropped = wordpress::apply_tenant_drop(&mut cmd, &path).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e})),
-        )
-    })?;
-
-    let mut args = vec![
-        "search-replace".to_string(),
-        format!("--path={path}"),
-        "--skip-plugins".to_string(),
-        "--skip-themes".to_string(),
-        "--report-changed-only".to_string(),
-    ];
-    if !dropped {
-        args.push("--allow-root".to_string());
-    }
-    if body.dry_run {
-        args.push("--dry-run".to_string());
-    }
-    args.push("--".to_string());
-    args.push(body.search.clone());
-    args.push(body.replace.clone());
-
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(120),
-        cmd.args(&args).kill_on_drop(true).output(),
-    )
-    .await
-    .map_err(|_| {
-        (
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(serde_json::json!({"error": "Search & replace timed out"})),
-        )
-    })?;
-
-    match output {
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-            Ok(Json(serde_json::json!({
-                "ok": o.status.success(),
-                "dry_run": body.dry_run,
-                "output": stdout,
-                "stderr": if stderr.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(stderr) },
-                "message": if body.dry_run { "Dry run complete — no changes made" } else { "Search & replace completed" },
-            })))
-        }
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": format!("Failed to run search-replace: {e}")})),
-        )),
-    }
+    wordpress::search_replace(&domain, &body.search, &body.replace, body.dry_run)
+        .await
+        .map(Json)
+        .map_err(|(timed_out, e)| {
+            let status = if timed_out {
+                StatusCode::GATEWAY_TIMEOUT
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(serde_json::json!({"error": e})))
+        })
 }
 
 #[derive(serde::Deserialize)]
@@ -710,67 +606,17 @@ async fn reset_admin_password(
             Json(serde_json::json!({"error": "Password must be at least 8 characters"})),
         ));
     }
-    let path = wordpress::site_path(&domain).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e})),
-        )
-    })?;
-
-    // Get the first admin user login
-    let get_admin = crate::safe_cmd::safe_command("wp")
-        .args([
-            "user", "list",
-            "--role=administrator",
-            "--fields=user_login",
-            "--format=csv",
-            "--limit=1",
-            &format!("--path={path}"),
-            "--allow-root",
-        ])
-        .output()
+    wordpress::reset_admin_password(&domain, &body.new_password)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": format!("Could not list users: {e}")}))))?;
-
-    let output_str = String::from_utf8_lossy(&get_admin.stdout);
-    let admin_login = output_str
-        .lines()
-        .nth(1)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-
-    if admin_login.is_empty() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "No administrator user found on this WordPress site"})),
-        ));
-    }
-
-    let result = crate::safe_cmd::safe_command("wp")
-        .args([
-            "user", "update", &admin_login,
-            &format!("--user_pass={}", body.new_password),
-            &format!("--path={path}"),
-            "--allow-root",
-        ])
-        .output()
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": format!("Failed to reset password: {e}")}))))?;
-
-    if result.status.success() {
-        Ok(Json(serde_json::json!({
-            "ok": true,
-            "admin_login": admin_login,
-            "message": format!("Password reset successfully for user '{admin_login}'"),
-        })))
-    } else {
-        let stderr = String::from_utf8_lossy(&result.stderr).to_string();
-        Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": format!("Failed to reset password: {stderr}")})),
-        ))
-    }
+        .map(Json)
+        .map_err(|(not_found, e)| {
+            let status = if not_found {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(serde_json::json!({"error": e})))
+        })
 }
 
 async fn run_cli_route(

@@ -1734,7 +1734,9 @@ export default function Dashboard() {
                 <div className={`border border-dark-500 bg-dark-800 rounded-lg p-4 ${solo ? "lg:col-span-2" : ""}`}>
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-xs text-dark-300 uppercase tracking-widest">Active Issues</h3>
-                    <Link to={REC_ACTION_ROUTES.alerts} className="text-xs text-rust-400 hover:text-rust-300">View all</Link>
+                    {!desktop && (
+                      <Link to={REC_ACTION_ROUTES.alerts} className="text-xs text-rust-400 hover:text-rust-300">View all</Link>
+                    )}
                   </div>
                   <div className="space-y-2">
                     {intel.top_issues.slice(0, 4).map((issue, i) => (

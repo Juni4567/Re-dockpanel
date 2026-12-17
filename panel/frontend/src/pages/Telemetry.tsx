@@ -624,6 +624,13 @@ export default function Telemetry() {
 
   const [pendingClear, setPendingClear] = useState<number | "all" | null>(null);
 
+  // Reset tab-scoped confirmation bars when switching tabs so an armed
+  // destructive confirmation never stays hidden across tab switches.
+  useEffect(() => {
+    setPendingClear(null);
+    setRollbackConfirm(null);
+  }, [tab]);
+
   const clearEvents = async (days?: number) => {
     setPendingClear(days ?? "all");
   };

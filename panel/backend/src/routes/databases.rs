@@ -7,7 +7,7 @@ use base64::Engine;
 use uuid::Uuid;
 
 use crate::auth::{AuthUser, ServerScope};
-use crate::error::{internal_error, err, agent_error, paginate, ApiError};
+use crate::error::{internal_error, err, agent_error, paginate, require_admin, ApiError};
 use crate::services::agent::AgentError;
 use crate::AppState;
 
@@ -1327,6 +1327,7 @@ pub async fn dumps(
     AuthUser(claims): AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&claims.role)?;
     let (name, engine, _password, _port, site_server_id) =
         get_db_info(&state, id, claims.sub).await?;
     let agent = crate::helpers::agent_for_site_server(&state, site_server_id, &name).await?;
@@ -1422,6 +1423,7 @@ pub async fn import(
     headers: axum::http::HeaderMap,
     Json(body): Json<ImportDbRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&claims.role)?;
     let filename = body.filename.trim();
     // The agent's `is_safe_filename` is the real gate, but this name is about to be
     // interpolated into an HTTP request line, and a character that is merely UNUSUAL
@@ -2832,7 +2834,18 @@ pub async fn maintenance_cleanup(
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_wp_prefix, is_reserved_db_name, quote_ident};
+    use axum::http::StatusCode;
+
+    use super::{detect_wp_prefix, is_reserved_db_name, quote_ident, require_admin};
+
+    #[test]
+    fn require_admin_rejects_non_admin_roles_and_accepts_admin() {
+        for role in ["user", "client", "reseller"] {
+            let err = require_admin(role).expect_err(&format!("{role} should be rejected"));
+            assert_eq!(err.0, StatusCode::FORBIDDEN, "{role} must return 403 Forbidden");
+        }
+        assert!(require_admin("admin").is_ok(), "admin role should be accepted");
+    }
 
     #[test]
     fn reserved_db_names_rejected_case_insensitive() {
