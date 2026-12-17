@@ -145,26 +145,66 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/servers",
-            get(|| async {
-                Json(serde_json::json!([{
-                    "id": "local",
-                    "name": "Local Desktop",
-                    "ip_address": "127.0.0.1",
-                    "agent_url": null,
-                    "status": "online",
-                    "is_local": true,
-                    "os_info": "Windows",
-                    "cpu_cores": 8,
-                    "ram_mb": 16384,
-                    "disk_gb": 512,
-                    "agent_version": env!("CARGO_PKG_VERSION"),
-                    "cpu_usage": 5.0,
-                    "mem_used_mb": 2048,
-                    "uptime_secs": 3600,
-                    "last_seen_at": "2026-11-24T00:00:00Z",
-                    "cert_fingerprint": null,
-                    "created_at": "2026-11-24T00:00:00Z"
-                }]))
+            get({
+                let s = state.clone();
+                move || async move {
+                    let cpu_cores = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .ok();
+                    let sites_dir = s.get_default_sites_dir();
+                    let uptime_fallback = s.started_at.elapsed().as_secs();
+                    let now_iso = chrono::Utc::now().to_rfc3339();
+                    let created_iso = chrono::Duration::from_std(s.started_at.elapsed())
+                        .map(|d| (chrono::Utc::now() - d).to_rfc3339())
+                        .unwrap_or_else(|_| now_iso.clone());
+
+                    #[cfg(windows)]
+                    let (ram_mb, disk_gb, cpu_usage, mem_used_mb, uptime_secs) =
+                        tokio::task::spawn_blocking(move || {
+                            let m = system::win_metrics::collect(&sites_dir);
+                            (
+                                Some(m.mem_total_mb),
+                                Some(m.disk_total_gb.round() as u64),
+                                Some((m.cpu_usage * 10.0).round() / 10.0),
+                                Some(m.mem_used_mb),
+                                m.os_uptime_secs.max(uptime_fallback),
+                            )
+                        })
+                        .await
+                        .unwrap_or((None, None, None, None, uptime_fallback));
+
+                    #[cfg(not(windows))]
+                    let (ram_mb, disk_gb, cpu_usage, mem_used_mb, uptime_secs) = {
+                        let _ = sites_dir;
+                        (
+                            None::<u64>,
+                            None::<u64>,
+                            None::<f64>,
+                            None::<u64>,
+                            uptime_fallback,
+                        )
+                    };
+
+                    Json(serde_json::json!([{
+                        "id": "local",
+                        "name": "Local Desktop",
+                        "ip_address": "127.0.0.1",
+                        "agent_url": null,
+                        "status": "online",
+                        "is_local": true,
+                        "os_info": std::env::consts::OS,
+                        "cpu_cores": cpu_cores,
+                        "ram_mb": ram_mb,
+                        "disk_gb": disk_gb,
+                        "agent_version": env!("CARGO_PKG_VERSION"),
+                        "cpu_usage": cpu_usage,
+                        "mem_used_mb": mem_used_mb,
+                        "uptime_secs": uptime_secs,
+                        "last_seen_at": now_iso,
+                        "cert_fingerprint": null,
+                        "created_at": created_iso
+                    }]))
+                }
             }),
         )
         .route("/sites", get(list_sites_handler).post(create_site_handler))
@@ -524,6 +564,10 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
             "/desktop/mail/messages/{id}",
             get(desktop_mail_get_handler).delete(desktop_mail_delete_handler),
         )
+        .route(
+            "/desktop/mail/messages/{id}/attachments/{idx}",
+            get(desktop_mail_attachment_handler),
+        )
         .route("/desktop/mail/messages/{id}/read", post(desktop_mail_mark_read_handler))
         .route("/desktop/mail/test", post(desktop_mail_test_handler))
         .route("/desktop/redis/status", get(desktop_redis_status_handler))
@@ -764,28 +808,108 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
                 let s = state.clone();
                 move || async move {
                     let sites = s.list_sites();
-                    let mut ssl_countdowns = Vec::new();
-                    for site in &sites {
-                        if site.ssl_enabled {
-                            ssl_countdowns.push(serde_json::json!({
-                                "domain": site.domain,
-                                "days_left": 90
+                    let sites_dir = s.get_default_sites_dir();
+                    let certs_dir = s.certs_dir();
+                    let ssl_port = s.get_ssl_port();
+
+                    let payload = tokio::task::spawn_blocking(move || {
+                        let now = chrono::Utc::now();
+                        let fresh_cutoff = now - chrono::Duration::days(7);
+                        let mut stale_backups: usize = 0;
+                        let mut ssl_countdowns = Vec::new();
+                        let mut score_sum: u32 = 0;
+
+                        for site in &sites {
+                            let entries = crate::backups::list_site_backups_for(
+                                &sites_dir,
+                                &site.id,
+                                &site.domain,
+                            );
+                            let has_fresh_backup = entries.first().and_then(|b| {
+                                chrono::DateTime::parse_from_rfc3339(&b.created_at)
+                                    .ok()
+                                    .map(|dt| dt.with_timezone(&chrono::Utc) >= fresh_cutoff)
+                            }).unwrap_or(false);
+                            if !has_fresh_backup {
+                                stale_backups += 1;
+                            }
+
+                            let clean_domain = site.domain.trim().to_lowercase();
+                            let cert_path = certs_dir.join(&clean_domain).join("cert.pem");
+                            let cert_exists = cert_path.is_file();
+                            if site.ssl_enabled {
+                                let days_left = ssl::cert_days_until_expiry(&cert_path);
+                                let severity = match days_left {
+                                    Some(d) if d <= 3 => "critical",
+                                    Some(d) if d <= 14 => "warning",
+                                    Some(d) if d <= 30 => "info",
+                                    Some(_) => "ok",
+                                    None => "unknown",
+                                };
+                                ssl_countdowns.push(serde_json::json!({
+                                    "domain": site.domain,
+                                    "days_left": days_left,
+                                    "severity": severity,
+                                }));
+                            }
+
+                            let ssl_ready = site.ssl_enabled && cert_exists && ssl_port.is_some();
+                            let (site_score, _) =
+                                sites::compute_desktop_settings_checks(site, ssl_ready);
+                            score_sum = score_sum.saturating_add(site_score);
+                        }
+
+                        let (health_score, grade): (Option<u32>, Option<&'static str>) =
+                            if sites.is_empty() {
+                                (None, None)
+                            } else {
+                                let avg = score_sum / (sites.len() as u32);
+                                let adjusted = avg.saturating_sub((stale_backups as u32) * 5).min(100);
+                                (Some(adjusted), Some(sites::score_grade(adjusted)))
+                            };
+
+                        let mut recommendations = Vec::new();
+                        if stale_backups > 0 {
+                            recommendations.push(serde_json::json!({
+                                "severity": "warning",
+                                "message": format!(
+                                    "{} site(s) have no backup in the last 7 days",
+                                    stale_backups
+                                ),
+                                "action": "backup",
                             }));
                         }
-                    }
-                    Json(serde_json::json!({
-                        "health_score": 100,
-                        "grade": "A+",
+
+                        serde_json::json!({
+                            "health_score": health_score,
+                            "grade": grade,
+                            "firing_alerts": 0,
+                            "acknowledged_alerts": 0,
+                            "open_incidents": 0,
+                            "stale_backups": stale_backups,
+                            "scan_critical": 0,
+                            "scan_warnings": 0,
+                            "ssl_countdowns": ssl_countdowns,
+                            "top_issues": [],
+                            "recommendations": recommendations
+                        })
+                    })
+                    .await
+                    .unwrap_or_else(|_| serde_json::json!({
+                        "health_score": null,
+                        "grade": null,
                         "firing_alerts": 0,
                         "acknowledged_alerts": 0,
                         "open_incidents": 0,
                         "stale_backups": 0,
                         "scan_critical": 0,
                         "scan_warnings": 0,
-                        "ssl_countdowns": ssl_countdowns,
+                        "ssl_countdowns": [],
                         "top_issues": [],
                         "recommendations": []
-                    }))
+                    }));
+
+                    Json(payload)
                 }
             }),
         )
@@ -807,8 +931,31 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/backup-setup-status",
-            get(|| async {
-                Json(serde_json::json!({"has_schedule": true, "has_backup": true}))
+            get({
+                let s = state.clone();
+                move || async move {
+                    let sites = s.list_sites();
+                    let has_schedule = sites.iter().any(|site| {
+                        !site.backup_schedule.trim().is_empty()
+                            && !site.backup_schedule.eq_ignore_ascii_case("off")
+                    });
+                    let sites_dir = s.get_default_sites_dir();
+                    let pairs: Vec<(String, String)> = sites
+                        .into_iter()
+                        .map(|site| (site.id, site.domain))
+                        .collect();
+                    let has_backup = tokio::task::spawn_blocking(move || {
+                        pairs.iter().any(|(id, dom)| {
+                            !crate::backups::list_site_backups_for(&sites_dir, id, dom).is_empty()
+                        })
+                    })
+                    .await
+                    .unwrap_or(false);
+                    Json(serde_json::json!({
+                        "has_schedule": has_schedule,
+                        "has_backup": has_backup
+                    }))
+                }
             }),
         )
         .route(
@@ -867,6 +1014,283 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
             )
         })
         .with_state(state)
+}
+
+#[cfg(test)]
+mod route_honesty_and_mail_tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use base64::Engine;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn test_dashboard_intelligence_backup_status_and_servers_are_honest() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_intel_honest_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let sites_dir = tmp.join("sites");
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), sites_dir.clone()));
+        let app = build_api_router(state.clone());
+
+        // 1. Fresh install with 0 sites: no fake 100/A+, has_schedule=false, has_backup=false
+        let intel_empty = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/dashboard/intelligence")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(intel_empty.status(), StatusCode::OK);
+        let intel_empty_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(intel_empty.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert!(intel_empty_json["health_score"].is_null());
+        assert!(intel_empty_json["grade"].is_null());
+        assert_eq!(intel_empty_json["stale_backups"], 0);
+
+        let bss_empty = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/backup-setup-status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bss_empty_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(bss_empty.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(bss_empty_json["has_schedule"], false);
+        assert_eq!(bss_empty_json["has_backup"], false);
+
+        // 2. Create a site with no backup and no schedule: stale_backups == 1
+        let site = state
+            .create_site("honest.local", Some("8.4"))
+            .expect("create site");
+        let intel_stale = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/dashboard/intelligence")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let intel_stale_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(intel_stale.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(intel_stale_json["stale_backups"], 1);
+        assert!(intel_stale_json["health_score"].as_u64().unwrap() < 100);
+        assert_ne!(intel_stale_json["grade"].as_str(), Some("A+"));
+
+        // 3. Create a fresh backup zip + enable schedule -> stale_backups == 0, has_schedule & has_backup == true
+        let _ = state.set_site_backup_schedule(&site.id, "daily");
+        let bdir = crate::backups::site_backups_dir_for(&sites_dir, &site.domain);
+        std::fs::create_dir_all(&bdir).unwrap();
+        std::fs::write(bdir.join("snap.zip"), b"PK\x05\x06").unwrap();
+
+        let intel_fresh = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/dashboard/intelligence")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let intel_fresh_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(intel_fresh.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(intel_fresh_json["stale_backups"], 0);
+
+        let bss_done = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/backup-setup-status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bss_done_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(bss_done.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(bss_done_json["has_schedule"], true);
+        assert_eq!(bss_done_json["has_backup"], true);
+
+        // 4. /servers reports real cpu_cores matching std::thread::available_parallelism and dynamic timestamps
+        let servers_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/servers")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(servers_res.status(), StatusCode::OK);
+        let servers_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(servers_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let expected_cores = std::thread::available_parallelism().unwrap().get() as u64;
+        assert_eq!(servers_json[0]["cpu_cores"], expected_cores);
+        assert_ne!(servers_json[0]["last_seen_at"], "2026-11-24T00:00:00Z");
+
+        // 5. GET /sites/{id} exposes is_wordpress when wp-config.php exists even if php_preset != wordpress
+        let site_before = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}", site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let site_before_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(site_before.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(site_before_json["is_wordpress"], false);
+
+        std::fs::write(state.site_dir(&site).join("wp-config.php"), "<?php").unwrap();
+        let site_after = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}", site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let site_after_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(site_after.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(site_after_json["is_wordpress"], true);
+
+        let _ = state.stop_site(&site.id);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_mail_api_unfiltered_folders_stripped_detail_and_attachment_download() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_mail_api_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites")));
+
+        let payload_bytes = b"hello-attachment-bytes";
+        let payload_b64 = base64::engine::general_purpose::STANDARD.encode(payload_bytes);
+        let raw_a = format!(
+            concat!(
+                "From: wp@alpha.test\r\n",
+                "To: admin@alpha.test\r\n",
+                "Subject: With Attachment\r\n",
+                "MIME-Version: 1.0\r\n",
+                "Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n",
+                "--b1\r\nContent-Type: text/plain\r\n\r\nHi\r\n",
+                "--b1\r\nContent-Type: text/html\r\n",
+                "Content-Disposition: attachment; filename=\"../../evil\\\"\\r\\n.html\"\r\n",
+                "Content-Transfer-Encoding: base64\r\n\r\n",
+                "{}\r\n--b1--\r\n"
+            ),
+            payload_b64
+        );
+        let msg_a = state.mail_catcher.insert_raw_email(
+            "wp@alpha.test",
+            &["admin@alpha.test".to_string()],
+            raw_a.as_bytes(),
+            &["alpha.test".to_string(), "beta.test".to_string()],
+        );
+        state.mail_catcher.insert_raw_email(
+            "wp@beta.test",
+            &["admin@beta.test".to_string()],
+            b"From: wp@beta.test\r\nTo: admin@beta.test\r\nSubject: Beta\r\n\r\nBody",
+            &["alpha.test".to_string(), "beta.test".to_string()],
+        );
+
+        let app = build_api_router(state.clone());
+
+        // 1. Filtered list still returns all unfiltered folders
+        let list_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/desktop/mail/messages?domain=alpha.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let list_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(list_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(list_json["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(list_json["folders"].as_array().unwrap().len(), 2);
+
+        // 2. Message detail omits data_base64 while preserving downloadable=true
+        let detail_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/desktop/mail/messages/{}", msg_a.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail_res.status(), StatusCode::OK);
+        let detail_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(detail_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(detail_json["attachments"][0]["downloadable"], true);
+        assert!(detail_json["attachments"][0].get("data_base64").is_none());
+
+        // 3. Attachment download returns safe headers + decoded bytes
+        let dl_res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/desktop/mail/messages/{}/attachments/0", msg_a.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dl_res.status(), StatusCode::OK);
+        assert_eq!(
+            dl_res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            dl_res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        let disp = dl_res
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(disp.starts_with("attachment; filename=\""));
+        assert!(!disp.contains(".."));
+        assert!(!disp.contains('/'));
+        let dl_bytes = to_bytes(dl_res.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(dl_bytes.as_ref(), payload_bytes);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 

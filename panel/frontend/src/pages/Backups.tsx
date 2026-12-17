@@ -7,6 +7,7 @@ import { formatSize, formatDate } from "../utils/format";
 import { isDesktopApp } from "../utils/desktop";
 import ProvisionLog from "../components/ProvisionLog";
 import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
+import { useWordPressDetected } from "../hooks/useWordPressDetected";
 import type { SiteSummary as Site } from "../types/site";
 
 interface Backup {
@@ -97,6 +98,7 @@ const SCHEDULE_PRESETS = [
 export default function Backups() {
   const { id } = useParams<{ id: string }>();
   const [site, setSite] = useState<Site | null>(null);
+  const wpDetected = useWordPressDetected(site);
   const [backups, setBackups] = useState<Backup[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -285,7 +287,7 @@ export default function Backups() {
       siteId={id || ""}
       site={site}
       activeSection="backups"
-      isWordPress={site?.php_preset === "wordpress"}
+      isWordPress={site?.php_preset === "wordpress" || Boolean(site?.is_wordpress) || wpDetected}
       onSiteStatusChange={(s) => setSite((prev) => (prev ? { ...prev, status: s } : prev))}
     >
       {/* Section Header */}

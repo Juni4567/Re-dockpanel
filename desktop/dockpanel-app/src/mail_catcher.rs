@@ -11,6 +11,8 @@ const MAX_INBOX_MESSAGES: usize = 200;
 const MAX_EMAIL_BYTES: usize = 25 * 1024 * 1024;
 const MAX_INBOX_TOTAL_BYTES: usize = 25 * 1024 * 1024;
 const MAX_STORED_RAW_BYTES: usize = 512 * 1024;
+const MAX_ATTACHMENT_BYTES: usize = 1_048_576;
+const MAX_MESSAGE_ATTACHMENTS_BYTES: usize = 5_242_880;
 
 fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
@@ -33,7 +35,45 @@ fn estimated_email_storage_bytes(m: &CapturedEmail) -> usize {
         + m.raw.len()
         + m.to.iter().map(|s| s.len()).sum::<usize>()
         + m.cc.iter().map(|s| s.len()).sum::<usize>()
+        + m.attachments
+            .iter()
+            .map(|a| {
+                a.filename.len()
+                    + a.content_type.len()
+                    + a.data_base64.as_ref().map(|d| d.len()).unwrap_or(0)
+            })
+            .sum::<usize>()
         + 512
+}
+
+pub fn sanitize_attachment_filename(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut cleaned: String = base
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '/' | '\\' | '"' | '\'' | ';' | ':' | '*' | '?' | '<' | '>' | '|'
+                )
+        })
+        .collect();
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", ".");
+    }
+    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed.is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        trimmed.chars().take(200).collect()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MailFolderCount {
+    pub domain: String,
+    pub total: usize,
+    pub unread: usize,
 }
 
 fn enforce_inbox_limits(msgs: &mut Vec<CapturedEmail>, max_count: usize, max_total_bytes: usize) -> bool {
@@ -55,6 +95,10 @@ pub struct EmailAttachment {
     pub filename: String,
     pub content_type: String,
     pub size_bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+    #[serde(default)]
+    pub downloadable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -309,6 +353,48 @@ impl MailCatcherStore {
 
     pub fn count(&self) -> usize {
         self.messages.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
+    fn folder_domain_for_message(m: &CapturedEmail) -> String {
+        if let Some(ref sd) = m.site_domain {
+            let trimmed = sd.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_ascii_lowercase();
+            }
+        }
+        if let Some(at_pos) = m.from.find('@') {
+            let dom: String = m.from[at_pos + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+                .collect();
+            if !dom.is_empty() {
+                return dom.to_ascii_lowercase();
+            }
+        }
+        "local".to_string()
+    }
+
+    pub fn folder_counts(&self) -> Vec<MailFolderCount> {
+        let msgs = self.messages.lock().unwrap();
+        let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
+        for m in msgs.iter() {
+            let domain = Self::folder_domain_for_message(m);
+            let entry = counts.entry(domain).or_insert((0, 0));
+            entry.0 += 1;
+            if !m.read {
+                entry.1 += 1;
+            }
+        }
+        let mut out: Vec<MailFolderCount> = counts
+            .into_iter()
+            .map(|(domain, (total, unread))| MailFolderCount {
+                domain,
+                total,
+                unread,
+            })
+            .collect();
+        out.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.domain.cmp(&b.domain)));
+        out
     }
 }
 
@@ -650,7 +736,7 @@ fn decode_rfc2047(input: &str) -> String {
     out
 }
 
-fn decode_quoted_printable(input: &str) -> String {
+fn decode_quoted_printable_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -675,7 +761,24 @@ fn decode_quoted_printable(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).to_string()
+    out
+}
+
+fn decode_quoted_printable(input: &str) -> String {
+    String::from_utf8_lossy(&decode_quoted_printable_bytes(input)).to_string()
+}
+
+fn decode_attachment_bytes(body: &str, encoding: &str) -> Vec<u8> {
+    let enc = encoding.trim().to_ascii_lowercase();
+    if enc == "base64" {
+        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&compact) {
+            return decoded;
+        }
+    } else if enc == "quoted-printable" {
+        return decode_quoted_printable_bytes(body);
+    }
+    body.as_bytes().to_vec()
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -767,10 +870,29 @@ fn parse_mime_parts(
             .unwrap_or("application/octet-stream")
             .trim()
             .to_string();
+        let decoded_bytes = decode_attachment_bytes(body, transfer_encoding);
+        let size_bytes = decoded_bytes.len();
+        let stored_so_far: usize = attachments
+            .iter()
+            .filter(|a| a.downloadable)
+            .map(|a| a.size_bytes)
+            .sum();
+        let can_store = size_bytes <= MAX_ATTACHMENT_BYTES
+            && stored_so_far.saturating_add(size_bytes) <= MAX_MESSAGE_ATTACHMENTS_BYTES;
+        let (downloadable, data_base64) = if can_store {
+            (
+                true,
+                Some(base64::engine::general_purpose::STANDARD.encode(&decoded_bytes)),
+            )
+        } else {
+            (false, None)
+        };
         attachments.push(EmailAttachment {
             filename: fname,
             content_type: mime_only,
-            size_bytes: body.len(),
+            size_bytes,
+            data_base64,
+            downloadable,
         });
         return;
     }
@@ -1020,5 +1142,163 @@ mod tests {
         assert!(trimmed);
         assert!(list.len() <= 2);
         assert_eq!(list[0].id, "id-0");
+    }
+
+    #[test]
+    fn test_attachment_cap_and_filename_sanitization() {
+        let sanitized = sanitize_attachment_filename("../../evil\"\r\n.exe");
+        assert_eq!(sanitized, "evil.exe");
+        assert!(!sanitized.contains('/'));
+        assert!(!sanitized.contains('\\'));
+        assert!(!sanitized.contains(".."));
+        assert!(!sanitized.contains('"'));
+        assert!(!sanitized.contains('\r'));
+        assert!(!sanitized.contains('\n'));
+        assert_eq!(sanitize_attachment_filename("../.."), "attachment.bin");
+
+        let big_bytes = vec![b'B'; 1_572_864]; // 1.5 MB (> 1 MB cap)
+        let small_bytes = vec![b'S'; 102_400]; // 100 KB (<= 1 MB cap)
+        let big_b64 = base64::engine::general_purpose::STANDARD.encode(&big_bytes);
+        let small_b64 = base64::engine::general_purpose::STANDARD.encode(&small_bytes);
+
+        let raw = format!(
+            concat!(
+                "From: sender@site.test\r\n",
+                "To: user@site.test\r\n",
+                "Subject: Attachments\r\n",
+                "MIME-Version: 1.0\r\n",
+                "Content-Type: multipart/mixed; boundary=\"bnd\"\r\n",
+                "\r\n",
+                "--bnd\r\n",
+                "Content-Type: text/plain; charset=utf-8\r\n",
+                "\r\n",
+                "See attached.\r\n",
+                "--bnd\r\n",
+                "Content-Type: application/octet-stream\r\n",
+                "Content-Disposition: attachment; filename=\"big.bin\"\r\n",
+                "Content-Transfer-Encoding: base64\r\n",
+                "\r\n",
+                "{}\r\n",
+                "--bnd\r\n",
+                "Content-Type: text/plain\r\n",
+                "Content-Disposition: attachment; filename=\"small.txt\"\r\n",
+                "Content-Transfer-Encoding: base64\r\n",
+                "\r\n",
+                "{}\r\n",
+                "--bnd--\r\n"
+            ),
+            big_b64, small_b64
+        );
+
+        let parsed = parse_raw_email(
+            "sender@site.test",
+            &["user@site.test".to_string()],
+            raw.as_bytes(),
+        );
+        assert_eq!(parsed.attachments.len(), 2);
+        assert_eq!(parsed.attachments[0].filename, "big.bin");
+        assert_eq!(parsed.attachments[0].size_bytes, 1_572_864);
+        assert!(!parsed.attachments[0].downloadable);
+        assert!(parsed.attachments[0].data_base64.is_none());
+
+        assert_eq!(parsed.attachments[1].filename, "small.txt");
+        assert_eq!(parsed.attachments[1].size_bytes, 102_400);
+        assert!(parsed.attachments[1].downloadable);
+        assert_eq!(
+            parsed.attachments[1].data_base64.as_deref(),
+            Some(small_b64.as_str())
+        );
+
+        // Verify 5 MB per-message cap across six 1 MB attachments
+        let one_mb = vec![b'X'; 1_048_576];
+        let one_mb_b64 = base64::engine::general_purpose::STANDARD.encode(&one_mb);
+        let mut raw_multi = String::from(
+            "From: a@t.test\r\nTo: b@t.test\r\nSubject: Six\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n",
+        );
+        for i in 0..6 {
+            raw_multi.push_str(&format!(
+                "--m\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"f{i}.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{one_mb_b64}\r\n"
+            ));
+        }
+        raw_multi.push_str("--m--\r\n");
+        let parsed_multi = parse_raw_email("a@t.test", &["b@t.test".into()], raw_multi.as_bytes());
+        assert_eq!(parsed_multi.attachments.len(), 6);
+        for i in 0..5 {
+            assert!(parsed_multi.attachments[i].downloadable);
+            assert!(parsed_multi.attachments[i].data_base64.is_some());
+        }
+        assert!(!parsed_multi.attachments[5].downloadable);
+        assert!(parsed_multi.attachments[5].data_base64.is_none());
+
+        // Verify enforce_inbox_limits accounts for attachment data_base64.len() against 25 MB cap
+        let mut inbox: Vec<CapturedEmail> = (0..30)
+            .map(|i| CapturedEmail {
+                id: format!("att-{i}"),
+                from: "a@t.test".to_string(),
+                to: vec!["b@t.test".to_string()],
+                cc: vec![],
+                subject: "With Attachment".to_string(),
+                text_body: "hi".to_string(),
+                html_body: String::new(),
+                raw: "hi".to_string(),
+                headers: HashMap::new(),
+                attachments: vec![EmailAttachment {
+                    filename: "a.bin".to_string(),
+                    content_type: "application/octet-stream".to_string(),
+                    size_bytes: 900_000,
+                    data_base64: Some("A".repeat(1_200_000)),
+                    downloadable: true,
+                }],
+                size_bytes: 1_200_000,
+                read: false,
+                site_domain: Some("t.test".to_string()),
+                received_at: "2026-01-01T00:00:00Z".to_string(),
+            })
+            .collect();
+        let evicted = enforce_inbox_limits(&mut inbox, MAX_INBOX_MESSAGES, MAX_INBOX_TOTAL_BYTES);
+        assert!(evicted, "25 MB cap should evict messages when data_base64 exceeds limit");
+        let remaining_bytes: usize = inbox.iter().map(estimated_email_storage_bytes).sum();
+        assert!(remaining_bytes <= MAX_INBOX_TOTAL_BYTES);
+    }
+
+    #[test]
+    fn test_unfiltered_folder_counts_unaffected_by_query() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("dockpanel_mail_folders_{}", uuid::Uuid::new_v4()));
+        let store = MailCatcherStore::new(&tmp_dir);
+
+        let a1 = store.insert_raw_email(
+            "wp@alpha.test",
+            &["u@alpha.test".to_string()],
+            b"From: wp@alpha.test\r\nTo: u@alpha.test\r\nSubject: Alpha One\r\n\r\nonly-alpha",
+            &["alpha.test".to_string(), "beta.test".to_string()],
+        );
+        let _a2 = store.insert_raw_email(
+            "wp@alpha.test",
+            &["u@alpha.test".to_string()],
+            b"From: wp@alpha.test\r\nTo: u@alpha.test\r\nSubject: Alpha Two\r\n\r\nsecond",
+            &["alpha.test".to_string(), "beta.test".to_string()],
+        );
+        let _b1 = store.insert_raw_email(
+            "wp@beta.test",
+            &["u@beta.test".to_string()],
+            b"From: wp@beta.test\r\nTo: u@beta.test\r\nSubject: Beta One\r\n\r\nbeta body",
+            &["alpha.test".to_string(), "beta.test".to_string()],
+        );
+        assert!(store.mark_read(&a1.id, true));
+
+        let filtered = store.list_summaries(Some("only-alpha"), Some("alpha.test"));
+        assert_eq!(filtered.len(), 1);
+
+        let folders = store.folder_counts();
+        assert_eq!(folders.len(), 2);
+        let alpha = folders.iter().find(|f| f.domain == "alpha.test").expect("alpha folder");
+        assert_eq!(alpha.total, 2);
+        assert_eq!(alpha.unread, 1);
+        let beta = folders.iter().find(|f| f.domain == "beta.test").expect("beta folder");
+        assert_eq!(beta.total, 1);
+        assert_eq!(beta.unread, 1);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

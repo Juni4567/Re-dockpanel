@@ -11,6 +11,7 @@ import SiteGitRepoPanel from "../components/SiteGitRepoPanel";
 import { isDesktopApp } from "../utils/desktop";
 import { useAuth } from "../context/AuthContext";
 import { showGlobalNotification } from "../context/NotificationContext";
+import { useWordPressDetected } from "../hooks/useWordPressDetected";
 
 interface ActiveIncidentInfo {
   id: string;
@@ -62,6 +63,7 @@ export default function Deploy() {
   const { user } = useAuth();
   const desktop = isDesktopApp();
   const [siteInfo, setSiteInfo] = useState<SiteSummary | null>(null);
+  const wpDetected = useWordPressDetected(siteInfo);
   const [siteDomain, setSiteDomain] = useState<string | null>(null);
   const [siteRuntime, setSiteRuntime] = useState<string | undefined>(undefined);
   const [sitePreset, setSitePreset] = useState<string | null>(null);
@@ -296,7 +298,9 @@ export default function Deploy() {
       siteId={id || ""}
       site={siteInfo}
       activeSection="deploy"
-      isWordPress={sitePreset === "wordpress"}
+      isWordPress={
+        sitePreset === "wordpress" || Boolean(siteInfo?.is_wordpress) || wpDetected
+      }
       onSiteStatusChange={(s) => setSiteInfo((prev) => (prev ? { ...prev, status: s } : prev))}
     >
       <div className="space-y-6">

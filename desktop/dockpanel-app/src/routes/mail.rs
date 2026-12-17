@@ -15,6 +15,7 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
+use base64::Engine;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -29,9 +30,11 @@ pub(crate) async fn desktop_mail_list_handler(
     let search = q.get("q").map(|s| s.as_str());
     let domain = q.get("domain").map(|s| s.as_str());
     let messages = state.mail_catcher.list_summaries(search, domain);
+    let folders = state.mail_catcher.folder_counts();
     Json(serde_json::json!({
         "messages": messages,
         "status": state.mail_catcher.status(),
+        "folders": folders,
     }))
 }
 
@@ -44,10 +47,50 @@ pub(crate) async fn desktop_mail_get_handler(
             state.mail_catcher.mark_read(&id, true);
             let mut updated = msg;
             updated.read = true;
+            for att in &mut updated.attachments {
+                att.data_base64 = None;
+            }
             Json(updated).into_response()
         }
         None => json_err(StatusCode::NOT_FOUND, "Message not found"),
     }
+}
+
+pub(crate) async fn desktop_mail_attachment_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, idx)): Path<(String, usize)>,
+) -> Response {
+    let Some(msg) = state.mail_catcher.get_message(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Message not found");
+    };
+    let Some(att) = msg.attachments.get(idx) else {
+        return json_err(StatusCode::NOT_FOUND, "Attachment not found");
+    };
+    if !att.downloadable {
+        return json_err(
+            StatusCode::NOT_FOUND,
+            "Attachment binary payload unavailable (exceeds storage cap)",
+        );
+    }
+    let Some(ref b64) = att.data_base64 else {
+        return json_err(StatusCode::NOT_FOUND, "Attachment binary payload unavailable");
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed decoding attachment");
+    };
+    let safe_name = mail_catcher::sanitize_attachment_filename(&att.filename);
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", safe_name),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 pub(crate) async fn desktop_mail_mark_read_handler(

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
@@ -15,6 +15,28 @@ describe("SiteWorkspaceShell & MetricInfoTip", () => {
     php_version: "8.4",
     php_preset: "wordpress",
   };
+
+  let hadWindow = false;
+  let originalDockpanel: unknown;
+
+  beforeEach(() => {
+    hadWindow = typeof (globalThis as any).window !== "undefined";
+    if (!hadWindow) {
+      (globalThis as any).window = globalThis;
+    }
+    originalDockpanel = (globalThis as any).window.__DOCKPANEL__;
+  });
+
+  afterEach(() => {
+    if (originalDockpanel !== undefined) {
+      (globalThis as any).window.__DOCKPANEL__ = originalDockpanel;
+    } else if ((globalThis as any).window) {
+      delete (globalThis as any).window.__DOCKPANEL__;
+    }
+    if (!hadWindow) {
+      delete (globalThis as any).window;
+    }
+  });
 
   it("renders identical pinned header and persistent SiteSubNav across overview and files tabs", () => {
     const overviewHtml = renderToStaticMarkup(
@@ -53,6 +75,87 @@ describe("SiteWorkspaceShell & MetricInfoTip", () => {
       expect(html).toContain("Logs");
     }
     expect(filesHtml).toContain("Files body");
+  });
+
+  it("keeps WordPress tab visible when php_preset is not wordpress if site.is_wordpress or isWordPress prop is true", () => {
+    const viaSiteFlag = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ["/sites/site-123/files"] },
+        React.createElement(
+          SiteWorkspaceShell,
+          {
+            siteId: "site-123",
+            site: { ...sampleSite, php_preset: "generic", is_wordpress: true },
+            activeSection: "files",
+          },
+          React.createElement("div", null, "Body")
+        )
+      )
+    );
+    expect(viaSiteFlag).toContain("WordPress");
+    expect(viaSiteFlag).toContain("tab=wordpress");
+
+    const viaProp = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ["/sites/site-123/files"] },
+        React.createElement(
+          SiteWorkspaceShell,
+          {
+            siteId: "site-123",
+            site: { ...sampleSite, php_preset: "generic", is_wordpress: false },
+            activeSection: "files",
+            isWordPress: true,
+          },
+          React.createElement("div", null, "Body")
+        )
+      )
+    );
+    expect(viaProp).toContain("WordPress");
+    expect(viaProp).toContain("tab=wordpress");
+  });
+
+  it("uses activePort and sslPort for Visit Site links in desktop mode when provided", () => {
+    (globalThis as any).window.__DOCKPANEL__ = {};
+
+    const httpHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ["/sites/site-123/files"] },
+        React.createElement(
+          SiteWorkspaceShell,
+          {
+            siteId: "site-123",
+            site: { ...sampleSite, ssl_enabled: false },
+            activeSection: "files",
+            activePort: 8080,
+            sslPort: null,
+          },
+          React.createElement("div", null, "Body")
+        )
+      )
+    );
+    expect(httpHtml).toContain("http://shop.local:8080");
+
+    const httpsHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ["/sites/site-123/files"] },
+        React.createElement(
+          SiteWorkspaceShell,
+          {
+            siteId: "site-123",
+            site: { ...sampleSite, ssl_enabled: true },
+            activeSection: "files",
+            activePort: 8080,
+            sslPort: 8443,
+          },
+          React.createElement("div", null, "Body")
+        )
+      )
+    );
+    expect(httpsHtml).toContain("https://shop.local:8443");
   });
 
   it("renders accessible MetricInfoTip button with aria-label", () => {

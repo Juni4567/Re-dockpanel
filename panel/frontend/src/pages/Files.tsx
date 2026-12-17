@@ -8,6 +8,7 @@ import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Modal from "../components/Modal";
 import { formatDate as formatDateShared, formatSize as formatSizeShared } from "../utils/format";
+import { useWordPressDetected } from "../hooks/useWordPressDetected";
 import type { SiteSummary as Site } from "../types/site";
 
 interface FileEntry {
@@ -65,6 +66,7 @@ export default function Files() {
   const { id } = useParams<{ id: string }>();
   const desktop = isDesktopApp();
   const [site, setSite] = useState<Site | null>(null);
+  const wpDetected = useWordPressDetected(site);
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [currentPath, setCurrentPath] = useState(".");
   const [loading, setLoading] = useState(true);
@@ -718,7 +720,7 @@ export default function Files() {
       siteId={id || ""}
       site={site}
       activeSection="files"
-      isWordPress={site?.php_preset === "wordpress"}
+      isWordPress={site?.php_preset === "wordpress" || Boolean(site?.is_wordpress) || wpDetected}
       onSiteStatusChange={(s) => setSite((prev) => (prev ? { ...prev, status: s } : prev))}
       className="flex flex-col min-h-screen"
     >

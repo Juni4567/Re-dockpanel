@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import DesktopMailCatcher from "../components/DesktopMailCatcher";
+import DesktopMailCatcher, { nextUnreadCountAfterOpen } from "../components/DesktopMailCatcher";
 
 if (typeof (globalThis as any).window === "undefined") {
   (globalThis as any).window = globalThis;
@@ -40,5 +40,12 @@ describe("DesktopMailCatcher Component", () => {
     expect(html).toContain("Unread");
     expect(html).toContain("Attachments");
     expect(html).toContain("SMTP Config");
+  });
+
+  it("computes nextUnreadCountAfterOpen accurately without clamping errors", () => {
+    expect(nextUnreadCountAfterOpen(5, false)).toBe(4);
+    expect(nextUnreadCountAfterOpen(0, false)).toBe(0);
+    expect(nextUnreadCountAfterOpen(5, true)).toBe(5);
+    expect(nextUnreadCountAfterOpen(0, true)).toBe(0);
   });
 });

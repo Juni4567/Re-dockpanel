@@ -87,5 +87,17 @@ describe("SiteDevToolsStrip (Xdebug & Blueprints)", () => {
     expect(html).toContain("Staging Safe Mode: ON");
     expect(html).toContain("Multisite");
     expect(html).toContain("Sync Subsites Hosts");
+
+    const htmlByFlag = renderToString(
+      React.createElement(SiteDevToolsStrip, {
+        siteId: "wp2",
+        domain: "detected.test",
+        runtime: "php",
+        phpPreset: "generic",
+        isWordPress: true,
+      })
+    );
+    expect(htmlByFlag).toContain("Staging Safe Mode");
+    expect(htmlByFlag).toContain("Multisite");
   });
 });

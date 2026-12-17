@@ -25,6 +25,7 @@ import { showGlobalNotification, buildAlertDetails } from "../context/Notificati
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useDesktopPorts } from "../hooks/useDesktopPorts";
+import { useWordPressDetected } from "../hooks/useWordPressDetected";
 
 const WordPressPanel = lazy(() => import("./WordPress").then((m) => ({ default: m.WordPressPanel })));
 const InstallWordPressModal = lazy(() => import("../components/InstallWordPressModal"));
@@ -49,6 +50,7 @@ interface Site {
   php_max_workers: number;
   custom_nginx: string | null;
   php_preset: string | null;
+  is_wordpress?: boolean;
   parent_site_id: string | null;
   synced_at: string | null;
   enabled: boolean;
@@ -104,7 +106,6 @@ export default function SiteDetail() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteFilesOnDisk, setDeleteFilesOnDisk] = useState(true);
   const [showInstallWpModal, setShowInstallWpModal] = useState(false);
-  const [wpDetected, setWpDetected] = useState(false);
 
   // App Process management
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
@@ -383,10 +384,12 @@ export default function SiteDetail() {
       .catch(() => {});
   }, [id]);
 
+  const wpDetected = useWordPressDetected(site);
+  const isWordPress = Boolean(site?.php_preset === "wordpress" || site?.is_wordpress || wpDetected);
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get("tab");
   const activeSiteTab: "overview" | "wordpress" | "config" | "security" | "logs" =
-    rawTab === "wordpress" && (site?.php_preset === "wordpress" || wpDetected)
+    rawTab === "wordpress" && isWordPress
       ? "wordpress"
       : rawTab === "config" || rawTab === "staging"
         ? "config"
@@ -473,30 +476,6 @@ export default function SiteDetail() {
       appLogsAbortRef.current?.abort();
     };
   }, []);
-
-  useEffect(() => {
-    if (!id || !site) return;
-    if (site.php_preset === "wordpress") {
-      setWpDetected(true);
-      return;
-    }
-    if (site.runtime !== "php" && site.runtime !== "static") {
-      setWpDetected(false);
-      return;
-    }
-    let cancelled = false;
-    api
-      .get<{ installed?: boolean }>(`/sites/${id}/wordpress`)
-      .then((res) => {
-        if (!cancelled) setWpDetected(Boolean(res?.installed));
-      })
-      .catch(() => {
-        if (!cancelled) setWpDetected(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [id, site?.id, site?.php_preset, site?.runtime]);
 
   // Desktop live-tail via SSE (pauses cleanly while tab is hidden).
   useEffect(() => {
@@ -1086,7 +1065,7 @@ export default function SiteDetail() {
         Rename
       </button>
       {(!site?.runtime || site.runtime === "php" || site.runtime === "static") &&
-        !(site?.php_preset === "wordpress" || wpDetected) && (
+        !isWordPress && (
           <button
             onClick={() => setShowInstallWpModal(true)}
             className="px-3 py-1.5 bg-[#0073aa] hover:bg-[#005177] text-white rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5"
@@ -1170,7 +1149,7 @@ export default function SiteDetail() {
       siteId={id!}
       site={site}
       activeSection={activeSiteTab}
-      isWordPress={site.php_preset === "wordpress" || wpDetected}
+      isWordPress={isWordPress}
       activePort={activePort}
       sslPort={sslPort}
       badges={headerBadges}
@@ -1853,7 +1832,13 @@ export default function SiteDetail() {
           {desktop && site && (
             <div className="space-y-4">
               <SiteTunnelCard siteId={site.id} domain={site.domain} />
-              <SiteDevToolsStrip siteId={site.id} domain={site.domain} runtime={site.runtime} phpPreset={site.php_preset} />
+              <SiteDevToolsStrip
+                siteId={site.id}
+                domain={site.domain}
+                runtime={site.runtime}
+                phpPreset={site.php_preset}
+                isWordPress={isWordPress}
+              />
             </div>
           )}
         </div>
@@ -1898,8 +1883,8 @@ export default function SiteDetail() {
           <p className="text-xs font-semibold text-dark-50 group-hover:text-rust-300">{desktop ? "Git Repository" : "Git & Deploy"}</p>
           <p className="text-[11px] text-dark-400 mt-0.5">{desktop ? "Branch & sync" : "Webhooks & releases"}</p>
         </Link>
-        {(!site.runtime || site.runtime === "php" || site.runtime === "static" || site.php_preset === "wordpress") ? (
-          site.php_preset === "wordpress" || wpDetected ? (
+        {(!site.runtime || site.runtime === "php" || site.runtime === "static" || isWordPress) ? (
+          isWordPress ? (
             <button
               type="button"
               onClick={() => selectSiteTab("wordpress")}
@@ -3619,13 +3604,13 @@ export default function SiteDetail() {
         </div>
       )}
 
-      {activeSiteTab === "config" && desktop && (site.runtime === "php" || site.runtime === "static" || site.php_preset === "wordpress") && (
+      {activeSiteTab === "config" && desktop && (site.runtime === "php" || site.runtime === "static" || isWordPress) && (
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 mt-6">
           <Suspense fallback={<div className="py-4 text-xs font-mono text-dark-300">Loading database import panel...</div>}>
             <DatabaseImportPanel
               siteId={id!}
               domain={site.domain}
-              isWordPress={site.php_preset === "wordpress" || wpDetected}
+              isWordPress={isWordPress}
               targetUrl={buildSiteExternalUrl(site.domain, sslPort || activePort, Boolean(sslPort || site.ssl_enabled))}
               onImported={fetchSite}
               compact={true}

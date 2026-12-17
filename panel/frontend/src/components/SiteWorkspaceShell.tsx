@@ -4,6 +4,7 @@ import SiteThumbnail from "./SiteThumbnail";
 import DesktopSiteActions from "./DesktopSiteActions";
 import { isDesktopApp } from "../utils/desktop";
 import { buildSiteExternalUrl } from "./PortConflictModal";
+import { useDesktopPorts } from "../hooks/useDesktopPorts";
 
 export interface SiteShellInfo {
   id: string;
@@ -14,6 +15,7 @@ export interface SiteShellInfo {
   ssl_enabled?: boolean;
   php_version?: string | null;
   php_preset?: string | null;
+  is_wordpress?: boolean;
 }
 
 const RUNTIME_LABELS: Record<string, string> = {
@@ -71,8 +73,8 @@ export default function SiteWorkspaceShell({
   site,
   activeSection,
   isWordPress,
-  activePort = 80,
-  sslPort = null,
+  activePort,
+  sslPort,
   badges,
   headerActions,
   onSelectTab,
@@ -82,15 +84,18 @@ export default function SiteWorkspaceShell({
   children,
 }: SiteWorkspaceShellProps) {
   const desktop = isDesktopApp();
+  const desktopPorts = useDesktopPorts(activePort === undefined && sslPort === undefined);
+  const effectiveActivePort = activePort ?? desktopPorts.activePort;
+  const effectiveSslPort = sslPort !== undefined ? sslPort : desktopPorts.sslPort;
   const domain = site?.domain || "Loading site...";
   const sectionLabel = SECTION_LABELS[activeSection];
-  const wpFlag = Boolean(isWordPress || site?.php_preset === "wordpress");
+  const wpFlag = Boolean(isWordPress || site?.php_preset === "wordpress" || site?.is_wordpress);
 
   const externalUrl = site?.domain
     ? desktop
-      ? sslPort && site.ssl_enabled
-        ? buildSiteExternalUrl(site.domain, sslPort, true)
-        : buildSiteExternalUrl(site.domain, activePort || 80, false)
+      ? effectiveSslPort && site.ssl_enabled
+        ? buildSiteExternalUrl(site.domain, effectiveSslPort, true)
+        : buildSiteExternalUrl(site.domain, effectiveActivePort || 80, false)
       : `${site.ssl_enabled ? "https" : "http"}://${site.domain}`
     : null;
 

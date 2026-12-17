@@ -15,6 +15,7 @@ interface SiteDevToolsStripProps {
   domain: string;
   runtime: string;
   phpPreset?: string | null;
+  isWordPress?: boolean;
   initialXdebug?: XdebugStatusResponse;
   initialStagingSafeMode?: boolean;
   initialMultisiteMode?: string | null;
@@ -76,6 +77,7 @@ export default function SiteDevToolsStrip({
   domain,
   runtime,
   phpPreset,
+  isWordPress: isWordPressProp,
   initialXdebug,
   initialStagingSafeMode,
   initialMultisiteMode,
@@ -95,7 +97,7 @@ export default function SiteDevToolsStrip({
   const [statusNote, setStatusNote] = useState("");
 
   const isPhp = !runtime || runtime === "php";
-  const isWordPress = phpPreset === "wordpress";
+  const isWordPress = Boolean(isWordPressProp || phpPreset === "wordpress");
 
   const loadXdebug = useCallback(async () => {
     if (!isPhp) return;

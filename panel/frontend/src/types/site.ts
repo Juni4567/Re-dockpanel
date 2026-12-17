@@ -8,6 +8,7 @@ export interface SiteSummary {
   ssl_enabled?: boolean;
   php_version?: string | null;
   php_preset?: string | null;
+  is_wordpress?: boolean;
   document_root?: string | null;
 }
 
@@ -19,6 +20,7 @@ export interface SiteRecord {
   proxy_port: number | null;
   php_version: string | null;
   php_preset?: string | null;
+  is_wordpress?: boolean;
   ssl_enabled: boolean;
   ssl_cert_path?: string | null;
   ssl_key_path?: string | null;

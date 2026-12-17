@@ -18,9 +18,23 @@ use axum::{
 use std::path::PathBuf;
 use std::sync::Arc;
 
+fn site_with_wp_flag(state: &AppState, site: &state::LocalSite) -> serde_json::Value {
+    let is_wordpress = site.php_preset.as_deref() == Some("wordpress")
+        || wordpress::is_wp_installed(&state.site_dir(site));
+    let mut val = serde_json::to_value(site).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("is_wordpress".to_string(), serde_json::Value::Bool(is_wordpress));
+    }
+    val
+}
+
 pub(crate) async fn list_sites_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let sites = state.list_sites();
-    Json(serde_json::to_value(&sites).unwrap_or_else(|_| serde_json::json!([])))
+    let list: Vec<serde_json::Value> = sites
+        .iter()
+        .map(|s| site_with_wp_flag(&state, s))
+        .collect();
+    Json(serde_json::Value::Array(list))
 }
 
 pub(crate) async fn get_site_handler(
@@ -28,7 +42,7 @@ pub(crate) async fn get_site_handler(
     Path(id): Path<String>,
 ) -> Response {
     if let Some(site) = state.get_site(&id) {
-        Json(site).into_response()
+        Json(site_with_wp_flag(&state, &site)).into_response()
     } else {
         json_err(StatusCode::NOT_FOUND, "Site not found")
     }
@@ -2443,10 +2457,17 @@ pub(crate) async fn site_health_summary_handler(
         "degraded"
     };
 
+    let cert_path = state.certs_dir().join(&clean_domain).join("cert.pem");
+    let days_until_expiry = if ssl_ready {
+        ssl::cert_days_until_expiry(&cert_path)
+    } else {
+        None
+    };
+
     Json(serde_json::json!({
         "ssl_status": {
             "enabled": ssl_ready,
-            "days_until_expiry": if ssl_ready { Some(825) } else { None::<i64> }
+            "days_until_expiry": days_until_expiry
         },
         "backup_freshness": {
             "last_backup": newest_backup,

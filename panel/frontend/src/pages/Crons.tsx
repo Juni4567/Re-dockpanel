@@ -4,6 +4,9 @@ import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
 import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
+import SiteLocalCronPanel from "../components/SiteLocalCronPanel";
+import { isDesktopApp } from "../utils/desktop";
+import { useWordPressDetected } from "../hooks/useWordPressDetected";
 import type { SiteSummary as Site } from "../types/site";
 
 interface Cron {
@@ -34,9 +37,11 @@ const PRESETS = [
 
 export default function Crons() {
   const { id } = useParams<{ id: string }>();
+  const desktop = isDesktopApp();
   const [site, setSite] = useState<Site | null>(null);
+  const wpDetected = useWordPressDetected(site);
   const [crons, setCrons] = useState<Cron[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!desktop);
   const [showForm, setShowForm] = useState(false);
   const [message, setMessage] = useActionFeedback("crons");
 
@@ -58,8 +63,12 @@ export default function Crons() {
 
   useEffect(() => {
     api.get<Site>(`/sites/${id}`).then(setSite).catch(() => {});
-    loadCrons();
-  }, [id]);
+    if (!desktop) {
+      loadCrons();
+    } else {
+      setLoading(false);
+    }
+  }, [id, desktop]);
 
   const loadCrons = async () => {
     setLoading(true);
@@ -151,7 +160,7 @@ export default function Crons() {
       siteId={id || ""}
       site={site}
       activeSection="crons"
-      isWordPress={site?.php_preset === "wordpress"}
+      isWordPress={site?.php_preset === "wordpress" || Boolean(site?.is_wordpress) || wpDetected}
       onSiteStatusChange={(s) => setSite((prev) => (prev ? { ...prev, status: s } : prev))}
     >
       {/* Header */}
@@ -160,13 +169,25 @@ export default function Crons() {
           <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Cron Jobs</h1>
           <p className="text-sm text-dark-200 font-mono mt-1">{site?.domain}</p>
         </div>
-        <button
-          onClick={() => { setShowForm(!showForm); setEditId(null); setLabel(""); setCommand(""); setSchedule("0 * * * *"); }}
-          className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors"
-        >
-          {showForm ? "Cancel" : "Add Cron Job"}
-        </button>
+        {!desktop && (
+          <button
+            onClick={() => { setShowForm(!showForm); setEditId(null); setLabel(""); setCommand(""); setSchedule("0 * * * *"); }}
+            className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors"
+          >
+            {showForm ? "Cancel" : "Add Cron Job"}
+          </button>
+        )}
       </div>
+
+      {desktop ? (
+        <div className="space-y-4">
+          <p className="text-xs text-dark-300">
+            DockPanel Desktop runs local WordPress WP-Cron and Laravel scheduler tasks automatically while open. System crontab jobs apply to Cloud Linux servers only.
+          </p>
+          {id && <SiteLocalCronPanel siteId={id} />}
+        </div>
+      ) : (
+        <>
 
       {message.text && (
         <div
@@ -448,6 +469,8 @@ export default function Crons() {
           </div>
         )}
       </div>
+        </>
+      )}
     </SiteWorkspaceShell>
   );
 }

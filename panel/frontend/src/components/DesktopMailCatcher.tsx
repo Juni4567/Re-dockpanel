@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api } from "../api";
+import { api, withDesktopToken } from "../api";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import { formatBytes, formatDate, timeAgo } from "../utils/format";
 import { MetricInfoTip } from "./FieldHelp";
@@ -31,6 +31,13 @@ interface EmailAttachment {
   filename: string;
   content_type: string;
   size_bytes: number;
+  downloadable?: boolean;
+}
+
+interface MailFolderCount {
+  domain: string;
+  total: number;
+  unread: number;
 }
 
 interface CapturedEmailDetail {
@@ -88,12 +95,17 @@ function formatTimestamp(iso: string): string {
   return formatDate(iso, undefined, iso);
 }
 
+export function nextUnreadCountAfterOpen(current: number, wasRead: boolean): number {
+  return wasRead ? Math.max(0, current) : Math.max(0, current - 1);
+}
+
 export default function DesktopMailCatcher() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialDomain = searchParams.get("domain") || "";
 
   const [status, setStatus] = useState<MailCatcherStatus | null>(null);
   const [messages, setMessages] = useState<CapturedEmailSummary[]>([]);
+  const [folders, setFolders] = useState<MailFolderCount[] | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selected, setSelected] = useState<CapturedEmailDetail | null>(null);
   const [viewTab, setViewTab] = useState<"html" | "text" | "headers" | "raw">("html");
@@ -124,13 +136,18 @@ export default function DesktopMailCatcher() {
       if (search.trim()) params.set("q", search.trim());
       if (domainFilter.trim()) params.set("domain", domainFilter.trim());
       const qs = params.toString();
-      const res = await api.get<{ messages: CapturedEmailSummary[]; status: MailCatcherStatus }>(
+      const res = await api.get<{
+        messages: CapturedEmailSummary[];
+        status: MailCatcherStatus;
+        folders?: MailFolderCount[];
+      }>(
         `/desktop/mail/messages${qs ? `?${qs}` : ""}`,
         { signal: ac.signal },
       );
       if (ac.signal.aborted) return;
       setMessages(res.messages || []);
       if (res.status) setStatus(res.status);
+      if (Array.isArray(res.folders)) setFolders(res.folders);
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       const msg = err instanceof Error ? err.message : "Failed loading local inbox";
@@ -150,20 +167,28 @@ export default function DesktopMailCatcher() {
   }, 3000);
 
   const siteFolders = useMemo(() => {
-    const map = new Map<string, { domain: string; total: number; unread: number }>();
-    for (const m of messages) {
-      const domain = inferSiteFolder(m);
-      const entry = map.get(domain) || { domain, total: 0, unread: 0 };
-      entry.total += 1;
-      if (!m.read) entry.unread += 1;
-      map.set(domain, entry);
+    const map = new Map<string, MailFolderCount>();
+    if (folders) {
+      for (const f of folders) {
+        const domain = f.domain.trim().toLowerCase();
+        if (!domain) continue;
+        map.set(domain, { domain, total: f.total, unread: f.unread });
+      }
+    } else {
+      for (const m of messages) {
+        const domain = inferSiteFolder(m);
+        const entry = map.get(domain) || { domain, total: 0, unread: 0 };
+        entry.total += 1;
+        if (!m.read) entry.unread += 1;
+        map.set(domain, entry);
+      }
     }
     if (domainFilter.trim() && !map.has(domainFilter.trim().toLowerCase())) {
       const d = domainFilter.trim().toLowerCase();
       map.set(d, { domain: d, total: 0, unread: 0 });
     }
     return Array.from(map.values()).sort((a, b) => b.total - a.total || a.domain.localeCompare(b.domain));
-  }, [messages, domainFilter]);
+  }, [folders, messages, domainFilter]);
 
   const visibleMessages = useMemo(() => {
     if (listFilter === "unread") return messages.filter((m) => !m.read);
@@ -196,6 +221,8 @@ export default function DesktopMailCatcher() {
 
   const openMessage = async (id: string) => {
     setSelectedId(id);
+    const target = messages.find((m) => m.id === id);
+    const wasRead = target?.read ?? true;
     try {
       const detail = await api.get<CapturedEmailDetail>(`/desktop/mail/messages/${id}`);
       setSelected(detail);
@@ -205,10 +232,22 @@ export default function DesktopMailCatcher() {
         prev
           ? {
               ...prev,
-              unread_count: Math.max(0, messages.filter((m) => !m.read && m.id !== id).length),
+              unread_count: nextUnreadCountAfterOpen(prev.unread_count, wasRead),
             }
           : prev,
       );
+      if (!wasRead && target) {
+        const folderDomain = inferSiteFolder(target);
+        setFolders((prev) =>
+          prev
+            ? prev.map((f) =>
+                f.domain.toLowerCase() === folderDomain
+                  ? { ...f, unread: Math.max(0, f.unread - 1) }
+                  : f,
+              )
+            : prev,
+        );
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed reading email";
       setFeedback({ text: msg, type: "error" });
@@ -241,6 +280,7 @@ export default function DesktopMailCatcher() {
       setMessages((prev) => prev.map((m) => ({ ...m, read: true })));
       if (selected) setSelected({ ...selected, read: true });
       setStatus((prev) => (prev ? { ...prev, unread_count: 0 } : prev));
+      setFolders((prev) => (prev ? prev.map((f) => ({ ...f, unread: 0 })) : prev));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed marking all read";
       setFeedback({ text: msg, type: "error" });
@@ -723,14 +763,31 @@ export default function DesktopMailCatcher() {
 
                 {selected.attachments.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-1">
-                    {selected.attachments.map((att, idx) => (
-                      <span
-                        key={idx}
-                        className="px-2 py-0.5 bg-dark-800 border border-dark-700 rounded text-[11px] font-mono text-dark-200"
-                      >
-                        {att.filename} · {formatBytes(att.size_bytes)}
-                      </span>
-                    ))}
+                    {selected.attachments.map((att, idx) =>
+                      att.downloadable ? (
+                        <a
+                          key={idx}
+                          href={withDesktopToken(
+                            `/api/desktop/mail/messages/${encodeURIComponent(selected.id)}/attachments/${idx}`,
+                          )}
+                          download={att.filename}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-dark-800 hover:bg-dark-700 border border-dark-600 hover:border-rust-500/40 rounded text-[11px] font-mono text-dark-100 transition-colors"
+                          title={`Download ${att.filename} (${formatBytes(att.size_bytes)})`}
+                        >
+                          <span>{att.filename}</span>
+                          <span className="text-dark-400">· {formatBytes(att.size_bytes)}</span>
+                        </a>
+                      ) : (
+                        <span
+                          key={idx}
+                          title="Attachment exceeds 1 MB inline storage cap"
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-dark-900/60 border border-dark-800 rounded text-[11px] font-mono text-dark-400 cursor-not-allowed"
+                        >
+                          <span>{att.filename}</span>
+                          <span>· {formatBytes(att.size_bytes)}</span>
+                        </span>
+                      ),
+                    )}
                   </div>
                 )}
               </div>

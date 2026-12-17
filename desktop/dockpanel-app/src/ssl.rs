@@ -313,6 +313,109 @@ pub fn load_certified_key(cert_path: &Path, key_path: &Path) -> Result<Arc<Certi
     Ok(Arc::new(CertifiedKey::new(certs, signing_key)))
 }
 
+fn read_der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let &tag = input.first()?;
+    let &len_byte = input.get(1)?;
+    let (len, hdr_len) = if len_byte & 0x80 == 0 {
+        (len_byte as usize, 2usize)
+    } else {
+        let count = (len_byte & 0x7f) as usize;
+        if count == 0 || count > 4 || input.len() < 2 + count {
+            return None;
+        }
+        let mut len = 0usize;
+        for &b in &input[2..2 + count] {
+            len = (len << 8) | (b as usize);
+        }
+        (len, 2 + count)
+    };
+    let end = hdr_len.checked_add(len)?;
+    if end > input.len() {
+        return None;
+    }
+    Some((tag, &input[hdr_len..end], &input[end..]))
+}
+
+fn parse_asn1_time(tag: u8, bytes: &[u8]) -> Option<chrono::DateTime<chrono::Utc>> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    let trimmed = s.strip_suffix('Z')?;
+    let (year, rest) = match tag {
+        0x17 => {
+            // UTCTime: YYMMDDHHMMSS or YYMMDDHHMM
+            if trimmed.len() < 10 {
+                return None;
+            }
+            let yy: i32 = trimmed[..2].parse().ok()?;
+            let year = if yy >= 50 { 1900 + yy } else { 2000 + yy };
+            (year, &trimmed[2..])
+        }
+        0x18 => {
+            // GeneralizedTime: YYYYMMDDHHMMSS or YYYYMMDDHHMM
+            if trimmed.len() < 12 {
+                return None;
+            }
+            let year: i32 = trimmed[..4].parse().ok()?;
+            (year, &trimmed[4..])
+        }
+        _ => return None,
+    };
+    let month: u32 = rest.get(0..2)?.parse().ok()?;
+    let day: u32 = rest.get(2..4)?.parse().ok()?;
+    let hour: u32 = rest.get(4..6)?.parse().ok()?;
+    let min: u32 = rest.get(6..8)?.parse().ok()?;
+    let sec: u32 = match rest.get(8..10) {
+        Some(sec_str) => sec_str.parse().ok()?,
+        None => 0,
+    };
+    let date = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+    let dt = date.and_hms_opt(hour, min, sec)?;
+    Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc))
+}
+
+/// Extracts the X.509 `notAfter` timestamp from DER certificate bytes.
+pub fn parse_x509_not_after_der(der: &[u8]) -> Option<chrono::DateTime<chrono::Utc>> {
+    let (cert_tag, cert_body, _) = read_der_tlv(der)?;
+    if cert_tag != 0x30 {
+        return None;
+    }
+    let (tbs_tag, mut tbs, _) = read_der_tlv(cert_body)?;
+    if tbs_tag != 0x30 {
+        return None;
+    }
+    // Optional [0] EXPLICIT version
+    if tbs.first() == Some(&0xA0) {
+        let (_, _, rest) = read_der_tlv(tbs)?;
+        tbs = rest;
+    }
+    // serialNumber, signature, issuer
+    for _ in 0..3 {
+        let (_, _, rest) = read_der_tlv(tbs)?;
+        tbs = rest;
+    }
+    let (val_tag, validity_body, _) = read_der_tlv(tbs)?;
+    if val_tag != 0x30 {
+        return None;
+    }
+    // notBefore
+    let (_, _, after_nb) = read_der_tlv(validity_body)?;
+    // notAfter
+    let (na_tag, na_bytes, _) = read_der_tlv(after_nb)?;
+    parse_asn1_time(na_tag, na_bytes)
+}
+
+/// Returns days remaining until the leaf certificate at `cert_path` expires, or `None` if missing/unparseable.
+pub fn cert_days_until_expiry(cert_path: &Path) -> Option<i64> {
+    if !cert_path.is_file() {
+        return None;
+    }
+    let first_cert = CertificateDer::pem_file_iter(cert_path)
+        .ok()?
+        .next()?
+        .ok()?;
+    let not_after = parse_x509_not_after_der(first_cert.as_ref())?;
+    Some((not_after - chrono::Utc::now()).num_days())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +427,41 @@ mod tests {
         if let Some(bin) = found {
             assert!(bin.is_file());
         }
+    }
+
+    #[test]
+    fn test_parse_x509_not_after_der_extracts_expiry() {
+        fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            if body.len() < 128 {
+                out.push(body.len() as u8);
+            } else {
+                let len_bytes = (body.len() as u32).to_be_bytes();
+                let start = len_bytes.iter().position(|&b| b != 0).unwrap_or(3);
+                let slice = &len_bytes[start..];
+                out.push(0x80 | (slice.len() as u8));
+                out.extend_from_slice(slice);
+            }
+            out.extend_from_slice(body);
+            out
+        }
+        let not_before = tlv(0x17, b"260101000000Z");
+        let not_after = tlv(0x18, b"20300615120000Z");
+        let mut validity_body = Vec::new();
+        validity_body.extend_from_slice(&not_before);
+        validity_body.extend_from_slice(&not_after);
+        let validity = tlv(0x30, &validity_body);
+
+        let mut tbs_body = Vec::new();
+        tbs_body.extend_from_slice(&tlv(0xA0, &tlv(0x02, &[0x02]))); // v3
+        tbs_body.extend_from_slice(&tlv(0x02, &[0x01])); // serial
+        tbs_body.extend_from_slice(&tlv(0x30, &[])); // sig alg
+        tbs_body.extend_from_slice(&tlv(0x30, &[])); // issuer
+        tbs_body.extend_from_slice(&validity);
+        let tbs = tlv(0x30, &tbs_body);
+        let cert = tlv(0x30, &tbs);
+
+        let parsed = parse_x509_not_after_der(&cert).expect("parse notAfter");
+        assert_eq!(parsed.format("%Y-%m-%d %H:%M:%S").to_string(), "2030-06-15 12:00:00");
     }
 }
