@@ -316,17 +316,19 @@ async function request<T = unknown>(
     // the extractor let the request through — so bouncing the user to /login
     // for one answers a question nobody asked, and destroys the explanation on
     // the way out.
-    if (
-      (data as { code?: string }).code === CODE_SESSION_INVALID &&
-      typeof window !== "undefined" &&
-      window.location &&
-      !PUBLIC_PATHS.has(window.location.pathname)
-    ) {
-      if (typeof localStorage !== "undefined" && typeof localStorage.removeItem === "function") {
-        localStorage.removeItem("dockpanel-sync-token");
-        localStorage.removeItem("dockpanel-sync-url");
+    if ((data as { code?: string }).code === CODE_SESSION_INVALID) {
+      clearApiCache();
+      if (
+        typeof window !== "undefined" &&
+        window.location &&
+        !PUBLIC_PATHS.has(window.location.pathname)
+      ) {
+        if (typeof localStorage !== "undefined" && typeof localStorage.removeItem === "function") {
+          localStorage.removeItem("dockpanel-sync-token");
+          localStorage.removeItem("dockpanel-sync-url");
+        }
+        window.location.href = "/login";
       }
-      window.location.href = "/login";
     }
     throw new ApiError(
       401,
@@ -414,13 +416,15 @@ function uploadWithProgress<T = unknown>(
       } catch {}
 
       if (xhr.status === 401) {
-        if (
-          data.code === CODE_SESSION_INVALID &&
-          typeof window !== "undefined" &&
-          window.location &&
-          !PUBLIC_PATHS.has(window.location.pathname)
-        ) {
-          window.location.href = "/login";
+        if (data.code === CODE_SESSION_INVALID) {
+          clearApiCache();
+          if (
+            typeof window !== "undefined" &&
+            window.location &&
+            !PUBLIC_PATHS.has(window.location.pathname)
+          ) {
+            window.location.href = "/login";
+          }
         }
         reject(
           new ApiError(

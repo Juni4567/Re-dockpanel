@@ -1542,12 +1542,15 @@ export default function Files() {
                 if ((e.ctrlKey || e.metaKey) && e.key === "s") {
                   e.preventDefault();
                   saveFile();
-                } else if (e.key === "Escape") {
-                  // WCAG 2.1.2 No Keyboard Trap: Esc releases Tab-to-indent so keyboard users can Tab out
+                } else if (e.key === "Escape" && editorTabTrapped) {
+                  // WCAG 2.1.2 No Keyboard Trap: first Esc releases Tab-to-indent so keyboard users can Tab out;
+                  // a second Esc when not trapped bubbles to useDialogA11y to exit fullscreen.
                   e.preventDefault();
+                  e.stopPropagation();
                   setEditorTabTrapped(false);
                 } else if (e.key === "Tab" && editorTabTrapped) {
                   e.preventDefault();
+                  e.stopPropagation();
                   const target = e.currentTarget;
                   const start = target.selectionStart;
                   const end = target.selectionEnd;

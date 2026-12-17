@@ -90,6 +90,7 @@ export function useDialogA11y(
     const handleKeyDown = (e: KeyboardEvent) => {
       // Only the topmost dialog in the stack handles Escape and Tab trapping
       if (modalStack[modalStack.length - 1] !== instanceId) return;
+      if (e.defaultPrevented) return;
 
       if (e.key === "Escape" && closeOnEscapeRef.current) {
         e.stopPropagation();

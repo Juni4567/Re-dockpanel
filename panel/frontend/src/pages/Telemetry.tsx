@@ -629,6 +629,7 @@ export default function Telemetry() {
   useEffect(() => {
     setPendingClear(null);
     setRollbackConfirm(null);
+    setApplyConfirm(false);
   }, [tab]);
 
   const clearEvents = async (days?: number) => {

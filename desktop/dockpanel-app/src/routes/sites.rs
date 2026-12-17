@@ -5382,6 +5382,13 @@ mod task4_perf_tests {
         assert_eq!(h4["uptime"]["status"], "sleeping");
 
         // 5. Active proxy site without worker_ports in on_demand mode is NOT treated as sleeping standby
+        // Point active_port at an unused ephemeral port so an unrelated service on port 80
+        // cannot answer the reachability probe on the test host.
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        state.set_router_port(closed_port);
+
         let proxy_site = state
             .create_site_with_options("proxy.test", Some("proxy"), None, None, None, Some(3999))
             .expect("create proxy site");

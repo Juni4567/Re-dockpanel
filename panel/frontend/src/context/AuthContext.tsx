@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode } from "react";
-import { api, getDesktopAuthHeaders } from "../api";
+import { api, clearApiCache, getDesktopAuthHeaders } from "../api";
 import { logger } from "../utils/logger";
 
 interface User {
@@ -56,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { temp_token: data.temp_token };
     }
     if (data.user) {
+      clearApiCache();
       setUser(data.user);
     }
     return null;
@@ -66,6 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       temp_token: tempToken,
       code,
     });
+    clearApiCache();
     setUser(data.user);
   }, []);
 
@@ -84,6 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.removeItem("dockpanel-sync-token");
       localStorage.removeItem("dockpanel-sync-url");
       sessionStorage.removeItem("dp:passkey-return");
+      clearApiCache();
       setUser(null);
     }
   }, []);

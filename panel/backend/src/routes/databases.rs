@@ -1717,6 +1717,9 @@ pub async fn export(
 }
 
 /// POST /api/databases/{id}/upload-dump — Upload a dump file and optionally import it immediately.
+///
+/// Admin only for the same reason as [`dumps`] and [`import`]: `/var/backups/dockpanel/databases/{name}`
+/// is keyed by non-globally-unique database name.
 pub async fn upload_dump(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
@@ -1724,6 +1727,7 @@ pub async fn upload_dump(
     headers: axum::http::HeaderMap,
     Json(body): Json<UploadDumpRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&claims.role)?;
     let (name, engine, password, _port, site_server_id) =
         get_db_info(&state, id, claims.sub).await?;
 
@@ -2858,7 +2862,10 @@ mod tests {
     use crate::services::agent::{AgentClient, AgentRegistry};
     use crate::{AppState, DiskUsageCache, WpDetectCache};
 
-    use super::{delete_dump, detect_wp_prefix, download_dump, export, is_reserved_db_name, quote_ident, require_admin};
+    use super::{
+        delete_dump, detect_wp_prefix, download_dump, export, is_reserved_db_name, quote_ident,
+        require_admin, upload_dump, UploadDumpRequest,
+    };
 
     fn test_app_state() -> AppState {
         let config = Arc::new(Config {
@@ -2965,6 +2972,30 @@ mod tests {
                 exp.expect_err("export must reject non-admin").0,
                 StatusCode::FORBIDDEN,
                 "{role} export must return 403"
+            );
+
+            let up = upload_dump(
+                State(state.clone()),
+                AuthUser(claims_with_role(role)),
+                Path(db_id),
+                axum::http::HeaderMap::new(),
+                axum::Json(UploadDumpRequest {
+                    filename: dump_name.clone(),
+                    content: None,
+                    content_base64: None,
+                    auto_import: None,
+                    apply_compat_fixes: None,
+                    source_domain: None,
+                    target_domain: None,
+                    rename_db: None,
+                    new_db_name: None,
+                }),
+            )
+            .await;
+            assert_eq!(
+                up.expect_err("upload_dump must reject non-admin").0,
+                StatusCode::FORBIDDEN,
+                "{role} upload_dump must return 403"
             );
         }
     }

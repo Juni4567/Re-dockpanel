@@ -208,4 +208,56 @@ describe("api GET dedup, TTL cache & mutation invalidation", () => {
     await api.get("/wordpress/sites");
     expect(fetchMock).toHaveBeenCalledTimes(10);
   });
+
+  it("clearApiCache() clears cached entries and prevents pre-clear in-flight GETs from populating cache", async () => {
+    let resolveInFlight!: (value: ReturnType<typeof mockJsonResponse>) => void;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse([{ id: "user-a-cached" }]))
+      .mockImplementationOnce(
+        () =>
+          new Promise<ReturnType<typeof mockJsonResponse>>((resolve) => {
+            resolveInFlight = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(mockJsonResponse([{ id: "user-b-cached" }]))
+      .mockResolvedValueOnce(mockJsonResponse([{ id: "user-b-fresh" }]));
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. Populate cached entry for User A, then start an in-flight GET on another endpoint
+    expect(await api.get("/sites")).toEqual([{ id: "user-a-cached" }]);
+    const staleInFlight = api.get("/databases");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // 2. User switches / logs out -> clearApiCache()
+    clearApiCache();
+
+    // Cached entry is gone immediately
+    expect(await api.get("/sites")).toEqual([{ id: "user-b-cached" }]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // 3. Stale pre-clear in-flight GET resolves later; its caller still resolves,
+    //    but it MUST NOT populate getCache for the subsequent session.
+    resolveInFlight(mockJsonResponse([{ id: "user-a-stale" }]));
+    expect(await staleInFlight).toEqual([{ id: "user-a-stale" }]);
+
+    expect(await api.get("/databases")).toEqual([{ id: "user-b-fresh" }]);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("clears GET cache on 401 session_invalid responses", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse([{ id: "user-a" }]))
+      .mockResolvedValueOnce(mockJsonResponse({ error: "Expired", code: "session_invalid" }, false, 401))
+      .mockResolvedValueOnce(mockJsonResponse([{ id: "user-b" }]));
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await api.get("/sites")).toEqual([{ id: "user-a" }]);
+    await expect(api.post("/sites/1/restart")).rejects.toMatchObject({ status: 401, code: "session_invalid" });
+
+    // Next GET must hit network rather than returning pre-invalidation cached data
+    expect(await api.get("/sites")).toEqual([{ id: "user-b" }]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });
