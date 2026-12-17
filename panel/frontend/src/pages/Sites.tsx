@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, FormEvent, lazy, Suspense } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { formatDate, formatSize } from "../utils/format";
 import { statusColors, runtimeLabels } from "../constants";
@@ -90,6 +90,19 @@ export default function Sites() {
   const isAdmin = user?.role === "admin";
   /** The one role that may hold sites but never claim a new domain. */
   const isClient = user?.role === "client";
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => {
+    if (searchParams.get("create") === "1") {
+      if (!isClient) {
+        setError("");
+        setShowForm(true);
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete("create");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams, isClient]);
   const [allSites, setAllSites] = useState(false);
   const [syncSite, setSyncSite] = useState<Site | null>(null);
   const [wpInstallSite, setWpInstallSite] = useState<Site | null>(null);

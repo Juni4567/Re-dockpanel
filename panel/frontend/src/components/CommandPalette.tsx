@@ -1,7 +1,42 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
+import { api } from "../api";
 import { useAuth } from "../context/AuthContext";
+import { useServer } from "../context/ServerContext";
 import { isNavVisible, navFlagsFor } from "../data/navItems";
+import { isDesktopApp } from "../utils/desktop";
+
+/**
+ * Matches Ctrl+K or Cmd+K regardless of key case.
+ */
+export function isCommandPaletteShortcut(e: {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+}): boolean {
+  return e.key.toLowerCase() === "k" && (e.ctrlKey || e.metaKey);
+}
+
+interface LiveSiteItem {
+  id: string;
+  domain: string;
+  runtime?: string;
+}
+
+interface LiveDbItem {
+  id: string;
+  name: string;
+  engine?: string;
+}
+
+interface LiveCache {
+  fetchedAt: number;
+  serverId: string | null;
+  sites: LiveSiteItem[];
+  databases: LiveDbItem[];
+}
+
+const LIVE_CACHE_TTL_MS = 30_000;
 
 interface Command {
   id: string;
@@ -18,9 +53,13 @@ interface Command {
 
 export default function CommandPalette() {
   const { user } = useAuth();
+  const { activeServerId } = useServer();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [liveSites, setLiveSites] = useState<LiveSiteItem[]>([]);
+  const [liveDatabases, setLiveDatabases] = useState<LiveDbItem[]>([]);
+  const cacheRef = useRef<LiveCache | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -40,7 +79,7 @@ export default function CommandPalette() {
     { id: "wp-toolkit", label: "WP Toolkit", icon, path: "/wordpress-toolkit", category: "Hosting", keywords: "wordpress bulk updates vulnerabilities hardening" },
     { id: "apps", label: "Docker Apps", icon: "M21 7.5l-2.25-1.313M21 7.5v2.25m0-2.25l-2.25 1.313M3 7.5l2.25-1.313M3 7.5l2.25 1.313M3 7.5v2.25m9 3l2.25-1.313M12 12.75l-2.25-1.313M12 12.75V15", path: "/apps", category: "Hosting", keywords: "containers docker deploy template compose images registries" },
     { id: "git-deploys", label: "Git Deploy", icon, path: "/git-deploys", category: "Hosting", keywords: "git webhook preview deploy rollback zero-downtime" },
-    { id: "migration", label: "Migration", icon, path: "/migration", category: "Hosting", keywords: "cpanel hestia import migrate backup" },
+    { id: "migration", label: "Migration", icon, path: "/migration", category: "Hosting", keywords: "cpanel import migrate backup" },
 
     // Operations
     { id: "dns", label: "DNS", icon: "M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3", path: "/dns", category: "Operations", keywords: "records a cname mx cloudflare powerdns zones" },
@@ -72,13 +111,150 @@ export default function CommandPalette() {
     { id: "resellers", label: "Resellers", icon, path: "/resellers", category: "Reseller", keywords: "reseller quota white-label allocate" },
   ];
 
+  // Fetch live sites & databases when opened, with a 30s cache per server.
+  useEffect(() => {
+    if (!open) return;
+
+    const currentServerId = activeServerId ?? null;
+    const cached = cacheRef.current;
+    if (
+      cached &&
+      cached.serverId === currentServerId &&
+      Date.now() - cached.fetchedAt < LIVE_CACHE_TTL_MS
+    ) {
+      setLiveSites(cached.sites);
+      setLiveDatabases(cached.databases);
+      return;
+    }
+
+    if (cached && cached.serverId !== currentServerId) {
+      setLiveSites([]);
+      setLiveDatabases([]);
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    Promise.allSettled([
+      api.get<LiveSiteItem[] | { sites?: LiveSiteItem[] }>("/sites", {
+        signal: controller.signal,
+      }),
+      api.get<LiveDbItem[] | { databases?: LiveDbItem[] }>("/databases", {
+        signal: controller.signal,
+      }),
+    ]).then(([sitesRes, dbsRes]) => {
+      if (cancelled || controller.signal.aborted) return;
+
+      const parsedSites =
+        sitesRes.status === "fulfilled"
+          ? Array.isArray(sitesRes.value)
+            ? sitesRes.value
+            : Array.isArray(sitesRes.value?.sites)
+              ? sitesRes.value.sites
+              : []
+          : null;
+
+      const parsedDbs =
+        dbsRes.status === "fulfilled"
+          ? Array.isArray(dbsRes.value)
+            ? dbsRes.value
+            : Array.isArray(dbsRes.value?.databases)
+              ? dbsRes.value.databases
+              : []
+          : null;
+
+      if (parsedSites !== null) setLiveSites(parsedSites);
+      if (parsedDbs !== null) setLiveDatabases(parsedDbs);
+
+      // Only cache when both succeeded so transient/offline failures recover on reopen.
+      if (parsedSites !== null && parsedDbs !== null) {
+        cacheRef.current = {
+          fetchedAt: Date.now(),
+          serverId: currentServerId,
+          sites: parsedSites,
+          databases: parsedDbs,
+        };
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [open, activeServerId]);
+
+  const desktop = isDesktopApp();
+
+  const allCommands = useMemo<Command[]>(() => {
+    const siteIcon = "M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3";
+    const dbIcon = "M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375";
+    const actionIcon = "M12 4.5v15m7.5-7.5h-15";
+
+    const quickActions: Command[] = [];
+    if (user?.role !== "client") {
+      quickActions.push({
+        id: "action-add-site",
+        label: "Add Site",
+        description: "Create a new site",
+        icon: actionIcon,
+        path: "/sites?create=1",
+        category: "Quick Actions",
+        keywords: "new create site domain website wordpress",
+      });
+    }
+    if (desktop) {
+      quickActions.push(
+        {
+          id: "action-local-inbox",
+          label: "Open Local Inbox",
+          description: "Mail catcher",
+          icon: "M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75",
+          path: "/mail",
+          category: "Quick Actions",
+          keywords: "mail inbox mailpit mailcatcher email local",
+        },
+        {
+          id: "action-components-updates",
+          label: "Components & Updates",
+          description: "Local runtimes & services",
+          icon: "M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99",
+          path: "/system?tab=updates",
+          category: "Quick Actions",
+          keywords: "components updates php mariadb nginx mailpit versions",
+        },
+      );
+    }
+
+    const siteCommands: Command[] = liveSites.map((s) => ({
+      id: `site-${s.id}`,
+      label: s.domain,
+      description: s.runtime || undefined,
+      icon: siteIcon,
+      path: `/sites/${s.id}`,
+      category: "Sites",
+      keywords: `site domain ${s.domain} ${s.runtime ?? ""}`.trim(),
+    }));
+
+    const dbCommands: Command[] = liveDatabases.map((db) => ({
+      id: `db-${db.id}`,
+      label: db.name,
+      description: db.engine || undefined,
+      icon: dbIcon,
+      path: "/databases",
+      category: "Databases",
+      keywords: `database ${db.name} ${db.engine ?? ""}`.trim(),
+    }));
+
+    return [...commands, ...siteCommands, ...dbCommands, ...quickActions];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSites, liveDatabases, desktop, user?.role]);
+
   // Same predicate, same registry as the sidebar. A command whose path has no
   // nav row (none today) is treated as unrestricted — this is a menu, and every
   // destination still enforces its own access on arrival.
   const allowed = useMemo(
-    () => commands.filter((c) => isNavVisible(navFlagsFor(c.path), user?.role ?? "")),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [user?.role],
+    () => allCommands.filter((c) => isNavVisible(navFlagsFor(c.path), user?.role ?? "")),
+    [allCommands, user?.role],
   );
 
   const filtered = query
@@ -87,7 +263,7 @@ export default function CommandPalette() {
         return (
           c.label.toLowerCase().includes(q) ||
           c.category.toLowerCase().includes(q) ||
-          (c.keywords && c.keywords.includes(q)) ||
+          (c.keywords && c.keywords.toLowerCase().includes(q)) ||
           (c.description && c.description.toLowerCase().includes(q))
         );
       })
@@ -114,7 +290,7 @@ export default function CommandPalette() {
   // Keyboard shortcut to open
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      if (isCommandPaletteShortcut(e)) {
         e.preventDefault();
         setOpen((prev) => !prev);
         setQuery("");
@@ -138,7 +314,7 @@ export default function CommandPalette() {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSelectedIndex((i) => Math.min(i + 1, filtered.length - 1));
+      setSelectedIndex((i) => Math.max(0, Math.min(i + 1, filtered.length - 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelectedIndex((i) => Math.max(i - 1, 0));
@@ -233,7 +409,10 @@ export default function CommandPalette() {
                       <svg className="w-4 h-4 shrink-0 text-dark-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                         <path strokeLinecap="round" strokeLinejoin="round" d={cmd.icon} />
                       </svg>
-                      <span className="flex-1">{cmd.label}</span>
+                      <span className="flex-1 truncate">{cmd.label}</span>
+                      {cmd.description && (
+                        <span className="text-xs text-dark-400 shrink-0">{cmd.description}</span>
+                      )}
                       {selectedIndex === idx && (
                         <kbd className="text-[10px] text-dark-300">
                           Enter

@@ -5,7 +5,7 @@ import { useBranding } from "../context/BrandingContext";
 import { Icon } from "../data/icons";
 import LayoutSwitcher from "./LayoutSwitcher";
 import { PANEL_VERSION } from "../constants";
-import { isDesktopApp } from "../utils/desktop";
+import { isDesktopApp, getCommandShortcutLabel } from "../utils/desktop";
 
 function BrandMark() {
   const branding = useBranding();
@@ -166,7 +166,7 @@ export function AtlasTopbarChrome() {
               window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }))
             }
             className="p-1.5 text-dark-300 hover:text-dark-100 rounded-md hover:bg-dark-700/30"
-            title="Search (Ctrl+K)"
+            title={`Search (${getCommandShortcutLabel()})`}
             aria-label="Search"
           >
             <Icon name="search" className="w-4 h-4" />

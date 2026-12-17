@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { useLayoutState, badgeCount } from "../hooks/useLayoutState";
 import { useBranding } from "../context/BrandingContext";
 import { Icon } from "../data/icons";
-import { isDesktopApp } from "../utils/desktop";
+import { isDesktopApp, getCommandShortcutLabel } from "../utils/desktop";
 import LayoutSwitcher from "./LayoutSwitcher";
 import Sidebar from "./Sidebar";
 
@@ -81,7 +81,7 @@ export function CommandHeaderChrome({ showHeader }: { showHeader: boolean }) {
             </svg>
             <span className="flex-1 text-left">Search...</span>
             <kbd className="text-[10px] px-1.5 py-0.5 border rounded border-dark-700 bg-dark-800 text-dark-400">
-              Ctrl K
+              {getCommandShortcutLabel()}
             </kbd>
           </button>
         </div>

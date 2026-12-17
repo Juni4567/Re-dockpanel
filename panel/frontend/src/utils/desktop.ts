@@ -248,3 +248,17 @@ export function deriveDbNameFromDomain(currentDbName: string, domain: string): s
   }
   return normalized.slice(0, 64);
 }
+
+/**
+ * Returns the OS-appropriate keyboard shortcut label for the command palette.
+ * Safe under SSR/Node where `navigator` is undefined.
+ */
+export function getCommandShortcutLabel(platform?: string): "⌘K" | "Ctrl K" {
+  const p =
+    platform !== undefined
+      ? platform
+      : typeof navigator !== "undefined"
+        ? navigator.platform ?? ""
+        : "";
+  return /mac|iphone|ipad/i.test(p) ? "⌘K" : "Ctrl K";
+}

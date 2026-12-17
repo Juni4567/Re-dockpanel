@@ -5,7 +5,7 @@ import { useServer } from "../context/ServerContext";
 import { Icon } from "../data/icons";
 import LayoutSwitcher from "./LayoutSwitcher";
 import { PANEL_VERSION } from "../constants";
-import { isDesktopApp } from "../utils/desktop";
+import { isDesktopApp, getCommandShortcutLabel } from "../utils/desktop";
 import { useState, useRef, useEffect } from "react";
 
 function ServerSelector() {
@@ -140,7 +140,7 @@ export default function Sidebar({ showHeader = false, flatNav = false }: Sidebar
           >
             <Icon name="search" className="w-[19px] h-[19px]" />
             <span className="flex-1 text-left">Search...</span>
-            <kbd className="text-[10px] px-1.5 py-0.5 border border-dark-500 rounded bg-dark-700/50">Ctrl K</kbd>
+            <kbd className="text-[10px] px-1.5 py-0.5 border border-dark-500 rounded bg-dark-700/50">{getCommandShortcutLabel()}</kbd>
           </button>
         </div>
       )}

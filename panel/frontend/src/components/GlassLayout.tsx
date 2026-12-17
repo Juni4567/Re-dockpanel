@@ -6,7 +6,7 @@ import { useBranding } from "../context/BrandingContext";
 import { Icon } from "../data/icons";
 import LayoutSwitcher from "./LayoutSwitcher";
 import { PANEL_VERSION } from "../constants";
-import { isDesktopApp } from "../utils/desktop";
+import { isDesktopApp, getCommandShortcutLabel } from "../utils/desktop";
 
 export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
   const {
@@ -260,7 +260,7 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
             <Icon name="search" className="w-4 h-4 shrink-0" />
             <span className="flex-1 text-left whitespace-nowrap overflow-hidden">Search...</span>
             <kbd className="text-[10px] px-1.5 py-0.5 border border-dark-500/50 rounded bg-dark-700/50 shrink-0">
-              Ctrl K
+              {getCommandShortcutLabel()}
             </kbd>
           </button>
         </div>
