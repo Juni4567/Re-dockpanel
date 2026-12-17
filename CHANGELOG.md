@@ -4,6 +4,16 @@ All notable changes to DockPanel / Re-dockpanel will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [2.274.1] - 2026-12-17
+
+### Fixed
+
+- **Desktop Adminer 5+/6+ Compatibility (`desktop/dockpanel-app/src/adminer.rs`):** Fixed a fatal `Class "Adminer" not found` error when launching Adminer after `v2.274.0` switched downloads to `https://www.adminer.org/latest.php` (currently serving Adminer `6.3.2`, where `Adminer` lives in `namespace Adminer`).
+  - Updated the generated `index.php` wrapper to detect `class_exists(\Adminer\Adminer::class, false)` and return an anonymous class extending `\Adminer\Adminer` (with a `\Adminer` fallback for Adminer `4.x`), preventing `Cannot redeclare class` on repeated `adminer_object()` calls.
+  - Overrode `verifyLoginToken()` to bypass Adminer's login CSRF token check **only** on the `GET` request that consumes a valid, non-expired, one-time `dp_token` nonce (keeping CSRF protection active for manual `POST` logins), validated `dp_token` as a string, and replaced `$_POST` cleanly with the single `auth` payload.
+  - Moved `ensure_adminer_wrapper()` ahead of the active-worker early return in `ensure_adminer_worker_port()` so `index.php` stays current while a worker is already running.
+  - Added a unit test (`test_ensure_adminer_wrapper_supports_namespaced_and_legacy_adminer`) covering stale-wrapper replacement, namespace/fallback generation, and idempotency.
+
 ## [2.274.0] - 2026-12-17
 
 ### UI/UX Polish, Mature Color Schemes, Module Ecosystem & Safe Site Domain Rename (Desktop + Cloud)
