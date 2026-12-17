@@ -149,6 +149,22 @@ enum SitesCmd {
         /// Domain name
         domain: String,
     },
+    /// Rename a site's domain
+    Rename {
+        /// Site ID or current domain
+        id: String,
+        /// New domain name
+        new_domain: String,
+        /// Run pre-flight impact check without modifying the site
+        #[arg(long)]
+        dry_run: bool,
+        /// Create a safety backup before renaming
+        #[arg(long)]
+        backup: bool,
+        /// Rewrite WordPress & .env URLs
+        #[arg(long)]
+        rewrite_urls: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -418,6 +434,23 @@ async fn main() {
             }) => commands::sites::cmd_sites_create(&token, &domain, &runtime, proxy_port, ssl, ssl_email.as_deref()).await,
             Some(SitesCmd::Delete { domain }) => commands::sites::cmd_sites_delete(&token, &domain).await,
             Some(SitesCmd::Info { domain }) => commands::sites::cmd_sites_info(&token, &domain).await,
+            Some(SitesCmd::Rename {
+                id,
+                new_domain,
+                dry_run,
+                backup,
+                rewrite_urls,
+            }) => {
+                commands::sites::cmd_sites_rename(
+                    &id,
+                    &new_domain,
+                    dry_run,
+                    backup,
+                    rewrite_urls,
+                    &output,
+                )
+                .await
+            }
         },
         Commands::Db { filter, command } => match command {
             None => commands::db::cmd_db_list(&token, &output, filter.as_deref()).await,

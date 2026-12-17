@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { useParams, useNavigate, Link, useSearchParams } from "react-router-dom";
-import { api, ApiError, withDesktopToken } from "../api";
+import { api, ApiError, clearApiCache, withDesktopToken } from "../api";
 import { formatDate } from "../utils/format";
 import { statusColors, runtimeLabelsDetailed as runtimeLabels } from "../constants";
 import { PrereqCallout, useDnsPrereq, prereqBlocks } from "../components/Prerequisite";
@@ -30,6 +30,7 @@ import { useWordPressDetected } from "../hooks/useWordPressDetected";
 const WordPressPanel = lazy(() => import("./WordPress").then((m) => ({ default: m.WordPressPanel })));
 const InstallWordPressModal = lazy(() => import("../components/InstallWordPressModal"));
 const CloneSiteModal = lazy(() => import("../components/CloneSiteModal"));
+const ChangeDomainModal = lazy(() => import("../components/ChangeDomainModal"));
 const DatabaseImportPanel = lazy(() => import("../components/DatabaseImportPanel"));
 
 interface Site {
@@ -272,9 +273,6 @@ export default function SiteDetail() {
 
   // Domain rename
   const [showRename, setShowRename] = useState(false);
-  const [newDomain, setNewDomain] = useState("");
-  const [renaming, setRenaming] = useState(false);
-  const [renameMsg, setRenameMsg] = useState("");
 
   // FastCGI Cache
   const [cacheToggling, setCacheToggling] = useState(false);
@@ -760,9 +758,9 @@ export default function SiteDetail() {
     }
   };
 
-  const fetchSite = useCallback(() => {
-    if (!id) return;
-    api
+  const fetchSite = useCallback((): Promise<void> => {
+    if (!id) return Promise.resolve();
+    return api
       .get<Site>(`/sites/${id}`)
       .then((s) => {
         setSite(s);
@@ -1059,12 +1057,14 @@ export default function SiteDetail() {
       >
         {toggling ? "..." : site?.enabled !== false ? "Disable" : "Enable"}
       </button>
-      <button
-        onClick={() => { setNewDomain(site?.domain || ""); setShowRename(true); setRenameMsg(""); }}
-        className="px-3 py-1.5 bg-dark-700 text-dark-100 rounded-lg text-xs font-medium hover:bg-dark-600 transition-colors"
-      >
-        Rename
-      </button>
+      {(!isClient || desktop) && (
+        <button
+          onClick={() => setShowRename(true)}
+          className="px-3 py-1.5 bg-dark-700 text-dark-100 rounded-lg text-xs font-medium hover:bg-dark-600 transition-colors"
+        >
+          Rename
+        </button>
+      )}
       {(!site?.runtime || site.runtime === "php" || site.runtime === "static") &&
         !isWordPress && (
           <button
@@ -1237,37 +1237,6 @@ export default function SiteDetail() {
           }} className="px-3 py-1 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 disabled:opacity-50 shrink-0 ml-3">
             {toggling ? "..." : "Enable Now"}
           </button>
-        </div>
-      )}
-
-      {/* Rename modal */}
-      {showRename && (
-        <div className="mb-4 p-4 rounded-lg bg-dark-800 border border-dark-600">
-          <h3 className="text-sm font-medium text-dark-100 mb-3">Rename Domain</h3>
-          <div className="flex items-center gap-3">
-            <input type="text" value={newDomain} onChange={e => setNewDomain(e.target.value)}
-              placeholder="new-domain.com"
-              className="flex-1 bg-dark-700 text-dark-50 border border-dark-500 rounded-lg px-3 py-2 text-sm font-mono focus:ring-1 focus:ring-rust-500 focus:border-rust-500 outline-none" />
-            <button disabled={renaming || !newDomain || newDomain === site.domain} onClick={async () => {
-              setRenaming(true);
-              setRenameMsg("");
-              try {
-                await api.put(`/sites/${id}/domain`, { new_domain: newDomain });
-                setRenameMsg(`Domain renamed to ${newDomain}`);
-                setSite(s => s ? { ...s, domain: newDomain } : s);
-                setShowRename(false);
-              } catch (e) { setRenameMsg(e instanceof Error ? e.message : "Rename failed"); }
-              finally { setRenaming(false); }
-            }} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50">
-              {renaming ? "Renaming..." : "Rename"}
-            </button>
-            <button onClick={() => setShowRename(false)} className="px-4 py-2 bg-dark-600 text-dark-100 rounded-lg text-sm hover:bg-dark-500">
-              Cancel
-            </button>
-          </div>
-          {renameMsg && (
-            <p className={`mt-2 text-xs ${renameMsg.includes("renamed") ? "text-rust-400" : "text-danger-400"}`}>{renameMsg}</p>
-          )}
         </div>
       )}
 
@@ -2084,6 +2053,35 @@ export default function SiteDetail() {
         </div>
       )}
       </div>
+      )}
+
+      {/* Change Domain (Config tab) */}
+      {activeSiteTab === "config" && (!isClient || desktop) && site && (
+        <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mt-6">
+          <div className="px-5 py-4 border-b border-dark-600">
+            <h2 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
+              Change Domain
+            </h2>
+          </div>
+          <div className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-xs text-dark-300">
+                Current domain:{" "}
+                <span className="font-mono font-medium text-dark-100">{site.domain}</span>
+              </div>
+              <p className="text-xs text-dark-300">
+                Safely rename this site&apos;s domain with pre-flight checks, optional backup, URL rewriting, SSL regeneration, and automatic rollback.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowRename(true)}
+              className="px-3.5 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 border border-dark-500 rounded-lg text-xs font-medium transition-colors shrink-0"
+            >
+              Change Domain
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Resource Limits (Config tab) */}
@@ -3756,6 +3754,28 @@ export default function SiteDetail() {
             }
           }}
         />
+        </Suspense>
+      )}
+      {site && showRename && (
+        <Suspense fallback={null}>
+          <ChangeDomainModal
+            isOpen={showRename}
+            onClose={() => setShowRename(false)}
+            site={site}
+            isDesktop={desktop}
+            activePort={activePort}
+            sslPort={sslPort}
+            onRenamed={async () => {
+              clearApiCache();
+              await fetchSite();
+              loadRedirects();
+              loadProtected();
+              loadAliases();
+              if (!desktop) {
+                fetchStaging();
+              }
+            }}
+          />
         </Suspense>
       )}
     </SiteWorkspaceShell>

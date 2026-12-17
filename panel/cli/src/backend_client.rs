@@ -76,11 +76,13 @@ async fn request(
     let text = resp.text().await.unwrap_or_default();
 
     if !status.is_success() {
-        if let Some(msg) = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("error").and_then(|m| m.as_str()).map(str::to_string))
-        {
-            return Err(msg);
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(msg) = v.get("error").and_then(|m| m.as_str()) {
+                if let Some(rb) = v.get("rolled_back").and_then(|b| b.as_bool()) {
+                    return Err(format!("{msg} (rolled_back: {rb})"));
+                }
+                return Err(msg.to_string());
+            }
         }
         return Err(format!("Panel API returned {status}: {text}"));
     }
@@ -96,6 +98,22 @@ async fn request(
 
 pub async fn get(path: &str, token: &str) -> Result<serde_json::Value, String> {
     request(reqwest::Method::GET, path, None, token).await
+}
+
+pub async fn post(
+    path: &str,
+    body: &serde_json::Value,
+    token: &str,
+) -> Result<serde_json::Value, String> {
+    request(reqwest::Method::POST, path, Some(body), token).await
+}
+
+pub async fn put(
+    path: &str,
+    body: &serde_json::Value,
+    token: &str,
+) -> Result<serde_json::Value, String> {
+    request(reqwest::Method::PUT, path, Some(body), token).await
 }
 
 pub async fn post_empty(path: &str, token: &str) -> Result<serde_json::Value, String> {

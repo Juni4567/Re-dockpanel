@@ -198,6 +198,7 @@ function shouldInvalidateKey(rawPath: string, mutationPath: string): boolean {
   if (segments[0] === "sites") {
     if (segments.length >= 2) {
       const sitePrefix = `/sites/${segments[1]}`;
+      const isDomainRename = /^\/sites\/[^/]+\/domain(\/|$)/.test(cleanMutation);
       return (
         cleanKeyPath === sitePrefix ||
         cleanKeyPath.startsWith(`${sitePrefix}/`) ||
@@ -208,7 +209,15 @@ function shouldInvalidateKey(rawPath: string, mutationPath: string): boolean {
         cleanKeyPath.startsWith("/sites/metrics-overview/") ||
         rawPath.includes("/wordpress") ||
         rawPath.includes("/dashboard") ||
-        rawPath.includes("/backup-setup-status")
+        rawPath.includes("/backup-setup-status") ||
+        (isDomainRename &&
+          (rawPath.includes("/monitors") ||
+            rawPath.includes("/backups") ||
+            rawPath.includes("/ssl") ||
+            rawPath.includes("/status-page") ||
+            rawPath.includes("/dns") ||
+            rawPath.includes("/mail") ||
+            rawPath.includes("/desktop/mail")))
       );
     }
     return (

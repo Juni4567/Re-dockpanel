@@ -245,6 +245,60 @@ describe("api GET dedup, TTL cache & mutation invalidation", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
+  it("invalidates /monitors, /backups, /ssl, /status-page, /dns, /mail, and /desktop/mail caches on PUT /sites/:id/domain", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      return mockJsonResponse({ url });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const endpoints = [
+      "/sites",
+      "/sites/123",
+      "/sites/456",
+      "/monitors",
+      "/backups",
+      "/ssl/certificates",
+      "/status-page",
+      "/dns/zones",
+      "/mail/domains",
+      "/desktop/mail/messages",
+    ];
+    for (const ep of endpoints) {
+      await api.get(ep);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(endpoints.length);
+
+    // Confirm all entries are cached before mutation
+    for (const ep of endpoints) {
+      await api.get(ep);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(endpoints.length);
+
+    await api.put("/sites/123/domain", { new_domain: "new-domain.test" });
+    expect(fetchMock).toHaveBeenCalledTimes(endpoints.length + 1);
+
+    // Unrelated site cache survives
+    await api.get("/sites/456");
+    expect(fetchMock).toHaveBeenCalledTimes(endpoints.length + 1);
+
+    // Site and cross-module domain caches are invalidated
+    const invalidated = [
+      "/sites",
+      "/sites/123",
+      "/monitors",
+      "/backups",
+      "/ssl/certificates",
+      "/status-page",
+      "/dns/zones",
+      "/mail/domains",
+      "/desktop/mail/messages",
+    ];
+    for (const ep of invalidated) {
+      await api.get(ep);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(endpoints.length + 1 + invalidated.length);
+  });
+
   it("clears GET cache on 401 session_invalid responses", async () => {
     const fetchMock = vi
       .fn()

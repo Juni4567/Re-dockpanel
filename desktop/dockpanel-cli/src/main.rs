@@ -1089,11 +1089,11 @@ pub fn build_cli_schema() -> Value {
             },
             {
                 "name": "sites",
-                "subcommands": ["list", "info", "create", "start", "stop", "delete", "logs"],
-                "syntax": "dockpanel sites <list|info|create|start|stop|delete|logs> [args...] [--json]",
-                "description": "Inspect, provision, start/stop, delete (--yes required), and tail logs for local sites.",
+                "subcommands": ["list", "info", "create", "rename", "start", "stop", "delete", "logs"],
+                "syntax": "dockpanel sites <list|info|create|rename|start|stop|delete|logs> [args...] [--json]",
+                "description": "Inspect, provision, rename, start/stop, delete (--yes required), and tail logs for local sites.",
                 "requires_desktop_api": true,
-                "destructive_subcommands": ["delete"]
+                "destructive_subcommands": ["delete", "rename"]
             },
             {
                 "name": "php",
@@ -1845,6 +1845,7 @@ Usage:\n\
   dockpanel sites create <domain> [--runtime php|static|node|proxy] [--php <ver>]\n\
             [--preset wordpress|laravel|codeigniter|custom] [--cms <name>] [--cms-version <ver>]\n\
             [--proxy-port <port>] [--app-command <cmd>] [--json]\n\
+  dockpanel sites rename <domain|id> <new-domain> [--dry-run] [--backup] [--rewrite-urls] [--json]\n\
   dockpanel sites start|stop <domain|id> [--json]      Start or stop a site\n\
   dockpanel sites delete <domain|id> [--keep-files] --yes [--json]\n\
   dockpanel sites logs <domain|id> [--type access|error|php] [--lines N] [--filter <txt>] [--json]\n\
@@ -2039,9 +2040,69 @@ fn handle_sites_cmd(manifest: &RuntimeManifest, args: &[String], json_mode: bool
                 Err(e) => emit_error(e, json_mode),
             }
         }
+        "rename" => {
+            let Some(sel) = args.get(1).filter(|a| !a.starts_with('-')) else {
+                emit_error(
+                    CliError::usage(
+                        "Usage: dockpanel sites rename <domain|id> <new-domain> [--dry-run] [--backup] [--rewrite-urls] [--json]",
+                    ),
+                    json_mode,
+                );
+            };
+            let Some(new_domain) = args.get(2).filter(|a| !a.starts_with('-')) else {
+                emit_error(
+                    CliError::usage(
+                        "Usage: dockpanel sites rename <domain|id> <new-domain> [--dry-run] [--backup] [--rewrite-urls] [--json]",
+                    ),
+                    json_mode,
+                );
+            };
+            let mut dry_run = false;
+            let mut backup = false;
+            let mut rewrite_urls = false;
+            for flag in &args[3..] {
+                match flag.as_str() {
+                    "--dry-run" => dry_run = true,
+                    "--backup" => backup = true,
+                    "--rewrite-urls" => rewrite_urls = true,
+                    other => emit_error(
+                        CliError::usage(format!("Unknown flag '{}' for 'sites rename'", other)),
+                        json_mode,
+                    ),
+                }
+            }
+            let res = resolve_site_id(manifest, sel).and_then(|id| {
+                if !is_safe_url_path_segment(&id) {
+                    return Err(CliError::usage("Invalid site selector"));
+                }
+                if dry_run {
+                    call_desktop_api(
+                        manifest,
+                        reqwest::Method::POST,
+                        &format!("/sites/{id}/domain/preflight"),
+                        Some(json!({ "new_domain": new_domain })),
+                    )
+                } else {
+                    call_desktop_api(
+                        manifest,
+                        reqwest::Method::PUT,
+                        &format!("/sites/{id}/domain"),
+                        Some(json!({
+                            "new_domain": new_domain,
+                            "create_backup": backup,
+                            "rewrite_urls": rewrite_urls,
+                        })),
+                    )
+                }
+            });
+            match res {
+                Ok(v) => emit_success(v, json_mode),
+                Err(e) => emit_error(e, json_mode),
+            }
+        }
         other => emit_error(
             CliError::usage(format!(
-                "Unknown 'sites' subcommand '{}' (expected: list, info, create, start, stop, delete, logs)",
+                "Unknown 'sites' subcommand '{}' (expected: list, info, create, rename, start, stop, delete, logs)",
                 other
             )),
             json_mode,

@@ -233,3 +233,161 @@ pub async fn cmd_sites_info(token: &str, domain: &str) -> Result<(), String> {
 
     Ok(())
 }
+
+fn is_uuid_like(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_site_id_in_list(list: &serde_json::Value, selector: &str) -> Option<String> {
+    list.as_array()?
+        .iter()
+        .find(|s| {
+            s["id"].as_str() == Some(selector)
+                || s["domain"]
+                    .as_str()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(selector))
+        })
+        .and_then(|s| s["id"].as_str())
+        .map(str::to_string)
+}
+
+async fn resolve_backend_site_id(id_or_domain: &str, backend_token: &str) -> Result<String, String> {
+    let selector = id_or_domain.trim();
+    if selector.is_empty() || selector.contains('/') || selector.contains("..") {
+        return Err("Invalid site ID or domain".to_string());
+    }
+    if is_uuid_like(selector) {
+        return Ok(selector.to_string());
+    }
+
+    let sites = crate::backend_client::get("/api/sites", backend_token).await?;
+    if let Some(id) = find_site_id_in_list(&sites, selector) {
+        return Ok(id);
+    }
+
+    if let Ok(admin_sites) = crate::backend_client::get("/api/admin/sites", backend_token).await
+        && let Some(id) = find_site_id_in_list(&admin_sites, selector)
+    {
+        return Ok(id);
+    }
+
+    Err(format!(
+        "Site '{selector}' not found via the panel API"
+    ))
+}
+
+pub async fn cmd_sites_rename(
+    id_or_domain: &str,
+    new_domain: &str,
+    dry_run: bool,
+    backup: bool,
+    rewrite_urls: bool,
+    output: &str,
+) -> Result<(), String> {
+    let backend_token = crate::backend_client::load_token()?;
+    let site_id = resolve_backend_site_id(id_or_domain, &backend_token).await?;
+
+    if dry_run {
+        let res = crate::backend_client::post(
+            &format!("/api/sites/{site_id}/domain/preflight"),
+            &json!({ "new_domain": new_domain }),
+            &backend_token,
+        )
+        .await?;
+
+        if output == "json" {
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            return Ok(());
+        }
+
+        let current = res["current_domain"].as_str().unwrap_or(id_or_domain);
+        let normalized = res["normalized_domain"].as_str().unwrap_or(new_domain);
+        let valid = res["valid"].as_bool().unwrap_or(false);
+        println!("Pre-flight: {current} -> {normalized}");
+        println!(
+            "  Valid: {}",
+            if valid { "\x1b[32myes\x1b[0m" } else { "\x1b[31mno\x1b[0m" }
+        );
+        if let Some(blockers) = res["blockers"].as_array() {
+            for b in blockers.iter().filter_map(|v| v.as_str()) {
+                println!("  \x1b[31m✗\x1b[0m Blocker: {b}");
+            }
+        }
+        if let Some(warnings) = res["warnings"].as_array() {
+            for w in warnings.iter().filter_map(|v| v.as_str()) {
+                println!("  \x1b[33m!\x1b[0m Warning: {w}");
+            }
+        }
+        let imp = &res["impacts"];
+        println!(
+            "  Impacts: backups={}, crons={}, mail_domains={}, dns_zones={}, cdn_zones={}",
+            imp["backups_count"].as_i64().unwrap_or(0),
+            imp["crons_count"].as_i64().unwrap_or(0),
+            imp["mail_domains_count"].as_i64().unwrap_or(0),
+            imp["dns_zones_count"].as_i64().unwrap_or(0),
+            imp["cdn_zones_count"].as_i64().unwrap_or(0),
+        );
+        return Ok(());
+    }
+
+    let payload = json!({
+        "new_domain": new_domain,
+        "create_backup": backup,
+        "rewrite_urls": rewrite_urls,
+    });
+    let res = crate::backend_client::put(
+        &format!("/api/sites/{site_id}/domain"),
+        &payload,
+        &backend_token,
+    )
+    .await?;
+
+    if output == "json" {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        return Ok(());
+    }
+
+    let old_dom = res["old_domain"].as_str().unwrap_or(id_or_domain);
+    let new_dom = res["new_domain"]
+        .as_str()
+        .or_else(|| res["domain"].as_str())
+        .unwrap_or(new_domain);
+    println!("\x1b[32m✓\x1b[0m Domain renamed: {old_dom} -> {new_dom}");
+    if let Some(bf) = res["backup_filename"].as_str() {
+        println!("  Safety backup: {bf}");
+    }
+    if let Some(steps) = res["steps"].as_array() {
+        for s in steps {
+            let step = s["step"].as_str().unwrap_or("step");
+            let status = s["status"].as_str().unwrap_or("done");
+            let detail = s["detail"].as_str().unwrap_or("");
+            let icon = match status {
+                "done" | "ok" => "\x1b[32m✓\x1b[0m",
+                "warn" => "\x1b[33m!\x1b[0m",
+                "error" => "\x1b[31m✗\x1b[0m",
+                _ => "-",
+            };
+            println!("  {icon} {step}: {detail}");
+        }
+    }
+    if let Some(warnings) = res["warnings"].as_array() {
+        for w in warnings.iter().filter_map(|v| v.as_str()) {
+            println!("  \x1b[33m!\x1b[0m Warning: {w}");
+        }
+    }
+
+    Ok(())
+}
