@@ -2874,17 +2874,17 @@ volumes:
           </span>
         }
         subtitle="30s timeout per command"
-        bodyClassName="p-0 flex flex-col"
+        bodyClassName="p-0 flex flex-col min-h-0"
       >
         <div ref={shellOutputRef} className="flex-1 overflow-y-auto p-4 bg-dark-950 font-mono text-xs text-dark-200 whitespace-pre-wrap min-h-[300px]">
           {shellOutput || "Type a command and press Enter.\n"}
         </div>
         {shellInfo && !shellInfo.has_bash && !shellInfo.has_sh && (
-          <div className="px-4 py-2 border-t border-dark-600 bg-danger-500/10 text-danger-400 text-xs">
+          <div className="px-4 py-2 border-t border-dark-600 bg-danger-500/10 text-danger-400 text-xs shrink-0">
             No shell available in this image — neither bash nor sh could be found.
           </div>
         )}
-        <div className="px-4 py-3 border-t border-dark-600 flex gap-2 items-center">
+        <div className="px-4 py-3 border-t border-dark-600 flex gap-2 items-center shrink-0">
           <span className="text-rust-400 font-mono text-sm">$</span>
           <input
             ref={shellInputRef}
@@ -2905,7 +2905,6 @@ volumes:
               }
             }}
             placeholder={shellInfoLoading ? "Checking shell availability..." : "Enter command..."}
-            autoFocus
             className="flex-1 bg-transparent text-dark-100 font-mono text-sm outline-none disabled:opacity-50"
           />
         </div>

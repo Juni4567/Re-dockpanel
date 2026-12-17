@@ -94,7 +94,10 @@ function AdvancedDatabaseManager({
   const desktop = isDesktopApp();
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
-  const [activeTab, setActiveTab] = useState<ManagerTab>(initialTab);
+  const canManageDiskDumps = desktop || isAdmin;
+  const [activeTab, setActiveTab] = useState<ManagerTab>(
+    initialTab === "export" && !canManageDiskDumps ? "browse" : initialTab
+  );
   const [tables, setTables] = useState<string[]>([]);
   const [tableDetails, setTableDetails] = useState<Record<string, { rows: string; sizeKb: string }>>({});
   const [foreignKeys, setForeignKeys] = useState<string[][]>([]);
@@ -994,7 +997,6 @@ function AdvancedDatabaseManager({
 
   /* ──────────────── Export Tab State ──────────────── */
   const [exporting, setExporting] = useState(false);
-  const [lastExportFilename, setLastExportFilename] = useState<string | null>(null);
   const [exportSourceDomain, setExportSourceDomain] = useState(currentSiteDomain);
   const [exportTargetDomain, setExportTargetDomain] = useState("");
   const [exportRenameDb, setExportRenameDb] = useState(false);
@@ -1035,7 +1037,6 @@ function AdvancedDatabaseManager({
           ? ` (${res.replacements} domain reference${res.replacements === 1 ? "" : "s"} updated)`
           : "";
       showGlobalNotification("success", `Export "${res.filename}" generated successfully!${extra}`);
-      setLastExportFilename(res.filename);
       loadDumps();
     } catch (e) {
       showGlobalNotification("error", e instanceof Error ? e.message : "Export failed");
@@ -1213,7 +1214,9 @@ function AdvancedDatabaseManager({
             { id: "structure", label: "Structure", icon: "M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z" },
             { id: "sql", label: "SQL Console", icon: "M6.75 7.5l3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0 0 21 18V6a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 6v12a2.25 2.25 0 0 0 2.25 2.25Z" },
             { id: "import", label: "Import & Upload", icon: "M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.5V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" },
-            { id: "export", label: "Export & Backups", icon: "M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.5V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" },
+            ...(canManageDiskDumps
+              ? [{ id: "export", label: "Export & Backups", icon: "M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.5V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" }]
+              : []),
             { id: "find_replace", label: "Find & Replace", icon: "M21 21l-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607ZM10.5 7.5v6m3-3h-6" },
             { id: "maintenance", label: "Optimize & Clean", icon: "M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456Z" },
           ].map((t) => (
@@ -2253,16 +2256,14 @@ function AdvancedDatabaseManager({
                           >
                             Download
                           </button>
-                          {(desktop || isAdmin) && (
-                            <button
-                              onClick={() => handleImportDump(d.filename)}
-                              disabled={importingDump === d.filename || Boolean(blockedReason)}
-                              title={blockedReason || "Restore this dump into the database"}
-                              className="px-3 py-1.5 rounded bg-rust-500 text-white hover:bg-rust-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-sans font-medium"
-                            >
-                              {importingDump === d.filename ? "Restoring..." : "Restore"}
-                            </button>
-                          )}
+                          <button
+                            onClick={() => handleImportDump(d.filename)}
+                            disabled={importingDump === d.filename || Boolean(blockedReason)}
+                            title={blockedReason || "Restore this dump into the database"}
+                            className="px-3 py-1.5 rounded bg-rust-500 text-white hover:bg-rust-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-xs font-sans font-medium"
+                          >
+                            {importingDump === d.filename ? "Restoring..." : "Restore"}
+                          </button>
                           <button aria-label="Delete dump from disk"
                             onClick={() => handleDeleteDump(d.filename)}
                             disabled={deletingDump === d.filename}
@@ -2280,12 +2281,11 @@ function AdvancedDatabaseManager({
                   </div>
                 ) : null}
               </div>
-              )}
             </div>
           )}
 
           {/* TAB 5: EXPORT & BACKUPS */}
-          {activeTab === "export" && (
+          {activeTab === "export" && canManageDiskDumps && (
             <div className="space-y-5">
               <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-4">
@@ -2370,24 +2370,7 @@ function AdvancedDatabaseManager({
                 </div>
               </div>
 
-              {/* Newly generated export link for non-admin Cloud users */}
-              {!desktop && !isAdmin && lastExportFilename && (
-                <div className="bg-dark-800 rounded-lg border border-dark-600 p-4 flex items-center justify-between gap-3 font-mono text-xs">
-                  <div className="font-semibold text-dark-100 truncate">{lastExportFilename}</div>
-                  <a
-                    href={withDesktopToken(
-                      `/api/databases/${database.id}/dumps/${encodeURIComponent(lastExportFilename)}/download`
-                    )}
-                    download={lastExportFilename}
-                    className="shrink-0 px-3 py-1.5 rounded bg-rust-500/15 text-rust-400 hover:bg-rust-500/25 transition-colors text-xs font-sans font-medium"
-                  >
-                    Download (.sql.gz)
-                  </a>
-                </div>
-              )}
-
               {/* Ready for download list */}
-              {(desktop || isAdmin) && (
               <div className="bg-dark-800 rounded-lg border border-dark-600 overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-dark-600">
                   <h3 className="text-xs font-semibold uppercase font-mono tracking-wider text-dark-300">
@@ -2447,7 +2430,6 @@ function AdvancedDatabaseManager({
                   </div>
                 ) : null}
               </div>
-              )}
             </div>
           )}
 

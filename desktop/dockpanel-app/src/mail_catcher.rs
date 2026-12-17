@@ -226,7 +226,7 @@ impl MailCatcherStore {
     }
 
     pub fn status(&self) -> serde_json::Value {
-        let msgs = self.messages.lock().unwrap();
+        let msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
         let total = msgs.len();
         let unread = msgs.iter().filter(|m| !m.read).count();
         serde_json::json!({
@@ -249,7 +249,7 @@ impl MailCatcherStore {
         if parsed.site_domain.is_none() {
             parsed.site_domain = infer_site_domain(&parsed, known_domains);
         }
-        let mut msgs = self.messages.lock().unwrap();
+        let mut msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
         msgs.insert(0, parsed.clone());
         enforce_inbox_limits(&mut msgs, MAX_INBOX_MESSAGES, MAX_INBOX_TOTAL_BYTES);
         self.persist_locked(&msgs);
@@ -263,7 +263,7 @@ impl MailCatcherStore {
     ) -> Vec<CapturedEmailSummary> {
         let q = query.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
         let d = domain.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-        let msgs = self.messages.lock().unwrap();
+        let msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
         msgs.iter()
             .filter(|m| {
                 if let Some(ref dom) = d {
@@ -299,12 +299,12 @@ impl MailCatcherStore {
     }
 
     pub fn get_message(&self, id: &str) -> Option<CapturedEmail> {
-        let msgs = self.messages.lock().unwrap();
+        let msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
         msgs.iter().find(|m| m.id == id).cloned()
     }
 
     pub fn mark_read(&self, id: &str, read: bool) -> bool {
-        let mut msgs = self.messages.lock().unwrap();
+        let mut msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(m) = msgs.iter_mut().find(|m| m.id == id) {
             if m.read != read {
                 m.read = read;
@@ -316,7 +316,7 @@ impl MailCatcherStore {
     }
 
     pub fn mark_all_read(&self) {
-        let mut msgs = self.messages.lock().unwrap();
+        let mut msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
         let mut changed = false;
         for m in msgs.iter_mut() {
             if !m.read {
@@ -330,7 +330,7 @@ impl MailCatcherStore {
     }
 
     pub fn delete_message(&self, id: &str) -> bool {
-        let mut msgs = self.messages.lock().unwrap();
+        let mut msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
         let before = msgs.len();
         msgs.retain(|m| m.id != id);
         if msgs.len() != before {
@@ -342,7 +342,7 @@ impl MailCatcherStore {
     }
 
     pub fn clear_messages(&self) -> usize {
-        let mut msgs = self.messages.lock().unwrap();
+        let mut msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
         let count = msgs.len();
         if count > 0 {
             msgs.clear();
@@ -375,7 +375,7 @@ impl MailCatcherStore {
     }
 
     pub fn folder_counts(&self) -> Vec<MailFolderCount> {
-        let msgs = self.messages.lock().unwrap();
+        let msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
         let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
         for m in msgs.iter() {
             let domain = Self::folder_domain_for_message(m);
@@ -791,16 +791,7 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn decode_transfer_body(body: &str, encoding: &str) -> String {
-    let enc = encoding.trim().to_ascii_lowercase();
-    if enc == "base64" {
-        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&compact) {
-            return String::from_utf8_lossy(&decoded).to_string();
-        }
-    } else if enc == "quoted-printable" {
-        return decode_quoted_printable(body);
-    }
-    body.to_string()
+    String::from_utf8_lossy(&decode_attachment_bytes(body, encoding)).into_owned()
 }
 
 fn extract_header_param(header_val: &str, param: &str) -> Option<String> {

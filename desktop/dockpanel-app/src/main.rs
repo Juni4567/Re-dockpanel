@@ -3339,7 +3339,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(sizes["logrotate"], serde_json::json!(true));
+        assert_eq!(sizes["logrotate"], serde_json::json!(false));
 
         srv.abort();
         let _ = std::fs::remove_dir_all(&temp_dir);

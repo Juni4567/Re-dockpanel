@@ -144,22 +144,21 @@ pub(crate) async fn logs_stats_handler(State(state): State<Arc<AppState>>) -> Js
     let activity = state
         .activity_log
         .lock()
-        .map(|a| a.len())
-        .unwrap_or(0);
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
     let err_lines = read_desktop_log_lines(&state, "error", 5000, None, None).len();
     Json(serde_json::json!({
-        "requests_total": activity + err_lines,
-        "errors_5xx": err_lines,
-        "status_breakdown": {
-            "200": activity,
-            "500": err_lines
-        },
+        "requests_total": null,
+        "errors_5xx": null,
+        "activity_events": activity,
+        "error_events": err_lines,
+        "status_breakdown": null,
         "top_urls": []
     }))
 }
 
 pub(crate) async fn logs_check_errors_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let activity = state.activity_log.lock().map(|a| a.len()).unwrap_or(0);
+    let activity = state.activity_log.lock().unwrap_or_else(|e| e.into_inner()).len();
     let err_lines = read_desktop_log_lines(&state, "error", 5000, None, None).len();
     let total = (activity + err_lines).max(1);
     let pct = (err_lines as f64 / total as f64) * 100.0;
@@ -247,7 +246,7 @@ pub(crate) async fn logs_sizes_handler(State(state): State<Arc<AppState>>) -> Js
     Json(serde_json::json!({
         "total_mb": total_mb,
         "files": entries,
-        "logrotate": true
+        "logrotate": false
     }))
 }
 
@@ -1183,6 +1182,7 @@ pub(crate) async fn services_install_status_handler(State(state): State<Arc<AppS
     });
 
     let redis_st = crate::redis_service::redis_status(&state);
+    let composer_installed = crate::frameworks::find_composer_binary().is_some();
     let cf_installed = crate::tunnels::find_cloudflared_binary().is_some();
     let cf_running = state
         .active_tunnels
@@ -1212,7 +1212,7 @@ pub(crate) async fn services_install_status_handler(State(state): State<Arc<AppS
             "running": node_running,
             "version": node_ver.unwrap_or_default(),
         },
-        "composer": { "installed": false, "running": false },
+        "composer": { "installed": composer_installed, "running": false },
         "redis": {
             "installed": redis_st.installed,
             "running": redis_st.running,
@@ -1226,6 +1226,26 @@ pub(crate) async fn services_install_status_handler(State(state): State<Arc<AppS
         "cloudflared": { "installed": cf_installed, "running": cf_running },
         "sshpass": { "installed": false }
     }))
+}
+
+pub(crate) fn compute_process_cpu_pct(
+    prev_ticks: Option<(u64, std::time::Instant)>,
+    cur_ticks: u64,
+    now: std::time::Instant,
+    num_cpus: usize,
+) -> f64 {
+    let Some((prev, prev_at)) = prev_ticks else {
+        return 0.0;
+    };
+    if cur_ticks < prev {
+        return 0.0;
+    }
+    let elapsed = now.saturating_duration_since(prev_at).as_secs_f64();
+    if elapsed <= 0.0 {
+        return 0.0;
+    }
+    let cpu_secs = (cur_ticks - prev) as f64 / 10_000_000.0;
+    ((cpu_secs / (elapsed * num_cpus.max(1) as f64)) * 100.0).clamp(0.0, 100.0)
 }
 
 #[cfg(windows)]
@@ -1337,6 +1357,13 @@ pub(crate) mod win_metrics {
             ppsmemCounters: *mut PROCESS_MEMORY_COUNTERS,
             cb: u32,
         ) -> i32;
+        fn GetProcessTimes(
+            hProcess: isize,
+            lpCreationTime: *mut FILETIME,
+            lpExitTime: *mut FILETIME,
+            lpKernelTime: *mut FILETIME,
+            lpUserTime: *mut FILETIME,
+        ) -> i32;
     }
 
     #[link(name = "iphlpapi")]
@@ -1345,8 +1372,9 @@ pub(crate) mod win_metrics {
     }
 
     static PREV_CPU_TIMES: std::sync::Mutex<Option<(u64, u64, u64)>> = std::sync::Mutex::new(None);
-    static PREV_PROC_TIMES: std::sync::Mutex<Option<std::collections::HashMap<u32, u64>>> =
-        std::sync::Mutex::new(None);
+    static PREV_PROC_TIMES: std::sync::Mutex<
+        Option<std::collections::HashMap<u32, (u64, std::time::Instant)>>,
+    > = std::sync::Mutex::new(None);
 
     fn ft_to_u64(ft: FILETIME) -> u64 {
         ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
@@ -1360,7 +1388,7 @@ pub(crate) mod win_metrics {
             return 0.0;
         }
         let cur = (ft_to_u64(idle), ft_to_u64(kernel), ft_to_u64(user));
-        let mut prev_guard = PREV_CPU_TIMES.lock().unwrap();
+        let mut prev_guard = PREV_CPU_TIMES.lock().unwrap_or_else(|e| e.into_inner());
         let prev = match *prev_guard {
             Some(p) => {
                 *prev_guard = Some(cur);
@@ -1374,7 +1402,7 @@ pub(crate) mod win_metrics {
                     return 0.0;
                 }
                 let cur2 = (ft_to_u64(idle), ft_to_u64(kernel), ft_to_u64(user));
-                *PREV_CPU_TIMES.lock().unwrap() = Some(cur2);
+                *PREV_CPU_TIMES.lock().unwrap_or_else(|e| e.into_inner()) = Some(cur2);
                 let idle_d = cur2.0.saturating_sub(cur.0);
                 let total_d = cur2.1.saturating_sub(cur.1) + cur2.2.saturating_sub(cur.2);
                 return if total_d > 0 {
@@ -1392,6 +1420,38 @@ pub(crate) mod win_metrics {
         } else {
             0.0
         }
+    }
+
+    pub fn count_processes() -> usize {
+        const TH32CS_SNAPPROCESS: u32 = 0x00000002;
+        const INVALID_HANDLE: isize = -1;
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE || snap == 0 {
+            return 0;
+        }
+        let mut pe = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            cntUsage: 0,
+            th32ProcessID: 0,
+            th32DefaultHeapID: 0,
+            th32ModuleID: 0,
+            cntThreads: 0,
+            th32ParentProcessID: 0,
+            pcPriClassBase: 0,
+            dwFlags: 0,
+            szExeFile: [0; 260],
+        };
+        let mut total_count = 0usize;
+        if unsafe { Process32FirstW(snap, &mut pe) } != 0 {
+            loop {
+                total_count += 1;
+                if unsafe { Process32NextW(snap, &mut pe) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe { CloseHandle(snap) };
+        total_count
     }
 
     pub fn list_processes(limit: usize) -> (Vec<serde_json::Value>, usize) {
@@ -1418,10 +1478,17 @@ pub(crate) mod win_metrics {
             szExeFile: [0; 260],
         };
 
+        let num_cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
         let mut rows: Vec<(u32, String, f64, f64)> = Vec::new();
         let mut total_count = 0usize;
         let mut new_times = std::collections::HashMap::new();
-        let prev_times = PREV_PROC_TIMES.lock().unwrap().clone().unwrap_or_default();
+        let prev_times = PREV_PROC_TIMES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
 
         if unsafe { Process32FirstW(snap, &mut pe) } != 0 {
             loop {
@@ -1437,7 +1504,7 @@ pub(crate) mod win_metrics {
                     let h = unsafe {
                         OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid)
                     };
-                    let mem_mb = if h != 0 {
+                    let (mem_mb, cpu_pct) = if h != 0 {
                         let mut pmc = PROCESS_MEMORY_COUNTERS {
                             cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
                             ..Default::default()
@@ -1449,19 +1516,39 @@ pub(crate) mod win_metrics {
                                 std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
                             )
                         };
+                        let mut ct = FILETIME::default();
+                        let mut et = FILETIME::default();
+                        let mut kt = FILETIME::default();
+                        let mut ut = FILETIME::default();
+                        let ok_times = unsafe {
+                            GetProcessTimes(h, &mut ct, &mut et, &mut kt, &mut ut)
+                        };
                         unsafe { CloseHandle(h) };
-                        if ok != 0 {
+                        let m = if ok != 0 {
                             (pmc.WorkingSetSize as f64) / (1024.0 * 1024.0)
                         } else {
                             0.0
-                        }
+                        };
+                        let cpu = if ok_times != 0 {
+                            let cur_ticks = ft_to_u64(kt).saturating_add(ft_to_u64(ut));
+                            let now = std::time::Instant::now();
+                            let pct = super::compute_process_cpu_pct(
+                                prev_times.get(&pid).copied(),
+                                cur_ticks,
+                                now,
+                                num_cpus,
+                            );
+                            new_times.insert(pid, (cur_ticks, now));
+                            pct
+                        } else {
+                            0.0
+                        };
+                        (m, cpu)
                     } else {
-                        0.0
+                        (0.0, 0.0)
                     };
-                    let _ = prev_times.get(&pid);
-                    new_times.insert(pid, 0u64);
                     if mem_mb > 0.1 {
-                        rows.push((pid, name, 0.0, mem_mb));
+                        rows.push((pid, name, cpu_pct, mem_mb));
                     }
                 }
                 if unsafe { Process32NextW(snap, &mut pe) } == 0 {
@@ -1470,7 +1557,8 @@ pub(crate) mod win_metrics {
             }
         }
         unsafe { CloseHandle(snap) };
-        *PREV_PROC_TIMES.lock().unwrap() = Some(new_times);
+        // Overwriting with `new_times` prunes exited PIDs from the previous sample map.
+        *PREV_PROC_TIMES.lock().unwrap_or_else(|e| e.into_inner()) = Some(new_times);
 
         rows.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
         let top = rows
@@ -1630,7 +1718,7 @@ pub(crate) async fn system_info_handler(State(state): State<Arc<AppState>>) -> J
     #[cfg(windows)]
     let (cpu_usage, mem_total_mb, mem_used_mb, mem_usage_pct, disk_total_gb, disk_used_gb, disk_usage_pct, uptime_secs, proc_total) = {
         let m = win_metrics::collect(&state.sites_dir);
-        let (_top, total_procs) = win_metrics::list_processes(1);
+        let total_procs = win_metrics::count_processes();
         (
             (m.cpu_usage * 10.0).round() / 10.0,
             m.mem_total_mb,
@@ -1782,6 +1870,35 @@ pub(crate) async fn desktop_redis_flush_handler(State(state): State<Arc<AppState
         }
         Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_process_cpu_pct;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn test_compute_process_cpu_pct() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(2);
+
+        // First sample returns 0.0
+        assert_eq!(compute_process_cpu_pct(None, 5_000_000, t0, 4), 0.0);
+
+        // Normal delta: 2.0s CPU across 4 CPUs over 2.0s elapsed => 25.0%
+        let pct = compute_process_cpu_pct(Some((10_000_000, t0)), 30_000_000, t1, 4);
+        assert!((pct - 25.0).abs() < 1e-9, "expected 25.0, got {pct}");
+
+        // elapsed == 0 returns 0.0
+        assert_eq!(compute_process_cpu_pct(Some((10_000_000, t0)), 20_000_000, t0, 4), 0.0);
+
+        // cur < prev returns 0.0
+        assert_eq!(compute_process_cpu_pct(Some((20_000_000, t0)), 10_000_000, t1, 4), 0.0);
+
+        // Clamped to 100.0 when ticks exceed elapsed * num_cpus
+        let clamped = compute_process_cpu_pct(Some((0, t0)), 100_000_000, t1, 2);
+        assert_eq!(clamped, 100.0);
     }
 }
 

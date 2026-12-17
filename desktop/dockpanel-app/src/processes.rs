@@ -191,7 +191,10 @@ pub fn list_site_processes(state: &AppState, site_id: &str) -> Result<Vec<SitePr
     let site = state
         .get_site(site_id)
         .ok_or_else(|| "Site not found".to_string())?;
-    let mut running_guard = state.site_bg_processes.lock().unwrap();
+    let mut running_guard = state
+        .site_bg_processes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut out = Vec::with_capacity(site.background_processes.len());
 
     for spec in &site.background_processes {

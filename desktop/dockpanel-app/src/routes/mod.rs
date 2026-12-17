@@ -776,7 +776,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/api-keys", get(|| async { Json(serde_json::json!([])) }))
         .route(
             "/security/panel-jail/status",
-            get(|| async { Json(serde_json::json!({ "jailed": false })) }),
+            get(|| async { Json(serde_json::json!({ "active": false })) }),
         )
         .route("/alert-rules", get(|| async { Json(serde_json::json!([])) }))
         .route("/escalation-policies", get(|| async { Json(serde_json::json!([])) }))

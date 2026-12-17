@@ -218,7 +218,7 @@ pub(crate) async fn start_agent_self_update(target: &str) -> Result<(), StartUpd
     // guard is now atomic: the state may not change between the question and
     // the claim.
     {
-        let mut s = STATE.lock().unwrap();
+        let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
         if let AgentUpdateState::InFlight { started_at, .. } = &*s {
             if !run_has_finished(*started_at) {
                 return Err(StartUpdateError::InFlight);
@@ -235,7 +235,7 @@ pub(crate) async fn start_agent_self_update(target: &str) -> Result<(), StartUpd
     // even write it gets a real error instead of a silent no-op.
     if matches!(mode, UpdateMode::AgentOnly) {
         if let Err(e) = write_agent_update_script().await {
-            let mut s = STATE.lock().unwrap();
+            let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
             *s = AgentUpdateState::Idle;
             return Err(StartUpdateError::Internal(format!(
                 "could not stage the agent updater: {e}"
@@ -315,7 +315,7 @@ async fn run_update_subprocess(target: String, mode: UpdateMode) {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            let mut s = STATE.lock().unwrap();
+            let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
             *s = AgentUpdateState::Failed {
                 reason: format!("spawn failed: {e}"),
                 at: chrono::Utc::now(),
@@ -334,7 +334,7 @@ async fn run_update_subprocess(target: String, mode: UpdateMode) {
                     continue;
                 }
                 tracing::info!(target: "panel_update", "{line}");
-                let mut st = STATE.lock().unwrap();
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
                 if let AgentUpdateState::InFlight { last_log_line, .. } = &mut *st {
                     *last_log_line = Some(line.chars().take(256).collect());
                 }
@@ -365,7 +365,7 @@ async fn run_update_subprocess(target: String, mode: UpdateMode) {
     match tokio::time::timeout(Duration::from_secs(900), child.wait()).await {
         Ok(Ok(status)) => {
             if !status.success() {
-                let mut s = STATE.lock().unwrap();
+                let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
                 *s = AgentUpdateState::Failed {
                     reason: format!("could not start the update unit ({status})"),
                     at: chrono::Utc::now(),
@@ -376,14 +376,14 @@ async fn run_update_subprocess(target: String, mode: UpdateMode) {
             // or the updater's own result file explains the failure.
         }
         Ok(Err(e)) => {
-            let mut s = STATE.lock().unwrap();
+            let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
             *s = AgentUpdateState::Failed {
                 reason: format!("wait error: {e}"),
                 at: chrono::Utc::now(),
             };
         }
         Err(_) => {
-            let mut s = STATE.lock().unwrap();
+            let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
             *s = AgentUpdateState::Failed {
                 reason: "updater did not return within 15min".into(),
                 at: chrono::Utc::now(),
@@ -508,7 +508,7 @@ fn run_has_finished(started_at: chrono::DateTime<chrono::Utc>) -> bool {
 /// is that something FAILED: either in-process, or — across the restart — from
 /// the updater's own result file.
 async fn get_panel_update_status() -> Json<serde_json::Value> {
-    let s = STATE.lock().unwrap().clone();
+    let s = STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut value = serde_json::to_value(&s).unwrap_or(serde_json::json!({ "state": "idle" }));
 
     // Consult the updater's verdict whenever it describes THIS run, not only

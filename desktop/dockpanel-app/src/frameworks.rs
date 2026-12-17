@@ -19,6 +19,41 @@ fn dockpanel_bin_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Locates an installed Composer phar or executable without creating directories or spawning processes.
+pub fn find_composer_binary() -> Option<PathBuf> {
+    if let Some(php_dir) = state::dockpanel_php_dir() {
+        let phar = php_dir.join("composer.phar");
+        if phar.is_file() {
+            return Some(phar);
+        }
+    }
+    if let Some(base) = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+    {
+        let phar = base.join("DockPanel").join("bin").join("composer.phar");
+        if phar.is_file() {
+            return Some(phar);
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        let candidates: &[&str] = if cfg!(windows) {
+            &["composer.bat", "composer.exe", "composer.phar", "composer"]
+        } else {
+            &["composer", "composer.phar"]
+        };
+        for dir in std::env::split_paths(&path_var) {
+            for name in candidates {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Strictly validate a requested PHP major.minor version string (e.g. "8.3").
 /// Accepts `major.minor` where `7 <= major <= 99`, `0 <= minor <= 99`, digits only,
 /// and no multi-digit leading zeros (e.g. `08.1` or `8.04`).

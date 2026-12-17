@@ -1615,7 +1615,10 @@ fn inspect_site_app_status(state: &AppState, site: &state::LocalSite) -> serde_j
     let ports = state.get_site_worker_ports(&site.domain);
     let has_port = !ports.is_empty();
     let (alive, pid, exit_code) = {
-        let mut procs = state.worker_processes.lock().unwrap();
+        let mut procs = state
+            .worker_processes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(children) = procs.get_mut(&site.domain.to_lowercase()) {
             let mut running_pid = None;
             let mut last_exit = None;

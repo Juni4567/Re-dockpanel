@@ -64,6 +64,7 @@ impl Drop for TempFileGuard {
 /// while leaving its siblings is a mistake this file has already shipped once.
 async fn s3_curl(
     args: Vec<String>,
+    url: &str,
     timeout_secs: u64,
     label: &str,
 ) -> Result<(u16, String), String> {
@@ -76,6 +77,8 @@ async fn s3_curl(
         "\n%{http_code}".into(),
     ];
     full.extend(args);
+    full.push("--".into());
+    full.push(url.to_string());
 
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
@@ -167,8 +170,8 @@ pub async fn upload_s3(
             "Content-Type: application/gzip".into(),
             "-T".into(),
             filepath.to_string(),
-            url.clone(),
         ],
+        &url,
         600,
         "Upload",
     )
@@ -478,6 +481,7 @@ pub async fn upload_sftp(
     let mut cmd_args = sftp_opts(port, password, key_path);
     cmd_args.push("-b".into());
     cmd_args.push("-".into());
+    cmd_args.push("--".into());
     cmd_args.push(format!("{username}@{host}"));
 
     let output = run_sftp(
@@ -548,8 +552,8 @@ pub async fn test_s3(
             "Content-Type: text/plain".into(),
             "--data-binary".into(),
             "dockpanel write probe".into(),
-            url.clone(),
         ],
+        &url,
         15,
         "Connection test",
     )
@@ -571,8 +575,8 @@ pub async fn test_s3(
             config_guard.path.clone(),
             "-X".into(),
             "DELETE".into(),
-            url,
         ],
+        &url,
         15,
         "Connection test cleanup",
     )
@@ -650,6 +654,7 @@ pub async fn test_sftp(
     let mut cmd_args = sftp_opts(port, password, key_path);
     cmd_args.push("-b".into());
     cmd_args.push("-".into());
+    cmd_args.push("--".into());
     cmd_args.push(format!("{username}@{host}"));
 
     let output = run_sftp(
@@ -705,8 +710,8 @@ pub async fn list_s3(
             format!("aws:amz:{region}:s3"),
             "-K".into(),
             config_guard.path.clone(),
-            url,
         ],
+        &url,
         30,
         "List",
     )
@@ -751,8 +756,8 @@ pub async fn delete_s3(
             config_guard.path.clone(),
             "-X".into(),
             "DELETE".into(),
-            url,
         ],
+        &url,
         15,
         "Delete",
     )
@@ -797,6 +802,7 @@ async fn run_sftp_batch_file(
     let mut cmd_args = sftp_opts(port, password, key_path);
     cmd_args.push("-b".into());
     cmd_args.push(batch_guard.path.clone());
+    cmd_args.push("--".into());
     cmd_args.push(format!("{username}@{host}"));
 
     let output = run_sftp(

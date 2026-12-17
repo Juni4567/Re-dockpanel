@@ -136,7 +136,10 @@ pub fn issue_adminer_token(
 
 pub fn ensure_adminer_worker_port(state: &AppState) -> Result<u16, String> {
     {
-        let mut guard = state.adminer_worker.lock().unwrap();
+        let mut guard = state
+            .adminer_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(w) = guard.as_mut() {
             if matches!(w.child.try_wait(), Ok(None)) {
                 return Ok(w.port);

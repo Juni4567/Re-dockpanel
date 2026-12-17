@@ -844,7 +844,7 @@ export default function DesktopMailCatcher() {
                           href={withDesktopToken(
                             `/api/desktop/mail/messages/${encodeURIComponent(selected.id)}/attachments/${idx}`,
                           )}
-                          download={att.filename}
+                          download
                           className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-dark-800 hover:bg-dark-700 border border-dark-600 hover:border-rust-500/40 rounded text-[11px] font-mono text-dark-100 transition-colors"
                           title={`Download ${att.filename} (${formatBytes(att.size_bytes)})`}
                         >

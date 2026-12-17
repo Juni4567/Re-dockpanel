@@ -53,47 +53,55 @@ export default function Updates() {
   const [confirmApply, setConfirmApply] = useState(false);
   const termRef = useRef<HTMLDivElement>(null);
   const esRef = useRef<EventSource | null>(null);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
-  // Close any active SSE stream on unmount so navigating away never leaks connections
+  // Close any active SSE stream or pending load on unmount so navigating away never leaks connections
   useEffect(() => {
     return () => {
       esRef.current?.close();
       esRef.current = null;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
     };
   }, []);
 
-  const loadUpdates = useCallback(async (signal?: AbortSignal) => {
+  const loadUpdates = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const { signal } = controller;
     setLoading(true);
     setError(null);
     try {
       const [countData, listData] = await Promise.all([
         api.get<{ count: number; security: number; reboot_required: boolean }>(
           "/system/updates/count",
-          signal ? { signal } : undefined
+          { signal }
         ),
         api.get<PackageUpdate[]>(
           "/system/updates",
-          signal ? { signal } : undefined
+          { signal }
         ),
       ]);
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
       setRebootRequired(countData.reboot_required);
       setPackages(Array.isArray(listData) ? listData : []);
       setChecked(true);
       setLastChecked(new Date());
     } catch (e) {
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
       setError(e instanceof Error ? e.message : "Failed to load updates");
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, []);
 
   // Auto-load updates on mount
   useEffect(() => {
-    const controller = new AbortController();
-    void loadUpdates(controller.signal);
-    return () => controller.abort();
+    void loadUpdates();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadUpdates]);
 
   // Auto-scroll terminal to bottom

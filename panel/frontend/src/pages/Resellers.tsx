@@ -117,8 +117,6 @@ export default function Resellers() {
   const [maxUsers, setMaxUsers] = useState("");
   const [maxSites, setMaxSites] = useState("");
   const [maxDatabases, setMaxDatabases] = useState("");
-  const [maxDiskMb, setMaxDiskMb] = useState("");
-  const [maxEmailAccounts, setMaxEmailAccounts] = useState("");
   const [logoUrl, setLogoUrl] = useState("");
   const [accentColor, setAccentColor] = useState("");
   const [hideBranding, setHideBranding] = useState(false);
@@ -162,8 +160,6 @@ export default function Resellers() {
     setMaxUsers("");
     setMaxSites("");
     setMaxDatabases("");
-    setMaxDiskMb("");
-    setMaxEmailAccounts("");
     setLogoUrl("");
     setAccentColor("");
     setHideBranding(false);
@@ -183,8 +179,6 @@ export default function Resellers() {
       setMaxUsers(numStr(p.max_users));
       setMaxSites(numStr(p.max_sites));
       setMaxDatabases(numStr(p.max_databases));
-      setMaxDiskMb(numStr(p.max_disk_mb));
-      setMaxEmailAccounts(numStr(p.max_email_accounts));
       setLogoUrl(p.logo_url || "");
       setAccentColor(p.accent_color || "");
       setHideBranding(p.hide_branding);
@@ -210,8 +204,6 @@ export default function Resellers() {
           max_users: numOrNull(maxUsers),
           max_sites: numOrNull(maxSites),
           max_databases: numOrNull(maxDatabases),
-          max_disk_mb: numOrNull(maxDiskMb),
-          max_email_accounts: numOrNull(maxEmailAccounts),
           logo_url: logoUrl,
           accent_color: accentColor,
           hide_branding: hideBranding,
@@ -555,25 +547,6 @@ export default function Resellers() {
                     className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm" placeholder="∞" />
                 </div>
               </div>
-
-              {editId && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="reseller-max-disk" className="block text-sm font-medium text-dark-100 mb-1">Max disk (MB)</label>
-                    <input id="reseller-max-disk" type="number" min={0} value={maxDiskMb} onChange={(e) => setMaxDiskMb(e.target.value)}
-                      className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm" placeholder="∞" />
-                  </div>
-                  <div>
-                    <label htmlFor="reseller-max-email" className="block text-sm font-medium text-dark-100 mb-1">Max email accounts</label>
-                    <input id="reseller-max-email" type="number" min={0} value={maxEmailAccounts} onChange={(e) => setMaxEmailAccounts(e.target.value)}
-                      className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm" placeholder="∞" />
-                  </div>
-                  <p className="col-span-2 text-xs text-dark-400 -mt-1">
-                    These two are recorded but not yet enforced anywhere. Disk and email quotas
-                    have no consumer in the panel today.
-                  </p>
-                </div>
-              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

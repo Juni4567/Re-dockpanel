@@ -1684,12 +1684,16 @@ pub struct ExportDbRequest {
 }
 
 /// POST /api/databases/{id}/export — Trigger an on-demand dump of the database.
+///
+/// Admin only: dumps land under `/var/backups/dockpanel/databases/{name}` (keyed by
+/// non-globally-unique DB name) where only admins can list, download, delete, or import.
 pub async fn export(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path(id): Path<Uuid>,
     body: Option<Json<ExportDbRequest>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin(&claims.role)?;
     let (name, engine, password, _port, site_server_id) =
         get_db_info(&state, id, claims.sub).await?;
     let agent = crate::helpers::agent_for_site_server(&state, site_server_id, &name).await?;
@@ -1910,11 +1914,16 @@ pub async fn upload_dump(
 }
 
 /// GET /api/databases/{id}/dumps/{filename}/download — Download dump file directly.
+///
+/// Admin only for the same reason as [`dumps`]: `/var/backups/dockpanel/databases/{name}`
+/// is keyed by non-globally-unique database name with predictable `{name}-YYYYMMDD-HHMMSS`
+/// filenames.
 pub async fn download_dump(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path((id, filename)): Path<(Uuid, String)>,
 ) -> Result<axum::response::Response, ApiError> {
+    require_admin(&claims.role)?;
     let (name, _engine, _password, _port, _site_server_id) =
         get_db_info(&state, id, claims.sub).await?;
 
@@ -1938,11 +1947,14 @@ pub async fn download_dump(
 }
 
 /// DELETE /api/databases/{id}/dumps/{filename} — Delete dump file from disk.
+///
+/// Admin only for the same reason as [`dumps`] and [`download_dump`].
 pub async fn delete_dump(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path((id, filename)): Path<(Uuid, String)>,
 ) -> Result<axum::Json<serde_json::Value>, ApiError> {
+    require_admin(&claims.role)?;
     let (name, _engine, _password, _port, _site_server_id) =
         get_db_info(&state, id, claims.sub).await?;
 
@@ -2834,9 +2846,73 @@ pub async fn maintenance_cleanup(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Arc, Mutex};
+    use axum::extract::{Path, State};
     use axum::http::StatusCode;
+    use tokio::sync::RwLock;
+    use uuid::Uuid;
 
-    use super::{detect_wp_prefix, is_reserved_db_name, quote_ident, require_admin};
+    use crate::auth::{AuthUser, Claims};
+    use crate::config::Config;
+    use crate::services::agent::{AgentClient, AgentRegistry};
+    use crate::{AppState, DiskUsageCache, WpDetectCache};
+
+    use super::{delete_dump, detect_wp_prefix, download_dump, export, is_reserved_db_name, quote_ident, require_admin};
+
+    fn test_app_state() -> AppState {
+        let config = Arc::new(Config {
+            database_url: "postgres://mock:mock@127.0.0.1:5432/mock".into(),
+            jwt_secret: "mock-jwt-secret-at-least-32-chars-long-security".into(),
+            agent_socket: "/var/run/dockpanel/agent.sock".into(),
+            agent_token: "mock-agent-token".into(),
+            listen_addr: "127.0.0.1:3080".into(),
+            db_max_connections: 1,
+            base_url: String::new(),
+            cors_origins: vec![],
+        });
+        let (notif_tx, _) = tokio::sync::broadcast::channel(4);
+        let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://mock:mock@127.0.0.1:5432/mock")
+            .expect("lazy pool");
+        let agent = AgentClient::new(config.agent_socket.clone(), config.agent_token.clone());
+        let agents = AgentRegistry::new(agent.clone(), db.clone(), config.jwt_secret.clone());
+        AppState {
+            db,
+            config,
+            agent,
+            agents,
+            login_attempts: Arc::new(Mutex::new(HashMap::new())),
+            token_blacklist: Arc::new(RwLock::new(HashSet::new())),
+            twofa_attempts: Arc::new(Mutex::new(HashMap::new())),
+            webhook_attempts: Arc::new(Mutex::new(HashMap::new())),
+            agent_rate_limits: Arc::new(Mutex::new(HashMap::new())),
+            provision_logs: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            notif_tx,
+            sessions_revoked_at: Arc::new(RwLock::new(None)),
+            deploy_owners: Arc::new(Mutex::new(HashMap::new())),
+            shutdown_tx,
+            passkey_challenges: crate::routes::passkeys::new_challenge_store(),
+            panel_update_state: crate::services::panel_update::new_state_handle(),
+            disk_usage_cache: Arc::new(Mutex::new(DiskUsageCache::default())),
+            wp_detect_cache: Arc::new(Mutex::new(WpDetectCache::default())),
+        }
+    }
+
+    fn claims_with_role(role: &str) -> Claims {
+        Claims {
+            sub: Uuid::new_v4(),
+            email: format!("{role}@example.test"),
+            role: role.to_string(),
+            exp: usize::MAX,
+            iat: 0,
+            jti: None,
+            key_id: None,
+        }
+    }
 
     #[test]
     fn require_admin_rejects_non_admin_roles_and_accepts_admin() {
@@ -2845,6 +2921,52 @@ mod tests {
             assert_eq!(err.0, StatusCode::FORBIDDEN, "{role} must return 403 Forbidden");
         }
         assert!(require_admin("admin").is_ok(), "admin role should be accepted");
+    }
+
+    #[tokio::test]
+    async fn download_delete_and_export_dump_require_admin() {
+        let state = test_app_state();
+        let db_id = Uuid::new_v4();
+        let dump_name = "wordpress-20261217-120000.sql.gz".to_string();
+
+        for role in ["user", "client", "reseller"] {
+            let dl = download_dump(
+                State(state.clone()),
+                AuthUser(claims_with_role(role)),
+                Path((db_id, dump_name.clone())),
+            )
+            .await;
+            assert_eq!(
+                dl.expect_err("download_dump must reject non-admin").0,
+                StatusCode::FORBIDDEN,
+                "{role} download_dump must return 403"
+            );
+
+            let del = delete_dump(
+                State(state.clone()),
+                AuthUser(claims_with_role(role)),
+                Path((db_id, dump_name.clone())),
+            )
+            .await;
+            assert_eq!(
+                del.expect_err("delete_dump must reject non-admin").0,
+                StatusCode::FORBIDDEN,
+                "{role} delete_dump must return 403"
+            );
+
+            let exp = export(
+                State(state.clone()),
+                AuthUser(claims_with_role(role)),
+                Path(db_id),
+                None,
+            )
+            .await;
+            assert_eq!(
+                exp.expect_err("export must reject non-admin").0,
+                StatusCode::FORBIDDEN,
+                "{role} export must return 403"
+            );
+        }
     }
 
     #[test]

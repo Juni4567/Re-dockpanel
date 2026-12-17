@@ -1137,27 +1137,27 @@ impl AppState {
 
     #[allow(dead_code)]
     pub fn get_router_config(&self) -> RouterConfig {
-        self.router_config.lock().unwrap().clone()
+        self.router_config.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     #[allow(dead_code)]
     pub fn set_router_port(&self, port: u16) {
         {
-            let mut cfg = self.router_config.lock().unwrap();
+            let mut cfg = self.router_config.lock().unwrap_or_else(|e| e.into_inner());
             cfg.active_port = port;
         }
         self.save_router_config();
     }
 
     pub fn list_sites(&self) -> Vec<LocalSite> {
-        self.data.lock().unwrap().sites.clone()
+        self.data.lock().unwrap_or_else(|e| e.into_inner()).sites.clone()
     }
 
     pub fn get_site(&self, id: &str) -> Option<LocalSite> {
         let clean = id.trim().to_lowercase();
         self.data
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .sites
             .iter()
             .find(|s| s.id == id || s.domain.to_lowercase() == clean)
@@ -1166,7 +1166,7 @@ impl AppState {
 
     pub fn resolve_site_by_host(&self, host: &str) -> Option<LocalSite> {
         let clean = host.trim().to_lowercase();
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(exact) = data.sites.iter().find(|s| {
             s.domain.to_lowercase() == clean
                 || s.aliases.iter().any(|a| a.to_lowercase() == clean)
@@ -1341,7 +1341,7 @@ impl AppState {
 
     pub fn update_site_status(&self, id_or_domain: &str, status: &str) -> bool {
         let clean = id_or_domain.trim().to_lowercase();
-        let mut data = self.data.lock().unwrap();
+        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = data.sites.iter_mut().find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean) {
             let sid = s.id.clone();
             s.status = status.to_string();
@@ -1646,11 +1646,11 @@ impl AppState {
     }
 
     pub fn get_ssl_port(&self) -> Option<u16> {
-        *self.ssl_port.lock().unwrap()
+        *self.ssl_port.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn set_ssl_port(&self, port: Option<u16>) {
-        *self.ssl_port.lock().unwrap() = port;
+        *self.ssl_port.lock().unwrap_or_else(|e| e.into_inner()) = port;
     }
 
     /// Formats the canonical browser URL for a local site using the active HTTP/HTTPS router ports.
@@ -2943,7 +2943,7 @@ impl AppState {
 
     pub fn get_site_worker_port(&self, domain: &str) -> Option<u16> {
         let clean = domain.trim().to_lowercase();
-        let ports = self.worker_ports.lock().unwrap();
+        let ports = self.worker_ports.lock().unwrap_or_else(|e| e.into_inner());
         let list = ports.get(&clean)?;
         if list.is_empty() {
             None
@@ -2961,7 +2961,7 @@ impl AppState {
         let clean = domain.trim().to_lowercase();
         self.worker_ports
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&clean)
             .cloned()
             .unwrap_or_default()
@@ -2974,15 +2974,15 @@ impl AppState {
     pub fn set_site_worker_ports(&self, domain: &str, ports: Vec<u16>) {
         let clean = domain.trim().to_lowercase();
         if ports.is_empty() {
-            self.worker_ports.lock().unwrap().remove(&clean);
+            self.worker_ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&clean);
         } else {
-            self.worker_ports.lock().unwrap().insert(clean, ports);
+            self.worker_ports.lock().unwrap_or_else(|e| e.into_inner()).insert(clean, ports);
         }
     }
 
     pub fn remove_site_worker_port(&self, domain: &str) {
         let clean = domain.trim().to_lowercase();
-        self.worker_ports.lock().unwrap().remove(&clean);
+        self.worker_ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&clean);
     }
 
     pub fn stop_domain_workers(&self, domain: &str) {
@@ -3043,7 +3043,7 @@ impl AppState {
         let validated = crate::hosts_manager::validate_domain(domain)?;
         let clean_domain = validated.to_lowercase();
         {
-            let data = self.data.lock().unwrap();
+            let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             if data
                 .sites
                 .iter()
@@ -3201,7 +3201,7 @@ server.listen(port, '127.0.0.1', () => {{
         };
 
         {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             if data
                 .sites
                 .iter()
@@ -3226,7 +3226,7 @@ server.listen(port, '127.0.0.1', () => {{
 
     pub fn delete_site(&self, id: &str) -> bool {
         let removed = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let pos = data.sites.iter().position(|s| s.id == id || s.domain == id);
             pos.map(|idx| data.sites.remove(idx))
         };
@@ -3306,7 +3306,7 @@ server.listen(port, '127.0.0.1', () => {{
     /// back a failed existing-folder import so it returns to discoverable folders cleanly.
     pub fn unregister_site_keep_files(&self, id: &str) -> bool {
         let removed = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let pos = data.sites.iter().position(|s| s.id == id || s.domain == id);
             pos.map(|idx| data.sites.remove(idx))
         };
@@ -3424,7 +3424,7 @@ server.listen(port, '127.0.0.1', () => {{
 
         // Reuse existing pool if all expected workers are still alive.
         {
-            let mut procs = self.worker_processes.lock().unwrap();
+            let mut procs = self.worker_processes.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(children) = procs.get_mut(&clean) {
                 let all_alive = !children.is_empty()
                     && children.len() == worker_count
@@ -3579,7 +3579,7 @@ server.listen(port, '127.0.0.1', () => {{
         let first_port = spawned_ports[0];
         self.worker_processes
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(clean.clone(), spawned_children);
         self.set_site_worker_ports(&clean, spawned_ports);
         self.touch_site_activity(&clean);
@@ -3629,7 +3629,7 @@ server.listen(port, '127.0.0.1', () => {{
         client_ip: &str,
     ) {
         let clean = domain.trim().to_lowercase();
-        let mut guard = self.site_stats.lock().unwrap();
+        let mut guard = self.site_stats.lock().unwrap_or_else(|e| e.into_inner());
         let entry = guard.entry(clean).or_default();
         entry.requests = entry.requests.saturating_add(1);
         entry.bytes_sent = entry.bytes_sent.saturating_add(bytes);
@@ -3645,7 +3645,7 @@ server.listen(port, '127.0.0.1', () => {{
 
     pub fn get_site_traffic_stats(&self, domain: &str) -> serde_json::Value {
         let clean = domain.trim().to_lowercase();
-        let guard = self.site_stats.lock().unwrap();
+        let guard = self.site_stats.lock().unwrap_or_else(|e| e.into_inner());
         let Some(entry) = guard.get(&clean) else {
             return serde_json::json!({
                 "requests": 0,
@@ -3675,7 +3675,7 @@ server.listen(port, '127.0.0.1', () => {{
     }
 
     pub fn push_metrics_point(&self, point: serde_json::Value) {
-        let mut hist = self.metrics_history.lock().unwrap();
+        let mut hist = self.metrics_history.lock().unwrap_or_else(|e| e.into_inner());
         hist.push(point);
         if hist.len() > 120 {
             let excess = hist.len() - 120;
@@ -3684,7 +3684,7 @@ server.listen(port, '127.0.0.1', () => {{
     }
 
     pub fn get_metrics_history(&self) -> Vec<serde_json::Value> {
-        self.metrics_history.lock().unwrap().clone()
+        self.metrics_history.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Writes the shared PHP prepend shim so built-in `php -S` workers behind DockPanel's
@@ -3836,7 +3836,7 @@ return false;
 
         // Check if existing worker is still alive
         {
-            let mut procs = self.worker_processes.lock().unwrap();
+            let mut procs = self.worker_processes.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(children) = procs.get_mut(&clean) {
                 if children
                     .iter_mut()
@@ -3949,7 +3949,7 @@ return false;
 
                 self.worker_processes
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .insert(clean.clone(), vec![child]);
                 self.set_site_worker_port(&clean, worker_port);
                 self.touch_site_activity(&clean);
@@ -3996,7 +3996,7 @@ return false;
     pub fn start_site(&self, id_or_domain: &str) -> Result<LocalSite, String> {
         let clean = id_or_domain.trim().to_lowercase();
         let site = {
-            let data = self.data.lock().unwrap();
+            let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             data.sites
                 .iter()
                 .find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean)
@@ -4013,7 +4013,7 @@ return false;
 
         // Update status to active
         {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(s) = data.sites.iter_mut().find(|s| s.id == site.id) {
                 s.status = "active".to_string();
                 s.updated_at = chrono::Utc::now().to_rfc3339();
@@ -4032,7 +4032,7 @@ return false;
     pub fn stop_site(&self, id_or_domain: &str) -> Result<LocalSite, String> {
         let clean = id_or_domain.trim().to_lowercase();
         let site = {
-            let data = self.data.lock().unwrap();
+            let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             data.sites
                 .iter()
                 .find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean)
@@ -4050,7 +4050,7 @@ return false;
 
         // Update status to stopped
         {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(s) = data.sites.iter_mut().find(|s| s.id == site.id) {
                 s.status = "stopped".to_string();
                 s.updated_at = chrono::Utc::now().to_rfc3339();
@@ -4082,7 +4082,7 @@ return false;
 
     pub fn domain_wake_lock(&self, domain: &str) -> Arc<tokio::sync::Mutex<()>> {
         let clean = domain.trim().to_lowercase();
-        let mut guard = self.wake_locks.lock().unwrap();
+        let mut guard = self.wake_locks.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .entry(clean)
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
@@ -4112,7 +4112,7 @@ return false;
             .unwrap_or_default();
         let mut to_sleep = Vec::new();
         {
-            let activity = self.site_last_activity.lock().unwrap();
+            let activity = self.site_last_activity.lock().unwrap_or_else(|e| e.into_inner());
             for dom in running_domains {
                 let elapsed = activity
                     .get(&dom)
@@ -4172,7 +4172,7 @@ return false;
     pub fn reconcile_startup_sites(&self) {
         let on_demand = self.is_on_demand_mode();
         let active_sites: Vec<LocalSite> = {
-            let data = self.data.lock().unwrap();
+            let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             data.sites
                 .iter()
                 .filter(|s| s.status.eq_ignore_ascii_case("active"))
@@ -4197,7 +4197,7 @@ return false;
 
     pub fn reconcile_active_sites(&self) {
         let active_sites: Vec<LocalSite> = {
-            let data = self.data.lock().unwrap();
+            let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             data.sites
                 .iter()
                 .filter(|s| s.status.eq_ignore_ascii_case("active"))
@@ -4494,7 +4494,7 @@ return false;
             port
         };
         let updated = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(site) = data
                 .sites
                 .iter_mut()
@@ -4539,7 +4539,7 @@ return false;
             restart_on_crash,
         };
         {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(site) = data
                 .sites
                 .iter_mut()
@@ -4557,7 +4557,7 @@ return false;
     pub fn remove_site_process(&self, id_or_domain: &str, proc_id: &str) -> Result<bool, String> {
         let _ = crate::processes::stop_site_process(self, id_or_domain, proc_id);
         let removed = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(site) = data
                 .sites
                 .iter_mut()
@@ -4585,7 +4585,7 @@ return false;
         enabled: bool,
     ) -> Result<LocalSite, String> {
         let updated = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(site) = data
                 .sites
                 .iter_mut()
@@ -4612,7 +4612,7 @@ return false;
         let site_dir = self.site_dir(&site);
         let guard_info = crate::wordpress::apply_staging_safe_mode(&site_dir, enabled)?;
         let updated = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(s) = data
                 .sites
                 .iter_mut()
@@ -4645,7 +4645,7 @@ return false;
             }
         };
         let updated = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(s) = data
                 .sites
                 .iter_mut()
@@ -4678,7 +4678,7 @@ return false;
             }
         };
         let updated = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(s) = data
                 .sites
                 .iter_mut()
@@ -4697,7 +4697,7 @@ return false;
 
     pub fn mark_site_scheduled_backup_now(&self, id_or_domain: &str) -> Result<(), String> {
         let site_id = {
-            let mut data = self.data.lock().unwrap();
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(s) = data
                 .sites
                 .iter_mut()

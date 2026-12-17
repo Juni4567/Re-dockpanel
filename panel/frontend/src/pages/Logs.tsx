@@ -17,10 +17,12 @@ interface LogStatsTopUrl {
 }
 
 interface LogStats {
-  requests_total: number;
-  errors_5xx: number;
-  status_breakdown: Record<string, number>;
+  requests_total: number | null;
+  errors_5xx: number | null;
+  status_breakdown: Record<string, number> | null;
   top_urls: LogStatsTopUrl[];
+  activity_events?: number;
+  error_events?: number;
 }
 
 interface ErrorCheckResult {
@@ -812,40 +814,65 @@ function SiteLogsContent() {
           {logStats ? (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-3">
               <div className="bg-dark-700 rounded-lg p-3">
-                <div className="text-xs text-dark-300">Total Requests</div>
-                <div className="text-lg font-mono text-dark-50">{logStats.requests_total?.toLocaleString() || 0}</div>
-              </div>
-              <div className="bg-dark-700 rounded-lg p-3">
-                <div className="text-xs text-dark-300">5xx Errors</div>
-                <div className={`text-lg font-mono ${logStats.errors_5xx > 0 ? "text-danger-400" : "text-rust-400"}`}>
-                  {logStats.errors_5xx?.toLocaleString() || 0}
+                <div className="text-xs text-dark-300">{desktop ? "Activity Events" : "Total Requests"}</div>
+                <div className="text-lg font-mono text-dark-50">
+                  {desktop
+                    ? (logStats.activity_events ?? 0).toLocaleString()
+                    : (logStats.requests_total?.toLocaleString() || 0)}
                 </div>
               </div>
               <div className="bg-dark-700 rounded-lg p-3">
-                <div className="text-xs text-dark-300">Status Codes</div>
+                <div className="text-xs text-dark-300">{desktop ? "Error Entries" : "5xx Errors"}</div>
+                <div className={`text-lg font-mono ${(desktop ? (logStats.error_events ?? 0) : (logStats.errors_5xx ?? 0)) > 0 ? "text-danger-400" : "text-rust-400"}`}>
+                  {desktop
+                    ? (logStats.error_events ?? 0).toLocaleString()
+                    : (logStats.errors_5xx?.toLocaleString() || 0)}
+                </div>
+              </div>
+              <div className="bg-dark-700 rounded-lg p-3">
+                <div className="text-xs text-dark-300">{desktop ? "Event Sources" : "Status Codes"}</div>
                 <div className="text-xs font-mono text-dark-100 mt-1 space-y-0.5">
-                  {logStats.status_breakdown && Object.entries(logStats.status_breakdown)
-                    .sort(([, a], [, b]) => (b as number) - (a as number))
-                    .slice(0, 5)
-                    .map(([code, count]) => (
-                      <div key={code} className="flex justify-between">
-                        <span className={code.startsWith("5") ? "text-danger-400" : code.startsWith("4") ? "text-warn-400" : "text-rust-400"}>
-                          {code}
-                        </span>
-                        <span>{(count as number).toLocaleString()}</span>
+                  {logStats.status_breakdown ? (
+                    Object.entries(logStats.status_breakdown)
+                      .sort(([, a], [, b]) => (b as number) - (a as number))
+                      .slice(0, 5)
+                      .map(([code, count]) => (
+                        <div key={code} className="flex justify-between">
+                          <span className={code.startsWith("5") ? "text-danger-400" : code.startsWith("4") ? "text-warn-400" : "text-rust-400"}>
+                            {code}
+                          </span>
+                          <span>{(count as number).toLocaleString()}</span>
+                        </div>
+                      ))
+                  ) : desktop ? (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-rust-400">activity</span>
+                        <span>{(logStats.activity_events ?? 0).toLocaleString()}</span>
                       </div>
-                    ))}
+                      <div className="flex justify-between">
+                        <span className={(logStats.error_events ?? 0) > 0 ? "text-danger-400" : "text-dark-300"}>errors</span>
+                        <span>{(logStats.error_events ?? 0).toLocaleString()}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <span className="text-dark-400">None</span>
+                  )}
                 </div>
               </div>
               <div className="bg-dark-700 rounded-lg p-3">
                 <div className="text-xs text-dark-300">Top URLs</div>
                 <div className="text-xs font-mono text-dark-100 mt-1 space-y-0.5 max-h-20 overflow-auto">
-                  {logStats.top_urls?.slice(0, 5).map((u, i) => (
-                    <div key={i} className="flex justify-between gap-2">
-                      <span className="truncate">{u.url}</span>
-                      <span className="shrink-0">{u.count}</span>
-                    </div>
-                  ))}
+                  {logStats.top_urls?.length ? (
+                    logStats.top_urls.slice(0, 5).map((u, i) => (
+                      <div key={i} className="flex justify-between gap-2">
+                        <span className="truncate">{u.url}</span>
+                        <span className="shrink-0">{u.count}</span>
+                      </div>
+                    ))
+                  ) : (
+                    <span className="text-dark-400">{desktop ? "Not tracked on Desktop" : "None"}</span>
+                  )}
                 </div>
               </div>
             </div>
@@ -912,10 +939,10 @@ function SiteLogsContent() {
                   </div>
                 </div>
               ))}
-              {logSizes.logrotate && (
+              {!desktop && logSizes.logrotate && (
                 <div className="text-xs text-rust-400 mt-2">Logrotate is configured for nginx</div>
               )}
-              {!logSizes.logrotate && (
+              {!desktop && !logSizes.logrotate && (
                 <div className="text-xs text-warn-400 mt-2">Logrotate not detected for nginx</div>
               )}
             </div>
