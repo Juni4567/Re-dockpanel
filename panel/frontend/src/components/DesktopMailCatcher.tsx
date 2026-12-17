@@ -427,7 +427,7 @@ export default function DesktopMailCatcher() {
                 }}
                 className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                   !domainFilter && listFilter === "all"
-                    ? "bg-rust-500/15 text-rust-200 border border-rust-500/25"
+                    ? "bg-rust-500/15 text-rust-400 border border-rust-500/25"
                     : "text-dark-200 hover:bg-dark-800/70 border border-transparent"
                 }`}
               >
@@ -439,7 +439,7 @@ export default function DesktopMailCatcher() {
                 onClick={() => setListFilter("unread")}
                 className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                   listFilter === "unread"
-                    ? "bg-rust-500/15 text-rust-200 border border-rust-500/25"
+                    ? "bg-rust-500/15 text-rust-400 border border-rust-500/25"
                     : "text-dark-200 hover:bg-dark-800/70 border border-transparent"
                 }`}
               >
@@ -455,7 +455,7 @@ export default function DesktopMailCatcher() {
                 onClick={() => setListFilter("attachments")}
                 className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                   listFilter === "attachments"
-                    ? "bg-rust-500/15 text-rust-200 border border-rust-500/25"
+                    ? "bg-rust-500/15 text-rust-400 border border-rust-500/25"
                     : "text-dark-200 hover:bg-dark-800/70 border border-transparent"
                 }`}
               >
@@ -480,7 +480,7 @@ export default function DesktopMailCatcher() {
                       onClick={() => selectDomainFolder(active ? "" : folder.domain)}
                       className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
                         active
-                          ? "bg-accent-500/15 text-accent-200 border border-accent-500/25"
+                          ? "bg-accent-500/15 text-accent-400 border border-accent-500/25"
                           : "text-dark-300 hover:bg-dark-800/70 hover:text-dark-100 border border-transparent"
                       }`}
                     >
@@ -573,7 +573,7 @@ export default function DesktopMailCatcher() {
                     type="button"
                     aria-label="Clear domain filter"
                     onClick={() => selectDomainFolder("")}
-                    className="hover:text-white ml-0.5"
+                    className="hover:text-dark-50 ml-0.5"
                   >
                     ×
                   </button>

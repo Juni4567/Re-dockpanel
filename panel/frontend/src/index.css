@@ -18,6 +18,7 @@
   --color-rust-900: #093117;
 
   /* Harmonized amber — matched to green at S:71 L:45 / S:81 L:60 */
+  --color-warn-300: #f3c66f;
   --color-warn-400: #ecaf46;
   --color-warn-500: #c48821;
   --color-warn-600: #a37019;
@@ -30,6 +31,7 @@
   --color-danger-500: #c42121;
   --color-danger-600: #a31b1b;
   --color-danger-700: #821515;
+  --color-danger-950: #2b0b0b;
 
   /* Interactive accent — buttons, links, focus rings */
   --color-accent-50:  #eef2ff;
@@ -42,12 +44,14 @@
   --color-accent-700: #4338ca;
   --color-accent-800: #3730a3;
   --color-accent-900: #312e81;
+  --color-accent-950: #1e1b4b;
 
   /* Dark surfaces — Zinc-tinted for depth and separation */
   --color-dark-950: #09090b;
   --color-dark-900: #111113;
   --color-dark-850: #141417;
   --color-dark-800: #18181b;
+  --color-dark-750: #1b2230;
   --color-dark-700: #27272a;
   --color-dark-600: #3f3f46;
   --color-dark-500: #52525b;
@@ -118,6 +122,7 @@ body {
   --color-dark-850: #0c1a31;
   --color-dark-800: #0f1f3a;
   --status-dot-glow-rgb: 59, 130, 246;
+  --color-dark-750: #142645;
   --color-dark-700: #182d50;
   --color-dark-600: #243d66;
   --color-dark-500: #3a5785;
@@ -150,6 +155,7 @@ body {
   --color-accent-700: #6d28d9;
   --color-accent-800: #5b21b6;
   --color-accent-900: #4c1d95;
+  --color-accent-950: #2e1065;
 
   /* Sans-serif typography */
   --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -189,6 +195,7 @@ body {
   --color-dark-850: #f2f5fa;
   --color-dark-800: #edf1f7;
   --status-dot-glow-rgb: 13, 121, 112;
+  --color-dark-750: #e5eaf2;
   --color-dark-700: #dce3ed;
   --color-dark-600: #c3cdd9;
   --color-dark-500: #8d9bb0;
@@ -225,9 +232,11 @@ body {
   --color-accent-700: #054c70;
   --color-accent-800: #04405e;
   --color-accent-900: #033249;
+  --color-accent-950: #e0f2fe;
 
   /* Adjusted status colors for light bg — 300 and 700 run DARKER than the
      steps they hover, for the same reason the rust and accent ramps do. */
+  --color-warn-300: #78350f;
   --color-warn-400: #a14a08;
   --color-warn-500: #b45309;
   --color-warn-600: #92400e;
@@ -237,6 +246,7 @@ body {
   --color-danger-500: #b91c1c;
   --color-danger-600: #991b1b;
   --color-danger-700: #661414;
+  --color-danger-950: #fee2e2;
 
   /* Sans-serif typography */
   --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -310,6 +320,7 @@ body {
   --color-dark-850: #221f1d;
   --color-dark-800: #292524;
   --status-dot-glow-rgb: 251, 146, 60;
+  --color-dark-750: #322d2b;
   --color-dark-700: #3b3533;
   --color-dark-600: #57534e;
   --color-dark-500: #78716c;
@@ -344,8 +355,10 @@ body {
   --color-accent-700: #be123c;
   --color-accent-800: #9f1239;
   --color-accent-900: #881337;
+  --color-accent-950: #4c0519;
 
   /* Warmer status colors */
+  --color-warn-300: #fcd34d;
   --color-warn-400: #fbbf24;
   --color-warn-500: #d4a017;
   --color-warn-600: #b08a12;
@@ -404,6 +417,7 @@ body {
   --dp-input-fg: #111827;
   --dp-input-border: #64748b;
   --status-dot-glow-rgb: 37, 99, 235;
+  --color-dark-750: #e9eff5;
   --color-dark-700: #e2e8f0;
   --color-dark-600: #cbd5e1;
   --color-dark-500: #94a3b8;
@@ -436,9 +450,11 @@ body {
   --color-accent-700: #1e40af;
   --color-accent-800: #1e3a8a;
   --color-accent-900: #172554;
+  --color-accent-950: #dbeafe;
 
   /* Adjusted status colors for light bg — 300 and 700 run DARKER than the
      steps they hover, for the same reason the rust and accent ramps do. */
+  --color-warn-300: #78350f;
   --color-warn-400: #a14a08;
   --color-warn-500: #b45309;
   --color-warn-600: #92400e;
@@ -448,6 +464,7 @@ body {
   --color-danger-500: #b91c1c;
   --color-danger-600: #991b1b;
   --color-danger-700: #661414;
+  --color-danger-950: #fee2e2;
 
   /* Inter font — clean SaaS look */
   --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -489,8 +506,8 @@ body {
   font-family: 'Inter', system-ui, -apple-system, sans-serif !important;
 }
 
-/* Softer borders */
-[data-theme="clean"] [class*="border-dark-"] {
+/* Softer borders (preserve form control --dp-input-border for 3:1+ contrast) */
+[data-theme="clean"] [class*="border-dark-"]:not(:is(input, select, textarea)) {
   border-color: #e2e8f0 !important;
 }
 
@@ -543,7 +560,7 @@ body {
 }
 
 /* Nexus: active nav item - blue tint instead of rust */
-[data-theme="clean"] aside a [class*="bg-rust-500\\/10"] {
+[data-theme="clean"] aside a[class*="bg-rust-500/10"] {
   background-color: rgba(37, 99, 235, 0.08) !important;
 }
 
@@ -620,8 +637,8 @@ body {
   box-shadow: none;
 }
 
-/* Round all bordered containers in content area */
-[data-theme="clean"] main [class*="border-dark-"] {
+/* Round full-bordered containers in content area (exclude dividers and form controls) */
+[data-theme="clean"] main [class*="border-dark-"]:not([class~="border-b"]):not([class~="border-t"]):not([class~="border-l"]):not([class~="border-r"]):not([class~="border-b-2"]):not(:is(input, select, textarea)) {
   border-radius: var(--radius-lg);
 }
 
@@ -664,7 +681,7 @@ body {
   color: #4b5563;
 }
 
-[data-theme="clean"] .dp-modal [class*="border-dark-"] {
+[data-theme="clean"] .dp-modal [class*="border-dark-"]:not(:is(input, select, textarea)) {
   border-color: #e5e7eb !important;
 }
 
@@ -784,36 +801,44 @@ body {
 
 /* Accent-tinted toggles — ensure readable in Nexus */
 [data-theme="clean"] [class*="bg-accent-500/15"],
-[data-theme="clean"] [class*="bg-accent-500/10"] {
+[data-theme="clean"] [class*="bg-accent-500/10"],
+[data-theme="clean"] [class*="bg-accent-600/20"] {
   background-color: rgba(37, 99, 235, 0.08) !important;
+}
+
+[data-theme="clean"] button[class*="bg-accent-600/20"] {
+  color: #1e40af !important;
 }
 
 [data-theme="clean"] [class*="text-accent-400"] {
   color: #2563eb !important;
 }
 
-/* Secondary/outline buttons */
+/* Secondary/outline buttons — preserve active/selected and brand-tinted backgrounds */
 [data-theme="clean"] button[class*="border-dark-"] {
   border-color: var(--color-dark-400) !important;
   border-radius: var(--radius-md) !important;
+}
+
+[data-theme="clean"] button[class*="border-dark-"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]) {
   background-color: #ffffff !important;
 }
 
-[data-theme="clean"] button[class*="border-dark-"]:hover {
+[data-theme="clean"] button[class*="border-dark-"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]):hover {
   border-color: #2563eb !important;
   background-color: #eff6ff !important;
 }
 
 /* Action bar buttons (Customize, Deploy App, etc.) */
-[data-theme="clean"] button[class*="bg-dark-700"],
-[data-theme="clean"] button[class*="bg-dark-800"] {
+[data-theme="clean"] button[class*="bg-dark-700"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]),
+[data-theme="clean"] button[class*="bg-dark-800"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]) {
   background-color: #ffffff !important;
   border: 1px solid var(--color-dark-400) !important;
   border-radius: var(--radius-md) !important;
 }
 
-[data-theme="clean"] button[class*="bg-dark-700"]:hover,
-[data-theme="clean"] button[class*="bg-dark-800"]:hover {
+[data-theme="clean"] button[class*="bg-dark-700"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]):hover,
+[data-theme="clean"] button[class*="bg-dark-800"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]):hover {
   background-color: #eff6ff !important;
   border-color: #2563eb !important;
 }
@@ -856,22 +881,22 @@ body {
 }
 
 /* Activity badges — softer */
-[data-theme="clean"] [class*="bg-danger-500\\/15"] {
+[data-theme="clean"] [class*="bg-danger-500/15"] {
   background-color: rgba(220, 38, 38, 0.08) !important;
 }
 
-[data-theme="clean"] [class*="bg-warn-500\\/15"] {
+[data-theme="clean"] [class*="bg-warn-500/15"] {
   background-color: rgba(217, 119, 6, 0.08) !important;
 }
 
 /* Sparkline chart containers — white bg */
 [data-theme="clean"] svg[class*="sparkline"],
-[data-theme="clean"] [class*="h-\\["] svg {
+[data-theme="clean"] [class*="h-["] svg {
   background-color: transparent !important;
 }
 
 /* "All Systems Operational" banner — softer indigo tint */
-[data-theme="clean"] [class*="bg-rust-500\\/5"] {
+[data-theme="clean"] [class*="bg-rust-500/5"] {
   background-color: rgba(37, 99, 235, 0.06) !important;
 }
 
@@ -930,6 +955,7 @@ body {
   --color-dark-850: #191f2a;  /* intermediate surface */
   --color-dark-800: #1c2333;  /* cards, panels (visibly lighter than bg) */
   --status-dot-glow-rgb: 59, 130, 246;
+  --color-dark-750: #252b37;  /* hover surface */
   --color-dark-700: #2d333b;  /* borders, dividers */
   --color-dark-600: #444c56;  /* subtle borders, separators */
   --color-dark-500: #636e7b;  /* muted text, placeholders */
@@ -962,6 +988,7 @@ body {
   --color-accent-700: #1d4ed8;
   --color-accent-800: #1e40af;
   --color-accent-900: #1e3a8a;
+  --color-accent-950: #172554;
 
   /* Status colors — the base ramp is tuned for terminal's #111113 and lands at
      4.14 on this theme's #1c2333 card, under AA on every text-danger-400 site. */
@@ -1015,8 +1042,8 @@ body {
   border-radius: var(--radius-lg);
 }
 
-/* Round all bordered containers in content area */
-[data-theme="clean-dark"] main [class*="border-dark-"] {
+/* Round full-bordered containers in content area (exclude dividers and form controls) */
+[data-theme="clean-dark"] main [class*="border-dark-"]:not([class~="border-b"]):not([class~="border-t"]):not([class~="border-l"]):not([class~="border-r"]):not([class~="border-b-2"]):not(:is(input, select, textarea)) {
   border-radius: var(--radius-lg);
 }
 
@@ -1222,13 +1249,60 @@ body {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
+/* Light theme overrides — readable status text & soft surfaces for dark-only stock utilities */
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-emerald-200"]:not([class*="hover:text-emerald-200"]),
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-emerald-300"]:not([class*="hover:text-emerald-300"]),
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-emerald-400"]:not([class*="hover:text-emerald-400"]) {
+  color: #047857 !important;
+}
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="hover:text-emerald-300"]:hover {
+  color: #065f46 !important;
+}
+
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-amber-100"]:not([class*="hover:text-amber-100"]),
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-amber-200"]:not([class*="hover:text-amber-200"]),
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-amber-300"]:not([class*="hover:text-amber-300"]),
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-amber-400"]:not([class*="hover:text-amber-400"]) {
+  color: #92400e !important;
+}
+
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-red-300"]:not([class*="hover:text-red-300"]),
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-red-400"]:not([class*="hover:text-red-400"]) {
+  color: #b91c1c !important;
+}
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="hover:text-red-300"]:hover {
+  color: #991b1b !important;
+}
+
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-blue-200"]:not([class*="hover:text-blue-200"]),
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="text-blue-300"]:not([class*="hover:text-blue-300"]) {
+  color: #1d4ed8 !important;
+}
+
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="bg-red-950"]:not([class*="hover:bg-red-950"]) {
+  background-color: rgba(220, 38, 38, 0.08) !important;
+}
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="hover:bg-red-950"]:hover {
+  background-color: rgba(220, 38, 38, 0.1) !important;
+}
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="border-red-800"] {
+  border-color: rgba(220, 38, 38, 0.3) !important;
+}
+
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="bg-emerald-950"]:not([class*="hover:bg-emerald-950"]) {
+  background-color: rgba(5, 150, 105, 0.08) !important;
+}
+:is([data-theme="arctic"], [data-theme="clean"]) [class*="border-emerald-800"] {
+  border-color: rgba(5, 150, 105, 0.3) !important;
+}
+
 
 /* ═══════════════════════════════════════════════════════
    SHARED RULES — form elements, scrollbar, focus, etc.
    ═══════════════════════════════════════════════════════ */
 
 /* Form elements — driven by CSS custom properties inside @layer base so Tailwind
-   utilities like bg-transparent or per-modal overrides work cleanly without !important wars.
+   utilities like bg-transparent, py-1.5, rounded-r-lg, or per-modal overrides work cleanly without !important wars.
    Resting border uses dark-400 so every field clears the 3.0 WCAG non-text contrast floor. */
 @layer base {
   :root {
@@ -1245,37 +1319,49 @@ body {
     color: var(--dp-input-fg);
     border-color: var(--dp-input-border);
   }
-}
 
-/* Native select */
-select {
-  appearance: none;
-  background-color: var(--dp-input-bg);
-  border: 1px solid var(--dp-input-border);
-  border-radius: var(--radius-md);
-  padding: 0.625rem 2.5rem 0.625rem 0.75rem;
-  color: var(--dp-input-fg);
-  font-size: 0.875rem;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%2371717a' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
-  background-position: right 0.5rem center;
-  background-repeat: no-repeat;
-  background-size: 1.5em 1.5em;
-}
+  /* Native select */
+  select {
+    appearance: none;
+    background-color: var(--dp-input-bg);
+    border: 1px solid var(--dp-input-border);
+    border-radius: var(--radius-md);
+    padding: 0.625rem 2.5rem 0.625rem 0.75rem;
+    color: var(--dp-input-fg);
+    font-size: 0.875rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%2371717a' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
+    background-position: right 0.5rem center;
+    background-repeat: no-repeat;
+    background-size: 1.5em 1.5em;
+  }
 
-select:focus {
-  outline: none;
-  border-color: var(--color-dark-400);
-}
+  select:focus {
+    outline: none;
+    border-color: var(--color-dark-400);
+  }
 
-input::placeholder,
-textarea::placeholder {
-  color: var(--color-dark-300);
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-dark-300);
+  }
 }
 
 /* Sidebar scroll fade — hints that more items exist below the fold */
 .sidebar-scroll-fade {
   mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent 100%);
+}
+
+/* Hide scrollbars while preserving scrollability */
+.scrollbar-none,
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.scrollbar-none::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Scrollbar */

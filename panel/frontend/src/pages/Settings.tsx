@@ -950,9 +950,9 @@ export default function Settings() {
             <div className="bg-blue-500/5 border border-blue-500/20 rounded-lg p-4 text-xs space-y-1.5 text-blue-200/90">
               <p className="font-medium text-blue-300">How to attach a custom domain:</p>
               <ol className="list-decimal list-inside space-y-1 text-dark-200">
-                <li>Create an <span className="font-mono text-blue-300 font-semibold">A</span> DNS record pointing your domain (e.g., <span className="font-mono text-white">panel.yourdomain.com</span>) to server IP <span className="font-mono text-rust-400 font-semibold">{panelDomainData?.public_ip || window.location.hostname}</span>.</li>
+                <li>Create an <span className="font-mono text-blue-300 font-semibold">A</span> DNS record pointing your domain (e.g., <span className="font-mono text-dark-50">panel.yourdomain.com</span>) to server IP <span className="font-mono text-rust-400 font-semibold">{panelDomainData?.public_ip || window.location.hostname}</span>.</li>
                 <li>Ensure ports 80 and 443 are open and reachable from the internet.</li>
-                <li>Enter the domain name below and click <span className="font-medium text-white">Configure Domain & Issue SSL</span>. DockPanel will automatically set up Nginx and generate trusted Let's Encrypt SSL certificates.</li>
+                <li>Enter the domain name below and click <span className="font-medium text-dark-50">Configure Domain & Issue SSL</span>. DockPanel will automatically set up Nginx and generate trusted Let's Encrypt SSL certificates.</li>
               </ol>
             </div>
 

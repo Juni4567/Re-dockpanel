@@ -263,7 +263,7 @@ export default function DirectoryDbSelector({
                 type="button"
                 disabled={disabled || scanning}
                 onClick={() => runScan({ pick: true })}
-                className="px-2.5 py-1 rounded bg-accent-600/20 hover:bg-accent-600/30 border border-accent-500/40 text-[11px] text-accent-200 font-medium transition-colors disabled:opacity-50"
+                className="px-2.5 py-1 rounded bg-accent-600/20 hover:bg-accent-600/30 border border-accent-500/40 text-[11px] text-accent-400 font-medium transition-colors disabled:opacity-50"
               >
                 {scanning ? "Scanning..." : "Browse Folder..."}
               </button>

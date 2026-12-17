@@ -1541,7 +1541,7 @@ export default function Sites() {
                   <div
                     className={`mt-2 px-3 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 ${
                       folderInspection.is_wordpress
-                        ? "bg-accent-950/30 border-accent-700/50 text-accent-200"
+                        ? "bg-accent-950/30 border-accent-700/50 text-accent-400"
                         : folderInspection.is_empty
                         ? "bg-dark-800 border-dark-600 text-dark-200"
                         : folderInspection.detected_type === "invalid"
