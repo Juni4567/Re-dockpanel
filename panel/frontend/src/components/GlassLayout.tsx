@@ -136,8 +136,11 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
         />
       )}
 
-      {/* Non-expanding collapsed-rail spacer so hovering the overlay never reflows <main> */}
-      <div className="hidden md:block md:w-16 shrink-0" aria-hidden="true" />
+      {/* Rail spacer matching pinned width so hover-only overlay expansion never reflows <main> */}
+      <div
+        className={`hidden md:block ${pinned ? "md:w-56" : "md:w-16"} shrink-0 transition-all duration-200 ease-in-out`}
+        aria-hidden="true"
+      />
 
       <aside
         onMouseEnter={() => setHovered(true)}
@@ -150,7 +153,7 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
           "transition-all duration-200 ease-in-out overflow-hidden",
           expanded ? "md:w-56 md:shadow-2xl" : "md:w-16",
           sidebarOpen ? "w-56 translate-x-0" : "-translate-x-full",
-          "md:fixed md:inset-y-0 md:left-0 md:translate-x-0",
+          "md:translate-x-0",
         ].join(" ")}
       >
         {/* Logo + pin/close */}

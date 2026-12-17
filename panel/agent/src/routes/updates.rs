@@ -392,16 +392,12 @@ async fn update_count() -> Json<UpdateCount> {
                     let security = if total == 0 {
                         0
                     } else {
-                        let sec_output = tokio::time::timeout(
-                            Duration::from_secs(60),
-                            safe_command(b)
-                                .args(["updateinfo", "list", "--security", "--available", "-q"])
-                                .kill_on_drop(true)
-                                .output(),
-                        )
-                        .await;
-                        match sec_output {
-                            Ok(Ok(output)) if output.status.success() => {
+                        match safe_command_unsandboxed(b, &[])
+                            .args(["updateinfo", "list", "--security", "--available", "-q"])
+                            .output_with_timeout(Duration::from_secs(60))
+                            .await
+                        {
+                            Ok(output) if output.status.success() => {
                                 let sec_stdout = String::from_utf8_lossy(&output.stdout);
                                 parse_rpm_security_update_count(&sec_stdout).min(total)
                             }

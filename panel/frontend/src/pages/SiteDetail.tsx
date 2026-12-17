@@ -1939,7 +1939,10 @@ export default function SiteDetail() {
                       <span className="w-2 h-2 rounded-full bg-warn-400 animate-pulse" />
                       Restarting / {appStatus.sub_state}
                     </span>
-                  ) : appStatus?.active_state === "failed" ? (
+                  ) : appStatus?.active_state === "failed" ||
+                    (appStatus?.sub_state === "exited" &&
+                      appStatus?.exit_code != null &&
+                      appStatus.exit_code !== 0) ? (
                     <span className="flex items-center gap-1.5 text-xs text-danger-400 font-medium font-mono">
                       <span className="w-2 h-2 rounded-full bg-danger-400" />
                       Failed / Crashed (exit code: {appStatus.exit_code ?? 1})

@@ -832,6 +832,12 @@ pub fn parse_sftp_ls_output(stdout: &str) -> Vec<String> {
     files
 }
 
+/// Reject OpenSSH `sftp -b` glob metacharacters (`*`, `?`, `[`, `]`) and `\`
+/// so a crafted remote filename cannot expand `-rm` or inject escapes.
+fn has_sftp_glob_metachar(name: &str) -> bool {
+    name.chars().any(|c| matches!(c, '*' | '?' | '[' | ']' | '\\'))
+}
+
 /// Match S3's exact backup filename filter for `domain`: a plain basename
 /// starting with `{domain}-` and ending with `.tar.gz`.
 pub fn is_domain_backup_file(filename: &str, domain: &str) -> bool {
@@ -842,6 +848,7 @@ pub fn is_domain_backup_file(filename: &str, domain: &str) -> bool {
     !filename.contains('/')
         && !filename.contains('\n')
         && !filename.contains('\r')
+        && !has_sftp_glob_metachar(filename)
         && filename.starts_with(&prefix)
         && filename.ends_with(".tar.gz")
 }
@@ -895,6 +902,20 @@ pub async fn list_sftp(
     Ok(parse_sftp_ls_output(&stdout))
 }
 
+/// Validate a remote basename before passing it to `sftp -b`'s `-rm`.
+fn validate_sftp_delete_filename(name: &str) -> Result<(), String> {
+    reject_unquotable_path(name)?;
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || has_sftp_glob_metachar(name)
+    {
+        return Err(format!("Invalid remote filename for deletion: {name}"));
+    }
+    Ok(())
+}
+
 /// Delete `filenames` inside `remote_dir` via `sftp -b <batch_file>` using `-rm`.
 pub async fn delete_sftp(
     host: &str,
@@ -911,10 +932,7 @@ pub async fn delete_sftp(
     }
 
     for name in filenames {
-        reject_unquotable_path(name)?;
-        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-            return Err(format!("Invalid remote filename for deletion: {name}"));
-        }
+        validate_sftp_delete_filename(name)?;
     }
 
     let mut script = String::new();
@@ -1117,6 +1135,28 @@ foo.com-2026-01.tar.gz\r\n\
             ]
         );
         assert!(select_files_to_prune(&files, "", 0).is_empty());
+    }
+
+    #[test]
+    fn rejects_sftp_glob_metacharacters_and_backslashes_in_prune_and_delete() {
+        let adversarial = vec![
+            "foo.com-*.tar.gz".to_string(),
+            "foo.com-?.tar.gz".to_string(),
+            "foo.com-[0].tar.gz".to_string(),
+            r"foo.com-a\b.tar.gz".to_string(),
+        ];
+        for name in &adversarial {
+            assert!(
+                !is_domain_backup_file(name, "foo.com"),
+                "is_domain_backup_file must reject {name}"
+            );
+            assert!(
+                validate_sftp_delete_filename(name).is_err(),
+                "delete_sftp validator must reject {name}"
+            );
+        }
+        assert!(select_files_to_prune(&adversarial, "foo.com", 0).is_empty());
+        assert!(validate_sftp_delete_filename("foo.com-2026-01.tar.gz").is_ok());
     }
 
     #[test]

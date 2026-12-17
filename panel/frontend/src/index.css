@@ -824,7 +824,7 @@ body {
   background-color: #ffffff !important;
 }
 
-[data-theme="clean"] button[class*="border-dark-"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]):hover {
+[data-theme="clean"] button[class*="border-dark-"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]):not([class*="hover:bg-red-"]):not([class*="hover:bg-danger-"]):hover {
   border-color: #2563eb !important;
   background-color: #eff6ff !important;
 }
@@ -837,8 +837,8 @@ body {
   border-radius: var(--radius-md) !important;
 }
 
-[data-theme="clean"] button[class*="bg-dark-700"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]):hover,
-[data-theme="clean"] button[class*="bg-dark-800"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]):hover {
+[data-theme="clean"] button[class*="bg-dark-700"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]):not([class*="hover:bg-red-"]):not([class*="hover:bg-danger-"]):hover,
+[data-theme="clean"] button[class*="bg-dark-800"]:not([aria-pressed="true"]):not([aria-selected="true"]):not([class*="bg-rust-"]):not([class*="bg-accent-"]):not([class*="hover:bg-red-"]):not([class*="hover:bg-danger-"]):hover {
   background-color: #eff6ff !important;
   border-color: #2563eb !important;
 }

@@ -339,6 +339,9 @@ fn read_der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 fn parse_asn1_time(tag: u8, bytes: &[u8]) -> Option<chrono::DateTime<chrono::Utc>> {
     let s = std::str::from_utf8(bytes).ok()?;
     let trimmed = s.strip_suffix('Z')?;
+    if !trimmed.is_ascii() {
+        return None;
+    }
     let (year, rest) = match tag {
         0x17 => {
             // UTCTime: YYMMDDHHMMSS or YYMMDDHHMM
@@ -463,5 +466,14 @@ mod tests {
 
         let parsed = parse_x509_not_after_der(&cert).expect("parse notAfter");
         assert_eq!(parsed.format("%Y-%m-%d %H:%M:%S").to_string(), "2030-06-15 12:00:00");
+    }
+
+    #[test]
+    fn test_parse_asn1_time_rejects_multibyte_utf8_without_panic() {
+        // Multi-byte UTF-8 bytes whose byte length matches UTCTime/GeneralizedTime
+        // and where byte slicing at index 2 or 4 would cross a char boundary.
+        assert_eq!(parse_asn1_time(0x17, b"2\xc3\xa90101000Z"), None);
+        assert_eq!(parse_asn1_time(0x17, b"\xc3\xa901010000Z"), None);
+        assert_eq!(parse_asn1_time(0x18, b"203\xc3\xa90101000Z"), None);
     }
 }

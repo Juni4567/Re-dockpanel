@@ -1204,6 +1204,16 @@ async fn sync_mail_tls_sni(domains: &[SyncDomain]) {
 
     // Update or clean up Postfix SNI map (Postfix >= 3.4)
     if sni_entries.is_empty() {
+        if let Err(e) = run_checked_command(
+            "postconf",
+            &["-X", "tls_server_sni_maps"],
+            "postconf -X tls_server_sni_maps",
+        )
+        .await
+        {
+            tracing::warn!("{e}");
+            return;
+        }
         for path in [
             POSTFIX_SNI_MAPS,
             "/etc/postfix/sni_maps.db",
@@ -1214,15 +1224,6 @@ async fn sync_mail_tls_sni(domains: &[SyncDomain]) {
                     tracing::warn!("Could not remove stale Postfix SNI file {path}: {e}");
                 }
             }
-        }
-        if let Err(e) = run_checked_command(
-            "postconf",
-            &["-X", "tls_server_sni_maps"],
-            "postconf -X tls_server_sni_maps",
-        )
-        .await
-        {
-            tracing::warn!("{e}");
         }
         return;
     }

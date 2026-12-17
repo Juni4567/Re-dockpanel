@@ -60,6 +60,7 @@ export default function CommandPalette() {
   const [liveSites, setLiveSites] = useState<LiveSiteItem[]>([]);
   const [liveDatabases, setLiveDatabases] = useState<LiveDbItem[]>([]);
   const cacheRef = useRef<LiveCache | null>(null);
+  const lastServerIdRef = useRef<string | null | undefined>(undefined);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -113,9 +114,18 @@ export default function CommandPalette() {
 
   // Fetch live sites & databases when opened, with a 30s cache per server.
   useEffect(() => {
+    const currentServerId = activeServerId ?? null;
+    if (lastServerIdRef.current !== currentServerId) {
+      lastServerIdRef.current = currentServerId;
+      setLiveSites((prev) => (prev.length === 0 ? prev : []));
+      setLiveDatabases((prev) => (prev.length === 0 ? prev : []));
+      if (cacheRef.current && cacheRef.current.serverId !== currentServerId) {
+        cacheRef.current = null;
+      }
+    }
+
     if (!open) return;
 
-    const currentServerId = activeServerId ?? null;
     const cached = cacheRef.current;
     if (
       cached &&
@@ -125,11 +135,6 @@ export default function CommandPalette() {
       setLiveSites(cached.sites);
       setLiveDatabases(cached.databases);
       return;
-    }
-
-    if (cached && cached.serverId !== currentServerId) {
-      setLiveSites([]);
-      setLiveDatabases([]);
     }
 
     const controller = new AbortController();
