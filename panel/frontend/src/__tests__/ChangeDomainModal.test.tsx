@@ -155,6 +155,24 @@ describe("ChangeDomainModal", () => {
     expect(byKey.get("vscode")?.active).toBe(true);
     expect(byKey.get("tunnel")?.active).toBe(true);
     expect(byKey.get("bg_processes")?.detail).toContain("1 running");
+
+    const cloudChecklist = buildImpactChecklist(
+      {
+        ...preflight,
+        impacts: {
+          has_waf_modsec: true,
+          has_redirects: true,
+          has_wp_hardening: true,
+          has_fastcgi_cache: true,
+        },
+      },
+      false
+    );
+    const cloudByKey = new Map(cloudChecklist.map((c) => [c.key, c]));
+    expect(cloudByKey.get("waf_modsec")?.active).toBe(true);
+    expect(cloudByKey.get("redirects")?.active).toBe(true);
+    expect(cloudByKey.get("wp_hardening")?.active).toBe(true);
+    expect(cloudByKey.get("fastcgi_cache")?.active).toBe(true);
   });
 
   it("extracts Desktop rollback_errors and Cloud rollback_error details from ApiError", () => {

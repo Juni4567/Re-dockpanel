@@ -935,6 +935,29 @@ fn rename_err(status: StatusCode, msg: String, rolled_back: bool) -> (StatusCode
     )
 }
 
+/// Validate an optional custom document root path supplied to rename/preflight.
+fn validate_rename_root_path(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() || trimmed == "/var/www" {
+        return Ok(None);
+    }
+    if trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control())
+        || !trimmed.starts_with('/')
+    {
+        return Err("Invalid custom root_path".to_string());
+    }
+    let clean = trimmed.trim_end_matches('/');
+    if clean.is_empty() {
+        return Err("Invalid custom root_path".to_string());
+    }
+    Ok(Some(clean.to_string()))
+}
+
 /// POST /nginx/sites/{domain}/rename-preflight — Validate rename preconditions and detect impacts.
 async fn preflight_site_rename(
     Path(old_domain): Path<String>,
@@ -960,10 +983,26 @@ async fn preflight_site_rename(
         blockers.push("New domain is the same as current domain".to_string());
     }
 
+    let raw_root_path = body
+        .get("root_path")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            body.get("site_config")
+                .and_then(|c| c.get("root"))
+                .and_then(|v| v.as_str())
+        });
+    let validated_custom_root = match validate_rename_root_path(raw_root_path) {
+        Ok(r) => r,
+        Err(msg) => {
+            blockers.push(msg);
+            None
+        }
+    };
+
     let move_directory = body
         .get("move_directory")
         .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+        .unwrap_or(validated_custom_root.is_none());
 
     let (old_conf, old_parked) = services::nginx::vhost_paths(&old_domain);
     let old_conf_exists = std::path::Path::new(&old_conf).exists();
@@ -974,6 +1013,11 @@ async fn preflight_site_rename(
 
     let old_dir = format!("/var/www/{old_domain}");
     let new_dir = format!("/var/www/{new_domain}");
+    let effective_root = if !move_directory {
+        validated_custom_root.as_deref().unwrap_or(&old_dir)
+    } else {
+        old_dir.as_str()
+    };
     if move_directory && !new_domain.is_empty() && std::path::Path::new(&new_dir).exists() {
         blockers.push(format!("Target directory {new_dir} already exists"));
     }
@@ -1021,9 +1065,9 @@ async fn preflight_site_rename(
             || services::sftp_accounts::find_owned_uid(&old_domain).is_some();
     let has_wp_auto_update_cron = services::wordpress::has_auto_update_cron(&old_domain).await;
 
-    let wp_detected = services::wordpress::wp_config_path_in_dir(&old_dir).is_some();
-    let is_multisite = services::wordpress::is_multisite_in_dir(&old_dir);
-    let env_detected = services::wordpress::env_path_in_dir(&old_dir).is_some();
+    let wp_detected = services::wordpress::wp_config_path_in_dir(effective_root).is_some();
+    let is_multisite = services::wordpress::is_multisite_in_dir(effective_root);
+    let env_detected = services::wordpress::env_path_in_dir(effective_root).is_some();
 
     if is_multisite {
         warnings.push(
@@ -1090,11 +1134,13 @@ async fn rename_site(
         ));
     }
 
-    let new_domain = body
+    let new_domain_owned = body
         .get("new_domain")
         .and_then(|v| v.as_str())
         .unwrap_or("")
-        .trim();
+        .trim()
+        .to_ascii_lowercase();
+    let new_domain = new_domain_owned.as_str();
 
     if !is_valid_domain(new_domain) {
         return Err(rename_err(
@@ -1124,11 +1170,13 @@ async fn rename_site(
         _ => None,
     };
 
-    let custom_root_passed = site_config
-        .as_ref()
-        .and_then(|c| c.root.as_deref())
-        .map(|r| !r.trim().is_empty() && r.trim() != "/var/www")
-        .unwrap_or(false);
+    let raw_custom_root = body
+        .get("root_path")
+        .and_then(|v| v.as_str())
+        .or_else(|| site_config.as_ref().and_then(|c| c.root.as_deref()));
+    let validated_custom_root = validate_rename_root_path(raw_custom_root)
+        .map_err(|msg| rename_err(StatusCode::BAD_REQUEST, msg, false))?;
+    let custom_root_passed = validated_custom_root.is_some();
     let move_directory = body
         .get("move_directory")
         .and_then(|v| v.as_bool())
@@ -1260,7 +1308,21 @@ async fn rename_site(
             } else {
                 rb.ssl_copied = true;
             }
-        } else if std::fs::rename(&rb.old_ssl, &rb.new_ssl).is_ok() {
+        } else if std::path::Path::new(&rb.new_ssl).exists() {
+            let warn_msg = format!(
+                "Target SSL directory {} already exists; kept existing certificate directory instead of moving {}",
+                rb.new_ssl, rb.old_ssl
+            );
+            tracing::warn!("{warn_msg}");
+            warnings.push(warn_msg);
+        } else if let Err(e) = std::fs::rename(&rb.old_ssl, &rb.new_ssl) {
+            let warn_msg = format!(
+                "Could not move SSL directory {} to {}: {e}",
+                rb.old_ssl, rb.new_ssl
+            );
+            tracing::warn!("{warn_msg}");
+            warnings.push(warn_msg);
+        } else {
             rb.ssl_moved = true;
         }
     }
@@ -1768,14 +1830,22 @@ async fn rename_site(
 
     // Post-commit optional WordPress / .env URL rewrite.
     if rewrite_urls {
-        let active_dir = if rb.dir_moved { &new_dir } else { &old_dir };
+        let active_dir = if rb.dir_moved {
+            new_dir.clone()
+        } else if !move_directory {
+            validated_custom_root
+                .clone()
+                .unwrap_or_else(|| old_dir.clone())
+        } else {
+            old_dir.clone()
+        };
         let content_domain = if rb.dir_moved {
             new_domain
         } else {
             &old_domain
         };
         let rewrite_res = services::wordpress::rewrite_urls_for_rename(
-            active_dir,
+            &active_dir,
             content_domain,
             &old_domain,
             new_domain,
@@ -3690,5 +3760,20 @@ mod traffic_delta_tests {
             TrafficDeltaQuery { last_inode: None, last_size: None }.as_pair(),
             None
         );
+    }
+
+    #[test]
+    fn validate_rename_root_path_accepts_clean_custom_and_rejects_traversal() {
+        assert_eq!(validate_rename_root_path(None), Ok(None));
+        assert_eq!(validate_rename_root_path(Some("   ")), Ok(None));
+        assert_eq!(validate_rename_root_path(Some("/var/www")), Ok(None));
+        assert_eq!(
+            validate_rename_root_path(Some("/var/www/custom-site/public/")),
+            Ok(Some("/var/www/custom-site/public".to_string()))
+        );
+        assert!(validate_rename_root_path(Some("/var/www/../etc")).is_err());
+        assert!(validate_rename_root_path(Some("/var/www/site\0")).is_err());
+        assert!(validate_rename_root_path(Some("relative/path")).is_err());
+        assert!(validate_rename_root_path(Some("/")).is_err());
     }
 }

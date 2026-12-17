@@ -1736,7 +1736,7 @@ where
         return Ok(format!("PHP {clean} installed/updated to latest Windows build"));
     }
 
-    let format_dl = |name: &str, p: crate::downloads::DownloadProgress| -> String {
+    let format_dl = |name: &str, p: &crate::downloads::DownloadProgress| -> String {
         match p.total_bytes.filter(|t| *t > 0) {
             Some(tot) => format!(
                 "Downloading {name}: {} / {} ({}%)",
@@ -1779,7 +1779,7 @@ where
                 checksum,
                 SmokeCheck::PhpOrPhar { min_bytes: 1_000_000 },
                 cancel_flag,
-                |p| on_progress("download", &format_dl("WP-CLI", p), "in_progress", p.percent),
+                |p| on_progress("download", &format_dl("WP-CLI", &p), "in_progress", p.percent),
             )
             .await?;
             on_progress("download", "WP-CLI verified and installed", "done", Some(100));
@@ -1790,7 +1790,7 @@ where
             crate::frameworks::ensure_composer_phar_with_progress(
                 force,
                 cancel_flag,
-                |p| on_progress("download", &format_dl("Composer", p), "in_progress", p.percent),
+                |p| on_progress("download", &format_dl("Composer", &p), "in_progress", p.percent),
             )
             .await?;
             on_progress("download", "Composer verified and installed", "done", Some(100));
@@ -1811,7 +1811,7 @@ where
                 ExpectedChecksum::None,
                 SmokeCheck::PhpOrPhar { min_bytes: 100_000 },
                 cancel_flag,
-                |p| on_progress("download", &format_dl("Adminer", p), "in_progress", p.percent),
+                |p| on_progress("download", &format_dl("Adminer", &p), "in_progress", p.percent),
             )
             .await?;
             on_progress("download", "Adminer verified and installed", "done", Some(100));
@@ -1825,7 +1825,7 @@ where
                 &php_exe,
                 force,
                 cancel_flag,
-                |p| on_progress("download", &format_dl("Xdebug", p), "in_progress", p.percent),
+                |p| on_progress("download", &format_dl("Xdebug", &p), "in_progress", p.percent),
             )
             .await?;
             on_progress("download", "Xdebug DLL verified and installed", "done", Some(100));
@@ -1868,7 +1868,7 @@ where
                 checksum,
                 SmokeCheck::PeExe { min_bytes: 5 * 1024 * 1024 },
                 cancel_flag,
-                |p| on_progress("download", &format_dl("cloudflared", p), "in_progress", p.percent),
+                |p| on_progress("download", &format_dl("cloudflared", &p), "in_progress", p.percent),
             )
             .await
             {
@@ -1916,7 +1916,7 @@ where
                 ExpectedChecksum::None,
                 SmokeCheck::PeExe { min_bytes: 500_000 },
                 cancel_flag,
-                |p| on_progress("download", &format_dl("mkcert", p), "in_progress", p.percent),
+                |p| on_progress("download", &format_dl("mkcert", &p), "in_progress", p.percent),
             )
             .await?;
             on_progress("download", "mkcert verified and installed", "done", Some(100));

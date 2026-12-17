@@ -23,6 +23,8 @@ export interface RenamePreflightImpacts {
   cdn_zones_count?: number;
   has_waf_modsec?: boolean;
   has_redirects?: boolean;
+  has_wp_hardening?: boolean;
+  has_fastcgi_cache?: boolean;
   has_systemd_unit?: boolean;
   has_sftp_chroot?: boolean;
   has_wp_auto_update_cron?: boolean;
@@ -314,6 +316,42 @@ export function buildImpactChecklist(
       key: "tunnel",
       label: "Active tunnel",
       detail: "Quick tunnel will be stopped during rename",
+      active: true,
+    });
+  }
+
+  if (imp.has_waf_modsec) {
+    items.push({
+      key: "waf_modsec",
+      label: "WAF (ModSecurity)",
+      detail: "Per-site ModSecurity config migrated",
+      active: true,
+    });
+  }
+
+  if (imp.has_redirects) {
+    items.push({
+      key: "redirects",
+      label: "Redirect rules",
+      detail: "Nginx redirect config migrated",
+      active: true,
+    });
+  }
+
+  if (imp.has_wp_hardening) {
+    items.push({
+      key: "wp_hardening",
+      label: "WP Hardening",
+      detail: "WordPress hardening config migrated",
+      active: true,
+    });
+  }
+
+  if (imp.has_fastcgi_cache) {
+    items.push({
+      key: "fastcgi_cache",
+      label: "FastCGI cache",
+      detail: "Nginx FastCGI cache directory migrated",
       active: true,
     });
   }

@@ -4498,6 +4498,8 @@ struct RenamePreflightImpacts {
     has_password_protection: bool,
     has_waf_modsec: bool,
     has_redirects: bool,
+    has_wp_hardening: bool,
+    has_fastcgi_cache: bool,
     has_systemd_unit: bool,
     has_sftp_chroot: bool,
     has_wp_auto_update_cron: bool,
@@ -4505,6 +4507,42 @@ struct RenamePreflightImpacts {
     monitors_with_custom_paths: i64,
     ssl_challenge: Option<String>,
     ssl_cert_subject: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AgentPreflightImpacts {
+    wordpress_detected: bool,
+    is_multisite: bool,
+    env_file_detected: bool,
+    has_wp_hardening: bool,
+    has_modsecurity: bool,
+    has_fastcgi_cache: bool,
+    has_password_protection: bool,
+    has_redirects: bool,
+    has_app_service: bool,
+    has_sftp_jail: bool,
+    has_wp_auto_update_cron: bool,
+}
+
+fn parse_agent_preflight_impacts(imp: Option<&serde_json::Value>) -> AgentPreflightImpacts {
+    let flag = |key: &str| {
+        imp.and_then(|o| o.get(key))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+    };
+    AgentPreflightImpacts {
+        wordpress_detected: flag("wordpress_detected"),
+        is_multisite: flag("is_multisite"),
+        env_file_detected: flag("env_file_detected"),
+        has_wp_hardening: flag("has_wp_hardening"),
+        has_modsecurity: flag("has_modsecurity"),
+        has_fastcgi_cache: flag("has_fastcgi_cache"),
+        has_password_protection: flag("has_password_protection"),
+        has_redirects: flag("has_redirects"),
+        has_app_service: flag("has_app_service"),
+        has_sftp_jail: flag("has_sftp_jail"),
+        has_wp_auto_update_cron: flag("has_wp_auto_update_cron"),
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -4830,7 +4868,7 @@ pub async fn rename_domain(
                     "move_directory": move_directory,
                     "site_config": rollback_config,
                     "add_old_domain_redirect": false,
-                    "rewrite_urls": false,
+                    "rewrite_urls": rewrite_urls,
                 })),
                 240,
             )
@@ -4843,6 +4881,11 @@ pub async fn rename_domain(
                     "done",
                     format!("Rolled back server artifacts from {new_domain} to {old_domain}"),
                 );
+                if rewrite_urls {
+                    let url_warn = "Database commit failed; URL rewrites were reversed — verify WordPress/app URLs if mixed strings existed.";
+                    warnings.push(url_warn.to_string());
+                    push_step(&mut steps, "rollback_urls", "warn", url_warn);
+                }
                 (true, None)
             }
             Err(rb_e) => {
@@ -4860,6 +4903,7 @@ pub async fn rename_domain(
                 "error": format!("Database update failed after rename: {db_err}"),
                 "rolled_back": rolled_back,
                 "rollback_error": rollback_error,
+                "warnings": warnings,
                 "steps": steps,
             })),
         ));
@@ -5309,6 +5353,8 @@ pub async fn rename_domain_preflight(
     let mut has_password_protection = false;
     let mut has_waf_modsec = false;
     let mut has_redirects = false;
+    let mut has_wp_hardening = false;
+    let mut has_fastcgi_cache = false;
     let mut has_systemd_unit = false;
     let mut has_sftp_chroot = site.sftp_enabled;
     let mut has_wp_auto_update_cron = false;
@@ -5320,6 +5366,7 @@ pub async fn rename_domain_preflight(
                 Some(serde_json::json!({
                     "new_domain": normalized_domain,
                     "move_directory": move_directory,
+                    "root_path": site.root_path,
                 })),
             )
             .await
@@ -5343,44 +5390,18 @@ pub async fn rename_domain_preflight(
                         }
                     }
                 }
-                let imp = v.get("impacts");
-                wordpress_detected = imp
-                    .and_then(|o| o.get("wordpress_detected"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
-                is_multisite = imp
-                    .and_then(|o| o.get("is_multisite"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
-                env_file_detected = imp
-                    .and_then(|o| o.get("env_file_detected"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
-                has_password_protection = imp
-                    .and_then(|o| o.get("auth_protected"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
-                has_waf_modsec = imp
-                    .and_then(|o| o.get("modsecurity"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
-                has_redirects = imp
-                    .and_then(|o| o.get("redirects"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
-                has_systemd_unit = imp
-                    .and_then(|o| o.get("systemd_unit"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
-                has_sftp_chroot = has_sftp_chroot
-                    || imp
-                        .and_then(|o| o.get("sftp_chroot"))
-                        .and_then(|b| b.as_bool())
-                        .unwrap_or(false);
-                has_wp_auto_update_cron = imp
-                    .and_then(|o| o.get("wp_auto_update_cron"))
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
+                let parsed = parse_agent_preflight_impacts(v.get("impacts"));
+                wordpress_detected = parsed.wordpress_detected;
+                is_multisite = parsed.is_multisite;
+                env_file_detected = parsed.env_file_detected;
+                has_wp_hardening = parsed.has_wp_hardening;
+                has_waf_modsec = parsed.has_modsecurity;
+                has_fastcgi_cache = parsed.has_fastcgi_cache;
+                has_password_protection = parsed.has_password_protection;
+                has_redirects = parsed.has_redirects;
+                has_systemd_unit = parsed.has_app_service;
+                has_sftp_chroot = has_sftp_chroot || parsed.has_sftp_jail;
+                has_wp_auto_update_cron = parsed.has_wp_auto_update_cron;
             }
             Err(crate::services::agent::AgentError::NotFound(_))
             | Err(crate::services::agent::AgentError::Status(404, _)) => {
@@ -5423,6 +5444,8 @@ pub async fn rename_domain_preflight(
             has_password_protection,
             has_waf_modsec,
             has_redirects,
+            has_wp_hardening,
+            has_fastcgi_cache,
             has_systemd_unit,
             has_sftp_chroot,
             has_wp_auto_update_cron,
@@ -7276,6 +7299,43 @@ mod tests {
         assert!(
             reacquired.is_ok(),
             "lock must be released automatically when RenameLockGuard is dropped"
+        );
+    }
+
+    #[test]
+    fn test_parse_agent_preflight_impacts_reads_exact_agent_keys() {
+        let agent_impacts = serde_json::json!({
+            "wordpress_detected": true,
+            "is_multisite": false,
+            "env_file_detected": true,
+            "has_wp_hardening": true,
+            "has_modsecurity": true,
+            "has_fastcgi_cache": true,
+            "has_password_protection": true,
+            "has_redirects": true,
+            "has_app_service": true,
+            "has_sftp_jail": true,
+            "has_wp_auto_update_cron": true,
+        });
+        assert_eq!(
+            parse_agent_preflight_impacts(Some(&agent_impacts)),
+            AgentPreflightImpacts {
+                wordpress_detected: true,
+                is_multisite: false,
+                env_file_detected: true,
+                has_wp_hardening: true,
+                has_modsecurity: true,
+                has_fastcgi_cache: true,
+                has_password_protection: true,
+                has_redirects: true,
+                has_app_service: true,
+                has_sftp_jail: true,
+                has_wp_auto_update_cron: true,
+            }
+        );
+        assert_eq!(
+            parse_agent_preflight_impacts(None),
+            AgentPreflightImpacts::default()
         );
     }
 }

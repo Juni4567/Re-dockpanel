@@ -273,7 +273,7 @@ describe("layout & header consistency", () => {
 
     const serversSrc = readSource("../pages/Servers.tsx");
     expect(serversSrc).toMatch(/const executeDelete = useCallback\([\s\S]*?\},\s*\[pendingDelete,\s*refreshServers\]\)/);
-    expect(serversSrc).not.toMatch(/`[^`]*&middot;[^`]*`/);
+    expect(serversSrc).not.toMatch(/`[^`\n]*&middot;[^`\n]*`/);
 
     const databasesSrc = readSource("../pages/Databases.tsx");
     const openCalls = databasesSrc.match(/window\.open\([\s\S]*?\);/g) ?? [];

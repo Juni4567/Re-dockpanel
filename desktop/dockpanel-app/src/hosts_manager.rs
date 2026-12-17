@@ -1,9 +1,10 @@
 use std::path::Path;
 
 pub use dockpanel_runtime::hosts::{
-    add_entry, read_hosts_file, remove_entry, validate_domain, write_hosts_file_atomic,
-    DEFAULT_HOSTS_PATH, DEFAULT_IP, DOCKPANEL_TAG,
+    add_entry, read_hosts_file, remove_entry, validate_domain, write_hosts_file_atomic, DEFAULT_IP,
 };
+#[cfg_attr(test, allow(unused_imports))]
+pub use dockpanel_runtime::hosts::{DEFAULT_HOSTS_PATH, DOCKPANEL_TAG};
 #[allow(unused_imports)]
 pub use dockpanel_runtime::hosts::{
     add_host_entry, is_dockpanel_line, line_matches_domain, list_dockpanel_entries,

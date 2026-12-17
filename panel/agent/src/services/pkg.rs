@@ -117,6 +117,7 @@ fn rpm_name(debian: &str) -> String {
         "pdns-backend-pgsql" => "pdns-backend-postgresql".to_string(),
         "pdns-backend-sqlite3" => "pdns-backend-sqlite".to_string(),
         "redis-server" => "redis".to_string(),
+        "valkey-server" => "valkey".to_string(),
         "postgresql" => "postgresql-server".to_string(),
         "clamav-daemon" => "clamd".to_string(),
         // Debian splits Dovecot per protocol; the RHEL family ships one package.
@@ -978,6 +979,8 @@ mod tests {
     fn maps_the_names_that_actually_differ() {
         assert_eq!(rpm_name("pdns-server"), "pdns");
         assert_eq!(rpm_name("redis-server"), "redis");
+        assert_eq!(rpm_name("valkey-server"), "valkey");
+        assert_eq!(rpm_name("valkey"), "valkey");
         assert_eq!(rpm_name("dovecot-imapd"), "dovecot");
         assert_eq!(rpm_name("dovecot-lmtpd"), "dovecot");
         assert_eq!(rpm_name("unattended-upgrades"), "dnf-automatic");

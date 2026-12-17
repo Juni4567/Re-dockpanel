@@ -2292,7 +2292,17 @@ async fn desktop_module_service_action(
     module_id: String,
     action: &str,
 ) -> Response {
-    match crate::component_updates::control_module_service(&state, &module_id, action).await {
+    if !crate::component_updates::is_supported_module_id(&module_id) {
+        return json_err(StatusCode::NOT_FOUND, format!("Unsupported module id: {module_id}"));
+    }
+    let op_id = format!("svc-{action}-{}", uuid::Uuid::new_v4());
+    let (guard, _cancel) = match state.try_acquire_module_install(&module_id, &op_id) {
+        Ok(acquired) => acquired,
+        Err(msg) => return json_err(StatusCode::CONFLICT, msg),
+    };
+    let res = crate::component_updates::control_module_service(&state, &module_id, action).await;
+    drop(guard);
+    match res {
         Ok(val) => {
             state.record_event(
                 &format!("module_{action}"),
@@ -2330,5 +2340,66 @@ pub(crate) async fn desktop_module_restart_handler(
     Path(module_id): Path<String>,
 ) -> Response {
     desktop_module_service_action(state, module_id, "restart").await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_module_service_actions_respect_module_install_lock() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("dockpanel_mod_svc_lock_{}", uuid::Uuid::new_v4()));
+        let state = Arc::new(AppState::new_with_dirs(
+            temp_dir.join("config"),
+            temp_dir.join("sites"),
+        ));
+
+        // Unsupported module ID returns 404 before locking.
+        let bad = desktop_module_start_handler(
+            State(state.clone()),
+            Path("nonexistent-mod".to_string()),
+        )
+        .await;
+        assert_eq!(bad.status(), StatusCode::NOT_FOUND);
+
+        // Active install/update lock blocks start, stop, and restart with 409 Conflict.
+        let (guard, _cancel) = state
+            .try_acquire_module_install("postgres", "install-op-1")
+            .expect("lock should acquire");
+        for action in ["start", "stop", "restart"] {
+            let resp = match action {
+                "start" => {
+                    desktop_module_start_handler(
+                        State(state.clone()),
+                        Path("postgres".to_string()),
+                    )
+                    .await
+                }
+                "stop" => {
+                    desktop_module_stop_handler(
+                        State(state.clone()),
+                        Path("postgres".to_string()),
+                    )
+                    .await
+                }
+                _ => {
+                    desktop_module_restart_handler(
+                        State(state.clone()),
+                        Path("postgres".to_string()),
+                    )
+                    .await
+                }
+            };
+            assert_eq!(
+                resp.status(),
+                StatusCode::CONFLICT,
+                "action '{action}' must return 409 while module lock is held"
+            );
+        }
+        drop(guard);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }
 

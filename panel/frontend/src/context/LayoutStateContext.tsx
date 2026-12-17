@@ -69,6 +69,7 @@ export function badgeCount(n: number): string {
 }
 
 export function readStoredTheme(): string {
+  if (typeof localStorage === "undefined") return "midnight";
   const stored = localStorage.getItem("dp-theme");
   if (!stored || stored === "dark") return "midnight";
   if (stored === "light") return "arctic";

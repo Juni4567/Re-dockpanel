@@ -599,7 +599,7 @@ export default function ComponentsUpdatePanel() {
   const handleModuleAction = async (
     id: string,
     name: string,
-    action: "install" | "update" | "reinstall",
+    action: "install" | "update" | "reinstall" = "update",
   ) => {
     setUpdatingId(id);
     setJobDone(false);

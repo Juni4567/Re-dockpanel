@@ -155,7 +155,7 @@ describe("DesktopSiteActions Component & Native OS Hooks", () => {
       })
     );
     expect(html).toContain("Stop Site");
-    expect(html).toContain("text-red-400");
+    expect(html).toContain("text-danger-400");
     expect(html).not.toContain("Start Site");
   });
 
@@ -169,7 +169,7 @@ describe("DesktopSiteActions Component & Native OS Hooks", () => {
       })
     );
     expect(html).toContain("Start Site");
-    expect(html).toContain("text-emerald-400");
+    expect(html).toContain("text-rust-400");
     expect(html).not.toContain("Stop Site");
   });
 

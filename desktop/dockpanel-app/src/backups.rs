@@ -42,6 +42,7 @@ pub fn site_backups_dir_for(sites_dir: &Path, domain: &str) -> PathBuf {
 /// plus legacy `%USERPROFILE%\DockPanel\backups/<domain>` outside unit tests).
 pub fn backup_dirs_for_domain(sites_dir: &Path, domain: &str) -> Vec<PathBuf> {
     let canonical = site_backups_dir_for(sites_dir, domain);
+    #[cfg_attr(test, allow(unused_mut))]
     let mut dirs = vec![canonical.clone()];
     #[cfg(not(test))]
     {

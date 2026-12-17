@@ -154,7 +154,9 @@ async fn install_status() -> Result<Json<serde_json::Value>, ApiErr> {
     let ffmpeg_installed = which("ffmpeg").await;
     let postgresql_installed = which("psql").await || is_installed("postgresql").await;
     let postgresql_running = is_active("postgresql").await;
-    let valkey_installed = which("valkey-server").await || is_installed("valkey").await;
+    let valkey_installed = which("valkey-server").await
+        || is_installed("valkey").await
+        || is_installed("valkey-server").await;
     let valkey_running = is_active("valkey").await || is_active("valkey-server").await;
     let clamav_installed = which("clamscan").await || is_installed("clamav").await;
     let clamav_running = is_active("clamav-daemon").await || is_active("clamd@scan").await;
@@ -1308,6 +1310,28 @@ async fn detect_php_version() -> Option<String> {
 
 // ── WAF (ModSecurity3 + OWASP CRS) installer ───────────────────────
 
+struct ModsecConfRollback {
+    path: String,
+    prev: Option<Vec<u8>>,
+    armed: bool,
+}
+
+impl Drop for ModsecConfRollback {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        match &self.prev {
+            Some(bytes) => {
+                let _ = std::fs::write(&self.path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+}
+
 async fn install_waf() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
     let _lock = acquire_service_lock("waf")?;
@@ -1455,8 +1479,15 @@ SecUnicodeMapFile unicode.mapping 20127
 SecStatusEngine Off
 "#;
 
-    std::fs::write("/etc/modsecurity/modsecurity.conf", modsec_conf)
+    const MODSEC_CONF_PATH: &str = "/etc/modsecurity/modsecurity.conf";
+    let prev_modsec_conf = std::fs::read(MODSEC_CONF_PATH).ok();
+    std::fs::write(MODSEC_CONF_PATH, modsec_conf)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Write modsec config: {e}")))?;
+    let mut modsec_guard = ModsecConfRollback {
+        path: MODSEC_CONF_PATH.to_string(),
+        prev: prev_modsec_conf,
+        armed: true,
+    };
 
     // 5. Write unicode mapping (required by ModSecurity)
     //
@@ -1534,6 +1565,7 @@ SecStatusEngine Off
         ));
     }
 
+    modsec_guard.armed = false;
     tracing::info!("WAF installed (ModSecurity3 + OWASP CRS)");
     Ok(ok("WAF installed: ModSecurity3 with OWASP Core Rule Set v4.25.0"))
 }
@@ -1852,6 +1884,20 @@ async fn uninstall_supervisor() -> Result<Json<serde_json::Value>, ApiErr> {
     Ok(ok("Supervisor stopped and removed"))
 }
 
+async fn remove_installed_packages(candidates: &[&str]) -> Result<(), String> {
+    use crate::services::pkg;
+    let mut installed = Vec::new();
+    for &pkg_name in candidates {
+        if pkg::is_installed(pkg_name).await {
+            installed.push(pkg_name);
+        }
+    }
+    if installed.is_empty() {
+        return Ok(());
+    }
+    pkg::remove(&installed).await
+}
+
 // ── FFmpeg ─────────────────────────────────────────────────────────────
 
 async fn install_ffmpeg() -> Result<Json<serde_json::Value>, ApiErr> {
@@ -1890,9 +1936,14 @@ async fn uninstall_ffmpeg() -> Result<Json<serde_json::Value>, ApiErr> {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
     }
     tracing::info!("Uninstalling FFmpeg...");
-    pkg::remove(&["ffmpeg", "ffmpeg-free"]).await.map_err(|e| {
-        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("FFmpeg uninstall failed: {e}"))
-    })?;
+    remove_installed_packages(&["ffmpeg", "ffmpeg-free"])
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("FFmpeg uninstall failed: {e}"),
+            )
+        })?;
     Ok(ok("FFmpeg removed"))
 }
 
@@ -1935,9 +1986,14 @@ async fn uninstall_postgresql() -> Result<Json<serde_json::Value>, ApiErr> {
     tracing::info!("Uninstalling native PostgreSQL...");
     let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["stop", "postgresql"]).output()).await;
     let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["disable", "postgresql"]).output()).await;
-    pkg::remove(&["postgresql", "postgresql-contrib"]).await.map_err(|e| {
-        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("PostgreSQL uninstall failed: {e}"))
-    })?;
+    remove_installed_packages(&["postgresql", "postgresql-contrib"])
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("PostgreSQL uninstall failed: {e}"),
+            )
+        })?;
     Ok(ok("PostgreSQL stopped and removed (data directories preserved)"))
 }
 
@@ -1951,7 +2007,14 @@ async fn install_valkey() -> Result<Json<serde_json::Value>, ApiErr> {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
     }
     tracing::info!("Installing Valkey...");
-    pkg::install(&["valkey"]).await.map_err(|e| {
+    let pkg_name = if pkg::available("valkey").await {
+        "valkey"
+    } else if pkg::available("valkey-server").await {
+        "valkey-server"
+    } else {
+        "valkey"
+    };
+    pkg::install(&[pkg_name]).await.map_err(|e| {
         err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Valkey install failed: {e}"))
     })?;
     let unit = pkg::service_name("valkey-server").await;
@@ -1974,9 +2037,14 @@ async fn uninstall_valkey() -> Result<Json<serde_json::Value>, ApiErr> {
         let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["stop", unit]).output()).await;
         let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["disable", unit]).output()).await;
     }
-    pkg::remove(&["valkey", "valkey-server"]).await.map_err(|e| {
-        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Valkey uninstall failed: {e}"))
-    })?;
+    remove_installed_packages(&["valkey", "valkey-server"])
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("Valkey uninstall failed: {e}"),
+            )
+        })?;
     Ok(ok("Valkey stopped and removed"))
 }
 
@@ -2011,9 +2079,14 @@ async fn uninstall_clamav() -> Result<Json<serde_json::Value>, ApiErr> {
         let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["stop", unit]).output()).await;
         let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["disable", unit]).output()).await;
     }
-    pkg::remove(&["clamav", "clamav-daemon", "clamav-freshclam"]).await.map_err(|e| {
-        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("ClamAV uninstall failed: {e}"))
-    })?;
+    remove_installed_packages(&["clamav", "clamav-daemon", "clamav-freshclam"])
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("ClamAV uninstall failed: {e}"),
+            )
+        })?;
     Ok(ok("ClamAV removed"))
 }
 
@@ -2087,8 +2160,16 @@ async fn uninstall_crowdsec_bouncer() -> Result<Json<serde_json::Value>, ApiErr>
     tracing::info!("Uninstalling CrowdSec Firewall Bouncer...");
     let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["stop", "crowdsec-firewall-bouncer"]).output()).await;
     let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["disable", "crowdsec-firewall-bouncer"]).output()).await;
-    pkg::remove(&["crowdsec-firewall-bouncer-iptables", "crowdsec-firewall-bouncer"]).await.map_err(|e| {
-        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("CrowdSec Firewall Bouncer uninstall failed: {e}"))
+    remove_installed_packages(&[
+        "crowdsec-firewall-bouncer-iptables",
+        "crowdsec-firewall-bouncer",
+    ])
+    .await
+    .map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("CrowdSec Firewall Bouncer uninstall failed: {e}"),
+        )
     })?;
     Ok(ok("CrowdSec Firewall Bouncer stopped and removed"))
 }
@@ -2120,5 +2201,53 @@ mod tests {
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
         assert_eq!(parse_crs_checksum(sample, "other.tar.gz"), None);
+    }
+
+    #[test]
+    fn test_modsec_conf_rollback_removes_or_restores_on_failure() {
+        let dir = std::env::temp_dir().join(format!("dp_modsec_rb_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let conf_path = dir.join("modsecurity.conf");
+        let path_str = conf_path.to_string_lossy().to_string();
+
+        // 1. Fresh install failure removes newly written file
+        let _ = std::fs::remove_file(&conf_path);
+        {
+            let prev = std::fs::read(&conf_path).ok();
+            std::fs::write(&conf_path, b"new config").unwrap();
+            let _guard = ModsecConfRollback {
+                path: path_str.clone(),
+                prev,
+                armed: true,
+            };
+        }
+        assert!(!conf_path.exists());
+
+        // 2. Overwrite failure restores previous file contents
+        std::fs::write(&conf_path, b"previous config").unwrap();
+        {
+            let prev = std::fs::read(&conf_path).ok();
+            std::fs::write(&conf_path, b"broken config").unwrap();
+            let _guard = ModsecConfRollback {
+                path: path_str.clone(),
+                prev,
+                armed: true,
+            };
+        }
+        assert_eq!(std::fs::read(&conf_path).unwrap(), b"previous config");
+
+        // 3. Disarmed guard keeps new file
+        {
+            let prev = std::fs::read(&conf_path).ok();
+            std::fs::write(&conf_path, b"verified config").unwrap();
+            let mut guard = ModsecConfRollback {
+                path: path_str,
+                prev,
+                armed: true,
+            };
+            guard.armed = false;
+        }
+        assert_eq!(std::fs::read(&conf_path).unwrap(), b"verified config");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

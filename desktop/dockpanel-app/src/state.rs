@@ -190,6 +190,7 @@ impl RenameLockGuard {
         if !guard.insert(site_id.to_string()) {
             return Err("A domain rename is already in progress for this site".to_string());
         }
+        drop(guard);
         Ok(Self {
             site_id: site_id.to_string(),
             rename_locks,
@@ -2480,12 +2481,13 @@ impl AppState {
             .site_bg_processes
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        guard
-            .iter_mut()
-            .filter(|(k, entry)| {
-                k.starts_with(&prefix) && matches!(entry.child.try_wait(), Ok(None))
-            })
-            .count()
+        let mut count = 0usize;
+        for (k, entry) in guard.iter_mut() {
+            if k.starts_with(&prefix) && matches!(entry.child.try_wait(), Ok(None)) {
+                count += 1;
+            }
+        }
+        count
     }
 
     fn preflight_rename_site_domain_internal(
@@ -3406,6 +3408,12 @@ impl AppState {
                         from: renamed_path.clone(),
                         to: current_path.clone(),
                     });
+                    if backup_filename
+                        .as_deref()
+                        .is_some_and(|b| b.eq_ignore_ascii_case(&fname))
+                    {
+                        backup_filename = Some(new_fname.clone());
+                    }
                     current_path = renamed_path;
                     moved_backup_files += 1;
                 }
@@ -7621,6 +7629,50 @@ mod tests {
         let (_reacquired, _) = state
             .try_acquire_module_install("php:8.4", "job-4")
             .expect("lock should be released on Drop");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_rename_site_updates_returned_pre_rename_backup_filename() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("dockpanel_rename_bk_{}", uuid::Uuid::new_v4()));
+        let sites_dir = temp_dir.join("sites");
+        let state = AppState::new_with_dirs(temp_dir.join("config"), sites_dir.clone());
+
+        let old_domain = "bk-old.test";
+        let new_domain = "bk-new.test";
+        let site = state.create_site(old_domain, Some("8.3")).unwrap();
+        let site_dir = state.site_dir(&site);
+        fs::write(site_dir.join("index.php"), "<?php echo 'ok';").unwrap();
+
+        let outcome = state
+            .rename_site_domain_safe(
+                &site.id,
+                RenameSiteRequest {
+                    new_domain: new_domain.to_string(),
+                    create_backup: Some(true),
+                    move_directory: Some(true),
+                    rewrite_urls: Some(false),
+                    regenerate_ssl: Some(false),
+                },
+            )
+            .expect("rename with pre-rename backup should succeed");
+
+        let returned_name = outcome
+            .backup_filename
+            .expect("create_backup=true must return backup_filename");
+        assert!(
+            returned_name.starts_with(&format!("{new_domain}-")),
+            "returned backup_filename '{returned_name}' must reflect renamed prefix '{new_domain}-'"
+        );
+        let new_backup_path =
+            crate::backups::site_backups_dir_for(&sites_dir, new_domain).join(&returned_name);
+        assert!(
+            new_backup_path.is_file(),
+            "renamed backup file must exist at {}",
+            new_backup_path.display()
+        );
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

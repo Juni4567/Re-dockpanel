@@ -2287,20 +2287,22 @@ fn main() {
             "mariadb" | "mysql" => exec_mariadb_client(&manifest, false, rest, false),
             "mariadb-dump" | "mysqldump" => exec_mariadb_client(&manifest, true, rest, false),
             "composer" | "wp" => {
-                let phar = manifest
+                match manifest
                     .tools
                     .get(role.as_str())
                     .filter(|s| Path::new(s.as_str()).is_file())
-                    .ok_or_else(|| {
-                        CliError::not_found(format!(
-                            "{} is not installed. Install it from DockPanel Desktop -> System -> Modules.",
-                            role
-                        ))
-                    })?;
-                let mut php_args = Vec::with_capacity(rest.len() + 1);
-                php_args.push(phar.clone());
-                php_args.extend(rest.iter().cloned());
-                exec_php(&manifest, None, &php_args, cwd.as_deref(), false)
+                {
+                    Some(phar) => {
+                        let mut php_args = Vec::with_capacity(rest.len() + 1);
+                        php_args.push(phar.clone());
+                        php_args.extend(rest.iter().cloned());
+                        exec_php(&manifest, None, &php_args, cwd.as_deref(), false)
+                    }
+                    None => Err(CliError::not_found(format!(
+                        "{} is not installed. Install it from DockPanel Desktop -> System -> Modules.",
+                        role
+                    ))),
+                }
             }
             "redis-cli"
             | "redis-server"
@@ -2321,21 +2323,21 @@ fn main() {
             | "meilisearch"
             | "minio"
             | "mailpit" => {
-                let bin = manifest
+                match manifest
                     .tools
                     .get(role.as_str())
                     .filter(|s| Path::new(s.as_str()).is_file())
-                    .ok_or_else(|| {
-                        CliError::not_found(format!(
-                            "{} is not installed. Install it from DockPanel Desktop -> System -> Modules.",
-                            role
-                        ))
-                    })?;
-                Ok((
-                    String::new(),
-                    String::new(),
-                    spawn_inherit_and_exit(bin, rest, cwd.as_deref()),
-                ))
+                {
+                    Some(bin) => Ok((
+                        String::new(),
+                        String::new(),
+                        spawn_inherit_and_exit(bin, rest, cwd.as_deref()),
+                    )),
+                    None => Err(CliError::not_found(format!(
+                        "{} is not installed. Install it from DockPanel Desktop -> System -> Modules.",
+                        role
+                    ))),
+                }
             }
             _ => Err(CliError::usage(format!("Unsupported shim role '{}'", role))),
         };

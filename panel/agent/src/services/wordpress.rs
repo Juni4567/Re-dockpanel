@@ -3197,10 +3197,9 @@ pub async fn optimize_db(domain: &str) -> Result<serde_json::Value, String> {
     }))
 }
 
-/// Run `wp search-replace` through the shared wp-cli choke point.
-/// Returns `Err((true, msg))` on 120s timeout and `Err((false, msg))` on failure.
-pub async fn search_replace(
-    domain: &str,
+/// Run `wp search-replace` at an explicit WordPress filesystem root through the shared wp-cli choke point.
+pub async fn search_replace_at_root(
+    wp_root: &str,
     search: &str,
     replace: &str,
     dry_run: bool,
@@ -3214,7 +3213,6 @@ pub async fn search_replace(
             "Search and replace values cannot start with '-'".to_string(),
         ));
     }
-    let path = site_path(domain).map_err(|e| (false, e))?;
     let mut args = vec!["search-replace", "--report-changed-only"];
     if dry_run {
         args.push("--dry-run");
@@ -3223,7 +3221,7 @@ pub async fn search_replace(
     args.push(search);
     args.push(replace);
 
-    let out = wp_output_at_root(&path, &args, true, 120)
+    let out = wp_output_at_root(wp_root, &args, true, 120)
         .await
         .map_err(|(timed_out, e)| {
             if timed_out {
@@ -3250,6 +3248,18 @@ pub async fn search_replace(
             "Search & replace completed"
         },
     }))
+}
+
+/// Run `wp search-replace` through the shared wp-cli choke point.
+/// Returns `Err((true, msg))` on 120s timeout and `Err((false, msg))` on failure.
+pub async fn search_replace(
+    domain: &str,
+    search: &str,
+    replace: &str,
+    dry_run: bool,
+) -> Result<serde_json::Value, (bool, String)> {
+    let path = site_path(domain).map_err(|e| (false, e))?;
+    search_replace_at_root(&path, search, replace, dry_run).await
 }
 
 /// Reset the first WordPress administrator user's password via the shared wp-cli choke point.
@@ -3568,7 +3578,7 @@ pub struct UrlRewriteOutcome {
 /// Update WordPress constants/DB URLs and `.env` URLs after a domain rename.
 pub async fn rewrite_urls_for_rename(
     site_dir: &str,
-    content_domain: &str,
+    _content_domain: &str,
     old_domain: &str,
     new_domain: &str,
     move_directory: bool,
@@ -3578,6 +3588,18 @@ pub async fn rewrite_urls_for_rename(
     let mut saved_files = Vec::new();
 
     if let Some(wp_cfg_path) = wp_config_path_in_dir(site_dir) {
+        let wp_root = {
+            let cfg_dir = wp_cfg_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from(site_dir));
+            let public_dir = std::path::Path::new(site_dir).join("public");
+            if !cfg_dir.join("wp-includes").is_dir() && public_dir.join("wp-includes").is_dir() {
+                public_dir.to_string_lossy().to_string()
+            } else {
+                cfg_dir.to_string_lossy().to_string()
+            }
+        };
         match std::fs::read(&wp_cfg_path) {
             Ok(prev_bytes) => {
                 let prev_text = String::from_utf8_lossy(&prev_bytes);
@@ -3605,7 +3627,7 @@ pub async fn rewrite_urls_for_rename(
             }
         }
 
-        match search_replace(content_domain, old_domain, new_domain, false).await {
+        match search_replace_at_root(&wp_root, old_domain, new_domain, false).await {
             Ok(res) if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) => {
                 steps.push((
                     "rewrite_wp_db".into(),

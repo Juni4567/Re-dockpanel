@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::component_updates::{
-    compare_versions, extract_version, is_newer_version, sibling_with_suffix,
-    swap_dir_with_rollback, verify_executable_exits_zero, verify_pe_executable,
-    verify_php_or_phar_file, ComponentUpdateItem, UpstreamComponentsCatalog,
+    extract_version, is_newer_version, sibling_with_suffix, swap_dir_with_rollback,
+    verify_executable_exits_zero, verify_pe_executable, verify_php_or_phar_file,
+    ComponentUpdateItem, UpstreamComponentsCatalog,
 };
 use crate::downloads::{
     download_with_progress_cancellable, format_mb, parse_checksum_manifest, verify_file_sha256,
@@ -226,6 +226,7 @@ pub struct SqliteReleaseInfo {
     pub version: String,
     pub filename: String,
     pub download_url: String,
+    pub expected_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -599,10 +600,15 @@ pub fn parse_sqlite_download_html(html: &str) -> Option<SqliteReleaseInfo> {
                 .file_name()
                 .and_then(|n| n.to_str())?
                 .to_string();
+            let expected_size = parts
+                .get(3)
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .filter(|n| *n > 0);
             return Some(SqliteReleaseInfo {
                 version: ver,
                 filename,
                 download_url: format!("https://www.sqlite.org/{rel_path}"),
+                expected_size,
             });
         }
     }
@@ -1098,7 +1104,7 @@ fn verify_zip_magic(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn format_dl(name: &str, p: DownloadProgress) -> String {
+fn format_dl(name: &str, p: &DownloadProgress) -> String {
     match p.total_bytes.filter(|t| *t > 0) {
         Some(tot) => format!(
             "Downloading {name}: {} / {} ({}%)",
@@ -1113,10 +1119,45 @@ fn format_dl(name: &str, p: DownloadProgress) -> String {
     }
 }
 
+fn ensure_https_url(url: &str, label: &str) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err(format!("{label} download URL must use HTTPS"));
+    }
+    Ok(())
+}
+
 async fn download_and_extract_verified_zip<F>(
     label: &str,
     zip_url: &str,
     expected_sha256: Option<&str>,
+    expected_rel_entry: &str,
+    staging: &Path,
+    preflight_bytes: u64,
+    cancel_flag: Option<&AtomicBool>,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(&str, &str, Option<u8>),
+{
+    download_and_extract_verified_zip_with_expected_size(
+        label,
+        zip_url,
+        expected_sha256,
+        None,
+        expected_rel_entry,
+        staging,
+        preflight_bytes,
+        cancel_flag,
+        on_progress,
+    )
+    .await
+}
+
+async fn download_and_extract_verified_zip_with_expected_size<F>(
+    label: &str,
+    zip_url: &str,
+    expected_sha256: Option<&str>,
+    expected_size_bytes: Option<u64>,
     expected_rel_entry: &str,
     staging: &Path,
     preflight_bytes: u64,
@@ -1126,6 +1167,7 @@ async fn download_and_extract_verified_zip<F>(
 where
     F: FnMut(&str, &str, Option<u8>),
 {
+    ensure_https_url(zip_url, label)?;
     let parent = staging
         .parent()
         .ok_or_else(|| format!("Invalid staging path {}", staging.display()))?;
@@ -1138,14 +1180,29 @@ where
         let _ = fs::remove_dir_all(staging);
     }
 
-    if let Err(e) =
-        download_with_progress_cancellable(zip_url, &archive_path, 300, cancel_flag, |p| {
-            on_progress("download", &format_dl(label, p), p.percent)
-        })
-        .await
+    let downloaded_bytes = match download_with_progress_cancellable(
+        zip_url,
+        &archive_path,
+        300,
+        cancel_flag,
+        |p| on_progress("download", &format_dl(label, &p), p.percent),
+    )
+    .await
     {
-        let _ = fs::remove_file(&archive_path);
-        return Err(e);
+        Ok(n) => n,
+        Err(e) => {
+            let _ = fs::remove_file(&archive_path);
+            return Err(e);
+        }
+    };
+
+    if let Some(exp_bytes) = expected_size_bytes {
+        if downloaded_bytes != exp_bytes {
+            let _ = fs::remove_file(&archive_path);
+            return Err(format!(
+                "{label} archive byte size mismatch (expected {exp_bytes} bytes, got {downloaded_bytes} bytes)"
+            ));
+        }
     }
 
     on_progress(
@@ -1159,6 +1216,16 @@ where
     let rel_owned = expected_rel_entry.to_string();
 
     let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        if let Some(exp_bytes) = expected_size_bytes {
+            let actual_len = fs::metadata(&arc_clone)
+                .map_err(|e| format!("Failed inspecting {}: {e}", arc_clone.display()))?
+                .len();
+            if actual_len != exp_bytes {
+                return Err(format!(
+                    "Archive size mismatch on disk (expected {exp_bytes} bytes, got {actual_len} bytes)"
+                ));
+            }
+        }
         verify_zip_magic(&arc_clone)?;
         if let Some(ref exp) = sha_owned {
             verify_file_sha256(&arc_clone, exp)?;
@@ -1205,7 +1272,7 @@ where
     let exe_path = staging.join(exe_name);
 
     if let Err(e) = download_with_progress_cancellable(url, &exe_path, 300, cancel_flag, |p| {
-        on_progress("download", &format_dl(label, p), p.percent)
+        on_progress("download", &format_dl(label, &p), p.percent)
     })
     .await
     {
@@ -1272,6 +1339,51 @@ fn stop_live_node_sites(state: &AppState) -> Vec<crate::state::LocalSite> {
         state.stop_domain_workers(&s.domain);
     }
     live
+}
+
+async fn resolve_meilisearch_sha256(
+    client: &reqwest::Client,
+    rel: &GitHubReleaseData,
+    bin_name: &str,
+) -> Result<String, String> {
+    if let Some((_, sha_url)) = find_asset_exact_or_pred(
+        &rel.assets,
+        Some(&format!("{bin_name}.sha256")),
+        |n| n.contains("sha256") || n.contains("checksum"),
+    ) {
+        let txt = fetch_text(client, sha_url).await?;
+        return parse_checksum_manifest(&txt, bin_name)
+            .filter(|s| s.len() == 64)
+            .ok_or_else(|| {
+                format!(
+                    "SHA-256 checksum for {bin_name} was missing or invalid in {sha_url}"
+                )
+            });
+    }
+    parse_git_release_body_sha256(&rel.body, bin_name).ok_or_else(|| {
+        format!(
+            "Meilisearch SHA-256 checksum for {bin_name} was not found in release assets or release notes; refusing unverified download"
+        )
+    })
+}
+
+async fn resolve_phpmyadmin_sha256(
+    client: &reqwest::Client,
+    info: &PhpMyAdminReleaseInfo,
+) -> Result<String, String> {
+    if let Some(ref h) = info.sha256 {
+        return Ok(h.clone());
+    }
+    let sha_url = format!("{}.sha256", info.download_url);
+    let txt = fetch_text(client, &sha_url).await?;
+    parse_checksum_manifest(&txt, &info.filename)
+        .filter(|s| s.len() == 64)
+        .ok_or_else(|| {
+            format!(
+                "SHA-256 checksum for {} was missing or invalid in {sha_url}",
+                info.filename
+            )
+        })
 }
 
 async fn resolve_postgres_zip_url(client: &reqwest::Client) -> Result<(String, String), String> {
@@ -1606,6 +1718,13 @@ where
         }
         "postgres" => {
             let (pg_ver, zip_url) = resolve_postgres_zip_url(&client).await?;
+            ensure_https_url(&zip_url, spec.name)?;
+            on_progress(
+                "prepare",
+                "Upstream does not publish SHA-256; verified HTTPS download, archive/binary header, and version check",
+                "in_progress",
+                Some(10),
+            );
             download_and_extract_verified_zip(
                 spec.name,
                 &zip_url,
@@ -1643,19 +1762,11 @@ where
                 .ok_or_else(|| {
                     "meilisearch-windows-amd64.exe not found in latest release".to_string()
                 })?;
-            let sha = if let Some((_, sha_url)) =
-                find_asset_exact_or_pred(&rel.assets, Some(&format!("{bin_name}.sha256")), |n| {
-                    n.contains("sha256") || n.contains("checksum")
-                }) {
-                let txt = fetch_text(&client, sha_url).await.ok();
-                txt.and_then(|t| parse_checksum_manifest(&t, &bin_name))
-            } else {
-                None
-            };
+            let sha = resolve_meilisearch_sha256(&client, &rel, &bin_name).await?;
             let exe = download_verified_binary_to_staging(
                 spec.name,
                 &bin_url,
-                sha.as_deref(),
+                Some(&sha),
                 5_000_000,
                 "meilisearch.exe",
                 &staging,
@@ -1707,10 +1818,18 @@ where
             let info = parse_sqlite_download_html(&html).ok_or_else(|| {
                 "Could not find sqlite-tools-win-x64-*.zip in sqlite.org/download.html".to_string()
             })?;
-            download_and_extract_verified_zip(
+            ensure_https_url(&info.download_url, spec.name)?;
+            on_progress(
+                "prepare",
+                "Upstream does not publish SHA-256; verified HTTPS download, archive/binary header, and version check",
+                "in_progress",
+                Some(10),
+            );
+            download_and_extract_verified_zip_with_expected_size(
                 spec.name,
                 &info.download_url,
                 None,
+                info.expected_size,
                 "sqlite3.exe",
                 &staging,
                 50 * 1024 * 1024,
@@ -1775,20 +1894,11 @@ where
             let info = parse_phpmyadmin_list_json(&val).ok_or_else(|| {
                 "No stable phpMyAdmin all-languages.zip release found".to_string()
             })?;
-            let sha = match info.sha256 {
-                Some(h) => Some(h),
-                None => {
-                    let sha_url = format!("{}.sha256", info.download_url);
-                    fetch_text(&client, &sha_url)
-                        .await
-                        .ok()
-                        .and_then(|t| parse_checksum_manifest(&t, &info.filename))
-                }
-            };
+            let sha = resolve_phpmyadmin_sha256(&client, &info).await?;
             download_and_extract_verified_zip(
                 spec.name,
                 &info.download_url,
-                sha.as_deref(),
+                Some(&sha),
                 "index.php",
                 &staging,
                 80 * 1024 * 1024,
@@ -2388,6 +2498,7 @@ pub async fn control_portable_module_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn test_portable_module_catalog_has_12_unique_valid_entries() {
@@ -2520,6 +2631,65 @@ mod tests {
             parsed.download_url,
             "https://www.sqlite.org/2025/sqlite-tools-win-x64-3490100.zip"
         );
+        assert_eq!(parsed.expected_size, Some(6123456));
+    }
+
+    #[tokio::test]
+    async fn test_meilisearch_and_phpmyadmin_checksum_resolution_fail_closed() {
+        let client = reqwest::Client::new();
+        let rel_missing = GitHubReleaseData {
+            tag_name: "v1.12.0".to_string(),
+            html_url: "https://github.com/meilisearch/meilisearch/releases/tag/v1.12.0".to_string(),
+            body: "Release notes without checksums".to_string(),
+            assets: vec![(
+                "meilisearch-windows-amd64.exe".to_string(),
+                "https://example.invalid/meilisearch-windows-amd64.exe".to_string(),
+            )],
+        };
+        let err = resolve_meilisearch_sha256(&client, &rel_missing, "meilisearch-windows-amd64.exe")
+            .await
+            .expect_err("missing meilisearch checksum must fail closed");
+        assert!(err.contains("checksum"));
+
+        let sha_good = "d".repeat(64);
+        let rel_body = GitHubReleaseData {
+            tag_name: "v1.12.0".to_string(),
+            html_url: "https://github.com/meilisearch/meilisearch/releases/tag/v1.12.0".to_string(),
+            body: format!("| `meilisearch-windows-amd64.exe` | `{sha_good}` |"),
+            assets: vec![],
+        };
+        let ok_sha = resolve_meilisearch_sha256(&client, &rel_body, "meilisearch-windows-amd64.exe")
+            .await
+            .expect("meilisearch checksum in release notes should resolve");
+        assert_eq!(ok_sha, sha_good);
+
+        let pma_with_sha = PhpMyAdminReleaseInfo {
+            version: "5.2.2".to_string(),
+            filename: "phpMyAdmin-5.2.2-all-languages.zip".to_string(),
+            download_url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip".to_string(),
+            sha256: Some(sha_good.clone()),
+        };
+        assert_eq!(
+            resolve_phpmyadmin_sha256(&client, &pma_with_sha)
+                .await
+                .unwrap(),
+            sha_good
+        );
+
+        let pma_missing_sha = PhpMyAdminReleaseInfo {
+            version: "5.2.2".to_string(),
+            filename: "phpMyAdmin-5.2.2-all-languages.zip".to_string(),
+            download_url: "http://127.0.0.1:9/nonexistent.zip".to_string(),
+            sha256: None,
+        };
+        assert!(
+            resolve_phpmyadmin_sha256(&client, &pma_missing_sha)
+                .await
+                .is_err(),
+            "missing/unreachable phpmyadmin .sha256 must fail closed"
+        );
+        assert!(ensure_https_url("http://example.com/a.zip", "SQLite3").is_err());
+        assert!(ensure_https_url("https://example.com/a.zip", "SQLite3").is_ok());
     }
 
     #[test]

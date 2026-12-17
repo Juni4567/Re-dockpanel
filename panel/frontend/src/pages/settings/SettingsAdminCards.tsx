@@ -164,8 +164,15 @@ export function ServiceInstallers({ pdnsApiUrl, setPdnsApiUrl, pdnsApiKey, setPd
             <p><span className="text-dark-100 font-medium">PowerDNS</span> — Installs an authoritative DNS server with your choice of SQLite (no database server required) or PostgreSQL backend. Auto-configures the HTTP API and saves credentials to Settings.</p>
             <p><span className="text-dark-100 font-medium">Mail Server</span> — Installs Postfix (SMTP), Dovecot (IMAP/POP3), and OpenDKIM (DKIM signing). Creates vmail user, configures virtual mailbox hosting with SASL auth and submission port (587). Manage domains and mailboxes from the Mail page.</p>
             <p><span className="text-dark-100 font-medium">Redis</span> — Installs Redis in-memory data store. Used as cache backend for PHP applications (WordPress object cache, Laravel, Drupal). Runs as a systemd service on port 6379.</p>
-            <p><span className="text-dark-100 font-medium">Node.js</span> — Installs Node.js 22 LTS and npm via NodeSource. Used for build tools, SSR frameworks (Next.js, Nuxt), and running JavaScript/TypeScript applications.</p>
+            <p><span className="text-dark-100 font-medium">Node.js</span> — Installs selected Node.js LTS (20/22/24) and npm via NodeSource. Used for build tools, SSR frameworks (Next.js, Nuxt), and running JavaScript/TypeScript applications.</p>
             <p><span className="text-dark-100 font-medium">Composer</span> — Installs Composer globally at /usr/local/bin. The standard PHP dependency manager used by Laravel, Symfony, Drupal, and most PHP frameworks.</p>
+            <p><span className="text-dark-100 font-medium">Supervisor</span> — Installs the Supervisor process control daemon for monitoring and automatically restarting background workers and queue consumers.</p>
+            <p><span className="text-dark-100 font-medium">FFmpeg</span> — Installs the FFmpeg media transcoding CLI for video, audio, and thumbnail processing pipelines.</p>
+            <p><span className="text-dark-100 font-medium">PostgreSQL</span> — Installs the native host PostgreSQL database server and psql client alongside systemd management.</p>
+            <p><span className="text-dark-100 font-medium">Valkey</span> — Installs Valkey, an open-source Redis-compatible in-memory data store and object cache daemon.</p>
+            <p><span className="text-dark-100 font-medium">ClamAV</span> — Installs the ClamAV antivirus engine and signature scanner for host malware checks.</p>
+            <p><span className="text-dark-100 font-medium">Lynis</span> — Installs Lynis, a security auditing and system compliance scanner.</p>
+            <p><span className="text-dark-100 font-medium">CrowdSec Bouncer</span> — Installs the CrowdSec firewall bouncer to enforce active blocklists (requires CrowdSec engine installed).</p>
           </div>
         )}
 

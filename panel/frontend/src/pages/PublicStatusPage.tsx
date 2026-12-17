@@ -1,6 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { formatDate as formatDateShared, timeAgo } from "../utils/format";
-import { applyBrandAccent } from "../context/BrandingContext";
+import { applyBrandAccent, useBranding } from "../context/BrandingContext";
 import { THEME_CHANGE_EVENT } from "../context/LayoutStateContext";
 
 interface StatusData {
@@ -51,6 +51,9 @@ const formatDate = (dateStr: string) =>
   formatDateShared(dateStr, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export default function PublicStatusPage() {
+  const branding = useBranding();
+  const brandAccentRef = useRef(branding.accentColor);
+  brandAccentRef.current = branding.accentColor;
   const [data, setData] = useState<StatusData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -74,7 +77,7 @@ export default function PublicStatusPage() {
     window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
     return () => {
       window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
-      applyBrandAccent("");
+      applyBrandAccent(brandAccentRef.current);
     };
   }, [data?.accent_color]);
 
