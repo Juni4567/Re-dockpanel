@@ -379,19 +379,6 @@ where
     Ok(exe_path)
 }
 
-/// Downloads and extracts the requested PHP `major.minor` version directly into `target_dir`
-/// without short-circuiting on existing installations.
-pub async fn install_php_version_to_dir<F>(
-    version: &str,
-    target_dir: &Path,
-    on_progress: F,
-) -> Result<PathBuf, String>
-where
-    F: FnMut(&str, &str, &str, Option<u8>),
-{
-    install_php_version_to_dir_cancellable(version, target_dir, None, on_progress).await
-}
-
 /// Ensures the requested PHP major.minor version (e.g. "8.3") is installed locally,
 /// downloading it from windows.php.net if missing, with cancellation support.
 pub async fn ensure_php_version_installed_cancellable<F>(

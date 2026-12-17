@@ -237,6 +237,7 @@ pub fn load_php_catalog_cache(data_dir: &Path) -> Option<PhpCatalogCache> {
     serde_json::from_str(&raw).ok()
 }
 
+#[cfg(not(test))]
 fn save_php_catalog_cache(data_dir: &Path, cache: &PhpCatalogCache) {
     let dir = cache_dir_for(data_dir);
     let _ = std::fs::create_dir_all(&dir);

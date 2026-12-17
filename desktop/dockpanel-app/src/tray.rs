@@ -153,16 +153,19 @@ mod win_startup_reg {
 }
 
 #[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
 pub fn is_launch_at_startup_enabled() -> bool {
     win_startup_reg::is_enabled()
 }
 
 #[cfg(not(windows))]
+#[cfg_attr(test, allow(dead_code))]
 pub fn is_launch_at_startup_enabled() -> bool {
     false
 }
 
 #[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
 pub fn set_launch_at_startup(enabled: bool) -> Result<(), String> {
     let exe_cmd = if enabled {
         Some(
@@ -176,6 +179,7 @@ pub fn set_launch_at_startup(enabled: bool) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
+#[cfg_attr(test, allow(dead_code))]
 pub fn set_launch_at_startup(_enabled: bool) -> Result<(), String> {
     Ok(())
 }

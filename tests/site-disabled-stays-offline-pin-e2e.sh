@@ -184,16 +184,19 @@ fi
 echo "§B  every writer that renders a full vhost asks where the render goes"
 
 # B1 — THE CENSUS THIS SUITE TURNS ON. Rendering a site config is the choke point
-# the writers DO share; choosing a destination is the one they did not. So the set
-# of files that render must equal the set that ask. A sixth writer added later
-# fails this arm on the day it is written, which is the only way this class of bug
-# stays fixed.
+# the writers DO share; choosing a destination is the one they did not. Every
+# file that renders must ask `vhost_target`, and any non-renderer that calls
+# `vhost_target` (for in-place include patching / inspection) must be listed in
+# `PATCH_ONLY_ASKERS` explicitly so a new renderer or unreviewed caller fails
+# this arm on the day it is written.
+PATCH_ONLY_ASKERS="panel/agent/src/services/wp_vulnerability.rs"
 RENDERERS=$(files_matching 'render_site_config\(' $AGENT_RS)
+EXPECTED_ASKERS=$(printf '%s\n' $RENDERERS $PATCH_ONLY_ASKERS | grep -v '^$' | sort -u | tr '\n' ' ')
 ASKERS=$(files_matching 'vhost_target(_between)?\(' $AGENT_RS)
-if [ "$RENDERERS" = "$ASKERS" ] && [ -n "$RENDERERS" ]; then
-  ok "B1 every file that renders a site vhost also asks where it goes ($(tr -s ' ' '\n' <<< "$RENDERERS" | grep -c .) files, sets identical)"
+if [ "$EXPECTED_ASKERS" = "$ASKERS" ] && [ -n "$RENDERERS" ]; then
+  ok "B1 every file that renders a site vhost (plus $(wc -w <<< "$PATCH_ONLY_ASKERS") patch-only caller) asks where it goes ($(tr -s ' ' '\n' <<< "$ASKERS" | grep -c .) files, sets match)"
 else
-  bad "B1 renders-a-vhost and asks-where-it-goes disagree — renders: [${RENDERERS:-none}] asks: [${ASKERS:-none}]"
+  bad "B1 expected vhost_target callers and actual callers disagree — expected: [${EXPECTED_ASKERS:-none}] asks: [${ASKERS:-none}]"
 fi
 
 # B2–B5 — each writer named SEPARATELY. An arm that ORs the four lets one file
@@ -218,6 +221,9 @@ b_writer "B2" "$NGX_RT_S"   'async fn put_site'              "$NGX_RT"
 b_writer "B3" "$SSL_SVC_S"  'async fn enable_ssl_for_site'   "$SSL_SVC"
 b_writer "B4" "$GIT_SVC_S"  'async fn setup_nginx_proxy'     "$GIT_SVC"
 b_writer "B5" "$DAPPS_RT_S" 'async fn expose_domain'         "$DAPPS_RT"
+WPV_SVC=panel/agent/src/services/wp_vulnerability.rs
+WPV_SVC_S=$(subj "$WPV_SVC" 2>/dev/null) || WPV_SVC_S=""
+b_writer "B6" "$WPV_SVC_S"  'async fn block_php_uploads'     "$WPV_SVC"
 
 echo "§C  a write that did not go into service does not claim a reload"
 
@@ -243,6 +249,7 @@ c_order() {
 c_order "C1" "$NGX_RT_S"  'async fn put_site'            "$NGX_RT"
 c_order "C2" "$SSL_SVC_S" 'async fn enable_ssl_for_site' "$SSL_SVC"
 c_order "C3" "$GIT_SVC_S" 'async fn setup_nginx_proxy'   "$GIT_SVC"
+c_order "C4" "$WPV_SVC_S" 'async fn block_php_uploads'   "$WPV_SVC"
 
 echo "§D  what comes back when a site is enabled is the site as it is now"
 

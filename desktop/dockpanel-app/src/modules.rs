@@ -719,7 +719,9 @@ pub fn parse_phpmyadmin_list_json(val: &serde_json::Value) -> Option<PhpMyAdminR
 
 #[derive(Debug, Clone)]
 struct GitHubReleaseData {
+    #[cfg_attr(test, allow(dead_code))]
     tag_name: String,
+    #[cfg_attr(test, allow(dead_code))]
     html_url: String,
     body: String,
     assets: Vec<(String, String)>,

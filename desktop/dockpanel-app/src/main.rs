@@ -31,8 +31,9 @@ mod updater;
 pub mod wordpress;
 pub mod xdebug;
 
+#[cfg(test)]
+use axum::extract::{Path, State};
 use axum::{
-    extract::{Path, State},
     http::{header, StatusCode},
     response::IntoResponse,
     Json, Router,

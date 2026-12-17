@@ -487,8 +487,13 @@ else
 fi
 
 CB=$(subj "$CRONS_BE") || CB=""
-STA=$(fnbody "$CB" "sync_crons_to_agent")
-if [ -n "$STA" ] && ! has "$STA" 'enabled *= *true'; then
+# `sync_crons_to_agent` is a thin wrapper around `sync_crons_for_site` so route
+# handlers and the site-rename path share one implementation. Check both: the
+# wrapper must still delegate, and the real helper must send the full set with
+# each cron's `enabled` flag.
+STA_WRAP=$(fnbody "$CB" "sync_crons_to_agent")
+STA=$(fnbody "$CB" "sync_crons_for_site")
+if [ -n "$STA" ] && has "$STA" '/crons/sync' && has "$STA_WRAP" 'sync_crons_for_site' && ! has "$STA" 'enabled *= *true'; then
   ok "D4 the panel sends the site's FULL cron set, so the payload is authoritative"
 else
   bad "D4 sending only enabled crons makes the payload ambiguous and forces the global wipe"

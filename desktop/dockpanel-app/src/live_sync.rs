@@ -2,7 +2,9 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Cursor, Read, Write};
+#[cfg(test)]
+use std::io::Cursor;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
@@ -907,6 +909,7 @@ try {
     sql
 }
 
+#[cfg(test)]
 fn should_exclude_from_push(root: &Path, path: &Path, rel_slash: &str, name: &str, skip_wp_config: bool, has_local_sqlite: bool) -> bool {
     should_exclude_from_push_ex(root, path, rel_slash, name, skip_wp_config, has_local_sqlite, false)
 }
