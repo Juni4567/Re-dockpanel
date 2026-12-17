@@ -89,6 +89,7 @@ export function ServiceReadinessView({
   data,
   collapsed,
   startingMariaDb,
+  defaultPopoverOpen = false,
   onToggleCollapse,
   onStartMariaDb,
   onRefresh,
@@ -96,11 +97,12 @@ export function ServiceReadinessView({
   data: ServicesStatusPayload;
   collapsed: boolean;
   startingMariaDb?: boolean;
+  defaultPopoverOpen?: boolean;
   onToggleCollapse: () => void;
   onStartMariaDb?: () => void;
   onRefresh?: () => void;
 }) {
-  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [popoverOpen, setPopoverOpen] = useState(defaultPopoverOpen);
   const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -123,21 +125,117 @@ export function ServiceReadinessView({
   const needsMariaDbStart = Boolean(mdb && (mdb.status === "stopped" || mdb.status === "error"));
   const readyCount = data.services.filter((s) => s.status === "ready").length;
   const totalCount = data.services.length;
-  const hasAttention = data.initializing || needsMariaDbStart || data.services.some((s) => s.status === "error");
+  const hasAttention =
+    data.initializing ||
+    needsMariaDbStart ||
+    data.services.some((s) => s.status === "error" || s.status === "starting");
 
-  // Compact floating pill when collapsed & healthy
+  const renderPopover = (placement: "above" | "below") => {
+    const positionClasses =
+      placement === "above"
+        ? "bottom-full mb-2 right-0 w-[calc(100vw-1.5rem)] sm:w-[440px]"
+        : "left-4 right-4 sm:left-auto sm:right-6 top-full mt-1.5 sm:w-[440px]";
+
+    return (
+      <div
+        className={`absolute ${positionClasses} z-40 rounded-lg border border-dark-600 bg-dark-900 shadow-2xl p-3.5 space-y-3`}
+      >
+        <div className="flex items-center justify-between gap-2 pb-2 border-b border-dark-700">
+          <div>
+            <h3 className="text-xs font-semibold text-dark-50">Local Runtime Services</h3>
+            <p className="text-[11px] text-dark-400 mt-0.5">{data.summary}</p>
+          </div>
+          <Link
+            to="/system"
+            onClick={() => setPopoverOpen(false)}
+            className="text-[11px] font-medium text-rust-400 hover:text-rust-300 shrink-0"
+          >
+            System Telemetry →
+          </Link>
+        </div>
+        <div className="divide-y divide-dark-800">
+          {data.services.map((svc) => {
+            const st = statusIndicator(svc.status);
+            const href = serviceRoute(svc.id);
+            return (
+              <div key={svc.id} className="py-2 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${st.dot}`} />
+                    <span className="text-xs font-semibold text-dark-100">{svc.name}</span>
+                    {svc.port ? (
+                      <span className="text-[10px] font-mono text-dark-400">:{svc.port}</span>
+                    ) : null}
+                  </div>
+                  <p className="text-[11px] text-dark-400 truncate mt-0.5 pl-4">{svc.detail}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {svc.id === "mariadb" && (svc.status === "stopped" || svc.status === "error") && onStartMariaDb ? (
+                    <button
+                      type="button"
+                      onClick={onStartMariaDb}
+                      disabled={startingMariaDb}
+                      className="px-2 py-1 rounded bg-rust-500 hover:bg-rust-600 text-white text-[11px] font-semibold disabled:opacity-50"
+                    >
+                      {startingMariaDb ? "Starting..." : "Start"}
+                    </button>
+                  ) : href ? (
+                    <Link
+                      to={href}
+                      onClick={() => setPopoverOpen(false)}
+                      className="px-2 py-1 rounded bg-dark-800 hover:bg-dark-700 border border-dark-700 text-[11px] text-dark-200"
+                    >
+                      Open
+                    </Link>
+                  ) : (
+                    <span className="text-[11px] font-mono text-dark-400">{st.label}</span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  // Compact floating pill when collapsed & healthy — anchored fixed bottom-right so it never leaves a strip above .page-header
   if (collapsed && !hasAttention) {
     return (
-      <div className="px-4 lg:px-6 pt-2 flex justify-end">
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-dark-900/90 border border-emerald-500/30 text-emerald-300 hover:bg-dark-800 transition-colors"
-          title={data.summary}
-        >
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-          System Ready ({readyCount}/{totalCount})
-        </button>
+      <div
+        ref={popoverRef}
+        role="status"
+        aria-live="polite"
+        className="fixed bottom-3 right-3 z-30 pointer-events-auto"
+      >
+        <div className="inline-flex items-center rounded-full bg-dark-900/90 border border-emerald-500/30 text-emerald-300 shadow-lg backdrop-blur-sm">
+          <button
+            type="button"
+            onClick={() => setPopoverOpen((v) => !v)}
+            aria-expanded={popoverOpen}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-l-full text-[11px] font-mono hover:bg-dark-800 transition-colors"
+            title={data.summary}
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            System Ready ({readyCount}/{totalCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPopoverOpen(false);
+              onToggleCollapse();
+            }}
+            className="pr-2 pl-1 py-1 rounded-r-full text-dark-400 hover:text-dark-100 hover:bg-dark-800 transition-colors"
+            title="Expand status bar"
+            aria-label="Expand status bar"
+          >
+            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="m4.5 15.75 7.5-7.5 7.5 7.5" />
+            </svg>
+          </button>
+        </div>
+
+        {popoverOpen && renderPopover("above")}
       </div>
     );
   }
@@ -306,65 +404,7 @@ export function ServiceReadinessView({
       </div>
 
       {/* Expandable Service Inspector Popover */}
-      {popoverOpen && (
-        <div className="absolute left-4 right-4 sm:left-auto sm:right-6 top-full mt-1.5 z-40 sm:w-[440px] rounded-lg border border-dark-600 bg-dark-900 shadow-2xl p-3.5 space-y-3">
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-dark-700">
-            <div>
-              <h3 className="text-xs font-semibold text-dark-50">Local Runtime Services</h3>
-              <p className="text-[11px] text-dark-400 mt-0.5">{data.summary}</p>
-            </div>
-            <Link
-              to="/system"
-              onClick={() => setPopoverOpen(false)}
-              className="text-[11px] font-medium text-rust-400 hover:text-rust-300 shrink-0"
-            >
-              System Telemetry →
-            </Link>
-          </div>
-          <div className="divide-y divide-dark-800">
-            {data.services.map((svc) => {
-              const st = statusIndicator(svc.status);
-              const href = serviceRoute(svc.id);
-              return (
-                <div key={svc.id} className="py-2 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${st.dot}`} />
-                      <span className="text-xs font-semibold text-dark-100">{svc.name}</span>
-                      {svc.port ? (
-                        <span className="text-[10px] font-mono text-dark-400">:{svc.port}</span>
-                      ) : null}
-                    </div>
-                    <p className="text-[11px] text-dark-400 truncate mt-0.5 pl-4">{svc.detail}</p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {svc.id === "mariadb" && (svc.status === "stopped" || svc.status === "error") && onStartMariaDb ? (
-                      <button
-                        type="button"
-                        onClick={onStartMariaDb}
-                        disabled={startingMariaDb}
-                        className="px-2 py-1 rounded bg-rust-500 hover:bg-rust-600 text-white text-[11px] font-semibold disabled:opacity-50"
-                      >
-                        {startingMariaDb ? "Starting..." : "Start"}
-                      </button>
-                    ) : href ? (
-                      <Link
-                        to={href}
-                        onClick={() => setPopoverOpen(false)}
-                        className="px-2 py-1 rounded bg-dark-800 hover:bg-dark-700 border border-dark-700 text-[11px] text-dark-200"
-                      >
-                        Open
-                      </Link>
-                    ) : (
-                      <span className="text-[11px] font-mono text-dark-400">{st.label}</span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {popoverOpen && renderPopover("below")}
     </div>
   );
 }

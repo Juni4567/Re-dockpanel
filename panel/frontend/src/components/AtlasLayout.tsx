@@ -97,7 +97,7 @@ export function AtlasTopbarChrome() {
         {/* Desktop nav tabs */}
         <nav
           aria-label="Main navigation"
-          className="hidden md:flex items-center gap-1 flex-1 overflow-x-auto scrollbar-none"
+          className="hidden md:flex items-center gap-1 flex-1 min-w-0 overflow-x-auto overflow-y-hidden whitespace-nowrap py-1 scrollbar-none"
         >
           {visibleGroups.map((group, gi) => (
             <div key={group.key} className="contents">

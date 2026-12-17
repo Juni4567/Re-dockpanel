@@ -76,5 +76,67 @@ describe("ServiceReadinessBanner Component", () => {
       )
     );
     expect(htmlCollapsed).toContain("System Ready (4/4)");
+    expect(htmlCollapsed).toContain("fixed bottom-3 right-3 z-30");
+    expect(htmlCollapsed).toContain("pointer-events-auto");
+    expect(htmlCollapsed).not.toContain("border-b");
+    expect(htmlCollapsed).not.toContain("w-full");
+    expect(htmlCollapsed).not.toContain("px-4 lg:px-6 pt-2");
+  });
+
+  it("anchors collapsed healthy chip popover above the chip so it stays inside viewport", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(ServiceReadinessView, {
+          data: readyPayload,
+          collapsed: true,
+          defaultPopoverOpen: true,
+          onToggleCollapse: () => {},
+        })
+      )
+    );
+    expect(html).toContain("Local Runtime Services");
+    expect(html).toContain("bottom-full mb-2 right-0");
+    expect(html).not.toContain("top-full");
+  });
+
+  it("keeps elevated top alert banner in normal flow when starting or offline even if collapsed", () => {
+    const htmlStartingCollapsed = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(ServiceReadinessView, {
+          data: startingPayload,
+          collapsed: true,
+          onToggleCollapse: () => {},
+        })
+      )
+    );
+    expect(htmlStartingCollapsed).toContain("Starting Services");
+    expect(htmlStartingCollapsed).toContain("border-b");
+    expect(htmlStartingCollapsed).not.toContain("fixed bottom-3 right-3");
+
+    const offlinePayload: ServicesStatusPayload = {
+      ...readyPayload,
+      ready: false,
+      services: readyPayload.services.map((s) =>
+        s.id === "mariadb" ? { ...s, status: "stopped", detail: "Stopped" } : s
+      ),
+    };
+    const htmlOfflineCollapsed = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(ServiceReadinessView, {
+          data: offlinePayload,
+          collapsed: true,
+          onToggleCollapse: () => {},
+        })
+      )
+    );
+    expect(htmlOfflineCollapsed).toContain("Database Offline");
+    expect(htmlOfflineCollapsed).toContain("border-b");
+    expect(htmlOfflineCollapsed).not.toContain("fixed bottom-3 right-3");
   });
 });

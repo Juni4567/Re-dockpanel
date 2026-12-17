@@ -51,6 +51,81 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
 
   const expanded = hovered || focusedWithin || pinned;
 
+  const showLabels = expanded || sidebarOpen;
+
+  const renderNavItem = (item: (typeof visibleGroups)[number]["items"][number]) => (
+    <NavLink
+      key={item.to}
+      to={item.to}
+      end={item.to === "/"}
+      onClick={() => setSidebarOpen(false)}
+    >
+      {({ isActive }) => (
+        <div
+          title={!showLabels ? item.label : undefined}
+          className={[
+            `flex items-center py-2.5 rounded-lg transition-all ${
+              showLabels ? "gap-3 px-3" : "justify-center px-0"
+            }`,
+            isActive
+              ? "bg-rust-500/10 text-rust-400 border-l-2 border-rust-500 ml-0.5"
+              : "text-dark-300 hover:text-dark-100 hover:bg-dark-700/30",
+          ].join(" ")}
+        >
+          <div
+            className={`relative shrink-0 flex items-center justify-center transition-all duration-200 ${
+              showLabels ? "w-5 h-5" : "w-7 h-7"
+            }`}
+          >
+            <Icon
+              name={item.iconName}
+              className={`transition-all duration-200 ${
+                showLabels ? "w-[19px] h-[19px]" : "w-6 h-6"
+              }`}
+            />
+            {!showLabels && item.to === "/monitoring" && (firingCount > 0 || incidentCount > 0) && (
+              <span
+                title={
+                  firingCount > 0
+                    ? `${firingCount} firing alert${firingCount === 1 ? "" : "s"}`
+                    : `${incidentCount} open incident${incidentCount === 1 ? "" : "s"}`
+                }
+                className={`absolute top-0 right-0 w-2 h-2 rounded-full ${
+                  firingCount > 0 ? "bg-danger-500" : "bg-warn-500"
+                }`}
+              />
+            )}
+          </div>
+          {showLabels && (
+            <span className="text-sm whitespace-nowrap overflow-hidden">
+              {item.label}
+            </span>
+          )}
+          {showLabels && item.to === "/monitoring" && (firingCount > 0 || incidentCount > 0) && (
+            <span className="ml-auto flex items-center gap-1">
+              {firingCount > 0 && (
+                <span
+                  title={`${firingCount} firing alert${firingCount === 1 ? "" : "s"}`}
+                  className="px-1.5 py-0.5 text-xs font-bold bg-danger-500 text-white rounded-full min-w-[20px] text-center shrink-0"
+                >
+                  {badgeCount(firingCount)}
+                </span>
+              )}
+              {incidentCount > 0 && (
+                <span
+                  title={`${incidentCount} open incident${incidentCount === 1 ? "" : "s"}`}
+                  className="px-1.5 py-0.5 text-xs font-bold bg-warn-500 text-dark-900 rounded-full min-w-[20px] text-center shrink-0"
+                >
+                  {badgeCount(incidentCount)}
+                </span>
+              )}
+            </span>
+          )}
+        </div>
+      )}
+    </NavLink>
+  );
+
   return (
     <>
       {sidebarOpen && (
@@ -61,18 +136,21 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
         />
       )}
 
+      {/* Non-expanding collapsed-rail spacer so hovering the overlay never reflows <main> */}
+      <div className="hidden md:block md:w-16 shrink-0" aria-hidden="true" />
+
       <aside
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         onFocus={() => setFocusedWithin(true)}
         onBlur={handleBlur}
         className={[
-          "fixed inset-y-0 left-0 z-50 flex flex-col shrink-0",
+          "fixed inset-y-0 left-0 z-50 md:z-30 flex flex-col shrink-0",
           "bg-dark-950/80 backdrop-blur-xl border-r border-dark-600/30 text-dark-50",
           "transition-all duration-200 ease-in-out overflow-hidden",
-          expanded ? "md:w-56" : "md:w-16",
+          expanded ? "md:w-56 md:shadow-2xl" : "md:w-16",
           sidebarOpen ? "w-56 translate-x-0" : "-translate-x-full",
-          "md:relative md:translate-x-0",
+          "md:fixed md:inset-y-0 md:left-0 md:translate-x-0",
         ].join(" ")}
       >
         {/* Logo + pin/close */}
@@ -216,68 +294,7 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
         >
           {flatNav ? (
             <div className="space-y-0.5">
-              {visibleGroups
-                .flatMap((g) => g.items)
-                .map((item) => (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.to === "/"}
-                    onClick={() => setSidebarOpen(false)}
-                  >
-                    {({ isActive }) => (
-                      <div
-                        title={!expanded && !sidebarOpen ? item.label : undefined}
-                        className={[
-                          `flex items-center py-2.5 rounded-lg transition-all ${
-                            expanded || sidebarOpen ? "gap-3 px-3" : "justify-center px-0"
-                          }`,
-                          isActive
-                            ? "bg-rust-500/10 text-rust-400 border-l-2 border-rust-500 ml-0.5"
-                            : "text-dark-300 hover:text-dark-100 hover:bg-dark-700/30",
-                        ].join(" ")}
-                      >
-                        <div
-                          className={`shrink-0 flex items-center justify-center transition-all duration-200 ${
-                            expanded || sidebarOpen ? "w-5 h-5" : "w-7 h-7"
-                          }`}
-                        >
-                          <Icon
-                            name={item.iconName}
-                            className={`transition-all duration-200 ${
-                              expanded || sidebarOpen ? "w-[19px] h-[19px]" : "w-6 h-6"
-                            }`}
-                          />
-                        </div>
-                        {(expanded || sidebarOpen) && (
-                          <span className="text-sm whitespace-nowrap overflow-hidden">
-                            {item.label}
-                          </span>
-                        )}
-                        {item.to === "/monitoring" && (firingCount > 0 || incidentCount > 0) && (
-                          <span className="ml-auto flex items-center gap-1">
-                            {firingCount > 0 && (
-                              <span
-                                title={`${firingCount} firing alert${firingCount === 1 ? "" : "s"}`}
-                                className="px-1.5 py-0.5 text-xs font-bold bg-danger-500 text-white rounded-full min-w-[20px] text-center shrink-0"
-                              >
-                                {badgeCount(firingCount)}
-                              </span>
-                            )}
-                            {incidentCount > 0 && (
-                              <span
-                                title={`${incidentCount} open incident${incidentCount === 1 ? "" : "s"}`}
-                                className="px-1.5 py-0.5 text-xs font-bold bg-warn-500 text-dark-900 rounded-full min-w-[20px] text-center shrink-0"
-                              >
-                                {badgeCount(incidentCount)}
-                              </span>
-                            )}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </NavLink>
-                ))}
+              {visibleGroups.flatMap((g) => g.items).map(renderNavItem)}
             </div>
           ) : (
             visibleGroups.map((group, gi) => (
@@ -285,74 +302,13 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
                 <div
                   className={[
                     "px-3 pb-1.5 text-[10px] text-dark-400 uppercase tracking-widest whitespace-nowrap overflow-hidden transition-opacity duration-200",
-                    expanded || sidebarOpen ? "opacity-100" : "opacity-0",
+                    showLabels ? "opacity-100" : "opacity-0",
                   ].join(" ")}
                 >
                   {group.label}
                 </div>
 
-                <div className="space-y-0.5">
-                  {group.items.map((item) => (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      end={item.to === "/"}
-                      onClick={() => setSidebarOpen(false)}
-                    >
-                      {({ isActive }) => (
-                        <div
-                          title={!expanded && !sidebarOpen ? item.label : undefined}
-                          className={[
-                            `flex items-center py-2.5 rounded-lg transition-all ${
-                              expanded || sidebarOpen ? "gap-3 px-3" : "justify-center px-0"
-                            }`,
-                            isActive
-                              ? "bg-rust-500/10 text-rust-400 border-l-2 border-rust-500 ml-0.5"
-                              : "text-dark-300 hover:text-dark-100 hover:bg-dark-700/30",
-                          ].join(" ")}
-                        >
-                          <div
-                            className={`shrink-0 flex items-center justify-center transition-all duration-200 ${
-                              expanded || sidebarOpen ? "w-5 h-5" : "w-7 h-7"
-                            }`}
-                          >
-                            <Icon
-                              name={item.iconName}
-                              className={`transition-all duration-200 ${
-                                expanded || sidebarOpen ? "w-[19px] h-[19px]" : "w-6 h-6"
-                              }`}
-                            />
-                          </div>
-                          {(expanded || sidebarOpen) && (
-                            <span className="text-sm whitespace-nowrap overflow-hidden">
-                              {item.label}
-                            </span>
-                          )}
-                          {item.to === "/monitoring" && (firingCount > 0 || incidentCount > 0) && (
-                            <span className="ml-auto flex items-center gap-1">
-                              {firingCount > 0 && (
-                                <span
-                                  title={`${firingCount} firing alert${firingCount === 1 ? "" : "s"}`}
-                                  className="px-1.5 py-0.5 text-xs font-bold bg-danger-500 text-white rounded-full min-w-[20px] text-center shrink-0"
-                                >
-                                  {badgeCount(firingCount)}
-                                </span>
-                              )}
-                              {incidentCount > 0 && (
-                                <span
-                                  title={`${incidentCount} open incident${incidentCount === 1 ? "" : "s"}`}
-                                  className="px-1.5 py-0.5 text-xs font-bold bg-warn-500 text-dark-900 rounded-full min-w-[20px] text-center shrink-0"
-                                >
-                                  {badgeCount(incidentCount)}
-                                </span>
-                              )}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </NavLink>
-                  ))}
-                </div>
+                <div className="space-y-0.5">{group.items.map(renderNavItem)}</div>
               </div>
             ))
           )}
