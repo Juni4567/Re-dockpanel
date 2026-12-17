@@ -524,21 +524,160 @@ pub async fn theme_action(
     Ok(Json(resp))
 }
 
-/// POST /api/sites/{id}/wordpress/auto-update — Toggle auto-updates.
+pub fn normalize_autoupdate_request(
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let has_core = body.get("core").is_some();
+    let has_plugins = body.get("plugins").is_some();
+    let has_themes = body.get("themes").is_some();
+
+    let (core, plugins, themes) = if !has_core && !has_plugins && !has_themes {
+        let enabled = body
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing auto-update settings"))?;
+        if enabled {
+            ("minor".to_string(), true, true)
+        } else {
+            ("disabled".to_string(), false, false)
+        }
+    } else {
+        let core = match body.get("core") {
+            None => "disabled".to_string(),
+            Some(v) => {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| err(StatusCode::BAD_REQUEST, "core must be a string"))?;
+                match s {
+                    "disabled" | "minor" | "all" => s.to_string(),
+                    _ => {
+                        return Err(err(
+                            StatusCode::BAD_REQUEST,
+                            "core must be 'disabled', 'minor', or 'all'",
+                        ));
+                    }
+                }
+            }
+        };
+        let plugins = match body.get("plugins") {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "plugins must be a boolean"))?,
+        };
+        let themes = match body.get("themes") {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "themes must be a boolean"))?,
+        };
+        (core, plugins, themes)
+    };
+
+    let enabled = core != "disabled" || plugins || themes;
+    Ok(serde_json::json!({
+        "core": core,
+        "plugins": plugins,
+        "themes": themes,
+        "enabled": enabled,
+    }))
+}
+
+fn normalize_autoupdate_response(
+    resp: &serde_json::Value,
+    fallback: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    if let Some(core) = resp.get("core").and_then(|v| v.as_str()) {
+        let plugins = resp
+            .get("plugins")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let themes = resp
+            .get("themes")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let enabled = resp
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| core != "disabled" || plugins || themes);
+        return serde_json::json!({
+            "core": core,
+            "plugins": plugins,
+            "themes": themes,
+            "enabled": enabled,
+        });
+    }
+    if let Some(fb) = fallback {
+        return serde_json::json!({
+            "core": fb["core"],
+            "plugins": fb["plugins"],
+            "themes": fb["themes"],
+            "enabled": fb["enabled"],
+        });
+    }
+    let enabled = resp
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if enabled {
+        serde_json::json!({
+            "core": "minor",
+            "plugins": true,
+            "themes": true,
+            "enabled": true,
+        })
+    } else {
+        serde_json::json!({
+            "core": "disabled",
+            "plugins": false,
+            "themes": false,
+            "enabled": false,
+        })
+    }
+}
+
+async fn apply_autoupdate_policy(
+    state: &AppState,
+    claims: &crate::auth::Claims,
+    id: Uuid,
+    body: serde_json::Value,
+    err_context: &str,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let policy = normalize_autoupdate_request(&body)?;
+    let (domain, agent) = crate::helpers::site_agent_for_caller(state, id, claims).await?;
+
+    let resp: serde_json::Value = agent
+        .post(&format!("/wordpress/{domain}/auto-update"), Some(policy.clone()))
+        .await
+        .map_err(|e| agent_error(err_context, e))?;
+
+    Ok(Json(normalize_autoupdate_response(&resp, Some(&policy))))
+}
+
+/// GET /api/sites/{id}/wordpress/auto-update — Get auto-update policy.
+pub async fn get_auto_update(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
+
+    let resp: serde_json::Value = agent
+        .get(&format!("/wordpress/{domain}/auto-update"))
+        .await
+        .map_err(|e| agent_error("WordPress", e))?;
+
+    Ok(Json(normalize_autoupdate_response(&resp, None)))
+}
+
+/// POST /api/sites/{id}/wordpress/auto-update — Toggle or set auto-update policy.
 pub async fn set_auto_update(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path(id): Path<Uuid>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
-
-    let resp: serde_json::Value = agent
-        .post(&format!("/wordpress/{domain}/auto-update"), Some(body))
-        .await
-        .map_err(|e| agent_error("WordPress", e))?;
-
-    Ok(Json(resp))
+    apply_autoupdate_policy(&state, &claims, id, body, "WordPress").await
 }
 
 // ---------------------------------------------------------------------------
@@ -1311,13 +1450,7 @@ pub async fn autoupdate_settings(
     Path(id): Path<Uuid>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let (domain, agent) = crate::helpers::site_agent_for_caller(&state, id, &claims).await?;
-    let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-    let resp: serde_json::Value = agent
-        .post(&format!("/wordpress/{domain}/auto-update"), Some(serde_json::json!({ "enabled": enabled })))
-        .await
-        .map_err(|e| agent_error("WP autoupdate settings", e))?;
-    Ok(Json(resp))
+    apply_autoupdate_policy(&state, &claims, id, body, "WP autoupdate settings").await
 }
 
 /// POST /api/sites/{id}/wordpress/reinstall-core — Re-install WordPress core files cleanly
@@ -1717,4 +1850,78 @@ pub async fn wporg_versions(
         "latest_version": raw.get("version").and_then(|v| v.as_str()),
         "versions": versions,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_autoupdate_request_handles_granular_and_legacy() {
+        let disabled = normalize_autoupdate_request(&serde_json::json!({ "enabled": false }))
+            .expect("legacy enabled: false should normalize");
+        assert_eq!(
+            disabled,
+            serde_json::json!({
+                "core": "disabled",
+                "plugins": false,
+                "themes": false,
+                "enabled": false,
+            })
+        );
+
+        let legacy_enabled = normalize_autoupdate_request(&serde_json::json!({ "enabled": true }))
+            .expect("legacy enabled: true should normalize");
+        assert_eq!(
+            legacy_enabled,
+            serde_json::json!({
+                "core": "minor",
+                "plugins": true,
+                "themes": true,
+                "enabled": true,
+            })
+        );
+
+        let plugins_only = normalize_autoupdate_request(&serde_json::json!({
+            "core": "disabled",
+            "plugins": true,
+            "themes": false,
+        }))
+        .expect("granular plugins-only policy should normalize");
+        assert_eq!(
+            plugins_only,
+            serde_json::json!({
+                "core": "disabled",
+                "plugins": true,
+                "themes": false,
+                "enabled": true,
+            })
+        );
+
+        let all_core = normalize_autoupdate_request(&serde_json::json!({
+            "core": "all",
+            "plugins": false,
+            "themes": false,
+        }))
+        .expect("granular core=all should normalize");
+        assert_eq!(
+            all_core,
+            serde_json::json!({
+                "core": "all",
+                "plugins": false,
+                "themes": false,
+                "enabled": true,
+            })
+        );
+
+        assert!(
+            normalize_autoupdate_request(&serde_json::json!({
+                "core": "invalid",
+                "plugins": false,
+                "themes": false,
+            }))
+            .is_err(),
+            "invalid core value must be rejected"
+        );
+    }
 }

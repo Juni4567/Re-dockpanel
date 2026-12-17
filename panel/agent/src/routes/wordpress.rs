@@ -59,7 +59,14 @@ pub struct DebugLogQuery {
 
 #[derive(serde::Deserialize)]
 pub struct AutoUpdateRequest {
-    enabled: bool,
+    #[serde(default)]
+    core: Option<String>,
+    #[serde(default)]
+    plugins: Option<bool>,
+    #[serde(default)]
+    themes: Option<bool>,
+    #[serde(default)]
+    enabled: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -367,8 +374,12 @@ async fn get_auto_update(
     Path(domain): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     validate_domain(&domain)?;
+    let policy = wordpress::get_auto_update_policy(&domain);
     Ok(Json(serde_json::json!({
-        "enabled": wordpress::is_auto_update_enabled(&domain),
+        "core": policy.core,
+        "plugins": policy.plugins,
+        "themes": policy.themes,
+        "enabled": policy.is_enabled(),
     })))
 }
 
@@ -377,15 +388,53 @@ async fn set_auto_update(
     Json(body): Json<AutoUpdateRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     validate_domain(&domain)?;
-    wordpress::set_auto_update(&domain, body.enabled)
+    let policy = if body.core.is_none() && body.plugins.is_none() && body.themes.is_none() {
+        match body.enabled {
+            Some(true) => wordpress::AutoUpdatePolicy {
+                core: "minor".to_string(),
+                plugins: true,
+                themes: true,
+            },
+            Some(false) => wordpress::AutoUpdatePolicy::disabled(),
+            None => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "Missing auto-update settings"})),
+                ));
+            }
+        }
+    } else {
+        let core = match body.core.as_deref() {
+            None => "disabled".to_string(),
+            Some(c @ ("disabled" | "minor" | "all")) => c.to_string(),
+            Some(_) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "core must be 'disabled', 'minor', or 'all'"})),
+                ));
+            }
+        };
+        wordpress::AutoUpdatePolicy {
+            core,
+            plugins: body.plugins.unwrap_or(false),
+            themes: body.themes.unwrap_or(false),
+        }
+    };
+
+    let saved = wordpress::set_auto_update_policy(&domain, &policy)
         .await
-        .map(|_| Json(serde_json::json!({ "ok": true })))
         .map_err(|e| {
             (
-                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::UNPROCESSABLE_ENTITY,
                 Json(serde_json::json!({"error": e})),
             )
-        })
+        })?;
+    Ok(Json(serde_json::json!({
+        "core": saved.core,
+        "plugins": saved.plugins,
+        "themes": saved.themes,
+        "enabled": saved.is_enabled(),
+    })))
 }
 
 /// POST /wordpress/{domain}/vuln-scan — Scan for plugin vulnerabilities

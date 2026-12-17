@@ -11,6 +11,7 @@ import { isDesktopApp } from "../utils/desktop";
 import { generateStrongPassword } from "../utils/password";
 import { useDesktopPorts } from "../hooks/useDesktopPorts";
 import InstallWordPressModal from "../components/InstallWordPressModal";
+import CloneSiteModal, { type CloneSiteResponse } from "../components/CloneSiteModal";
 import Modal from "../components/Modal";
 import Tabs from "../components/Tabs";
 import WpExtensionTable from "../components/WpExtensionTable";
@@ -192,6 +193,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   const [showIntegrityModal, setShowIntegrityModal] = useState(false);
   const [showMitigateModal, setShowMitigateModal] = useState(false);
   const [showCopyDataModal, setShowCopyDataModal] = useState(false);
+  const [showCloneModal, setShowCloneModal] = useState(false);
   const [showPassModal, setShowPassModal] = useState(false);
   const [showDebugModal, setShowDebugModal] = useState(false);
   const [showCacheModal, setShowCacheModal] = useState(false);
@@ -251,8 +253,12 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   // Caching modal
   const [cacheClearing, setCacheClearing] = useState(false);
 
-  // Autoupdate settings
+  // Autoupdate settings (Cloud-only modal state, separate from WpExtensionTable toggles)
   const [autoUpdateCore, setAutoUpdateCore] = useState<"minor" | "all" | "disabled">("minor");
+  const [modalAutoUpdatePlugins, setModalAutoUpdatePlugins] = useState(false);
+  const [modalAutoUpdateThemes, setModalAutoUpdateThemes] = useState(false);
+  const [loadingAutoupdate, setLoadingAutoupdate] = useState(false);
+  const [savingAutoupdate, setSavingAutoupdate] = useState(false);
 
   // Selected plugins / themes for bulk action
   const [selectedPlugins, setSelectedPlugins] = useState<Set<string>>(new Set());
@@ -886,6 +892,31 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     }
   };
 
+  const openAutoupdateModal = async () => {
+    setShowAutoupdateModal(true);
+    if (!id || desktop) return;
+    setLoadingAutoupdate(true);
+    try {
+      const policy = await api.get<{
+        core?: "disabled" | "minor" | "all";
+        plugins?: boolean;
+        themes?: boolean;
+        enabled?: boolean;
+      }>(`/sites/${id}/wordpress/auto-update`);
+      if (policy.core === "disabled" || policy.core === "minor" || policy.core === "all") {
+        setAutoUpdateCore(policy.core);
+      } else {
+        setAutoUpdateCore(policy.enabled ? "minor" : "disabled");
+      }
+      setModalAutoUpdatePlugins(Boolean(policy.plugins));
+      setModalAutoUpdateThemes(Boolean(policy.themes));
+    } catch {
+      // Keep existing draft values if read fails
+    } finally {
+      setLoadingAutoupdate(false);
+    }
+  };
+
   // Open Copy Data Modal & fetch destination sites
   const openCopyDataModal = async () => {
     setShowCopyDataModal(true);
@@ -1271,25 +1302,40 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                       File Manager
                     </Link>
 
-                    <button
-                      onClick={openCopyDataModal}
-                      className="flex items-center gap-1.5 hover:text-dark-50 transition-colors"
-                    >
-                      <svg className="w-4 h-4 text-dark-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-                      </svg>
-                      Copy Data
-                    </button>
+                    {!desktop && (
+                      <button
+                        onClick={openCopyDataModal}
+                        className="flex items-center gap-1.5 hover:text-dark-50 transition-colors"
+                      >
+                        <svg className="w-4 h-4 text-dark-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+                        </svg>
+                        Copy Data
+                      </button>
+                    )}
 
-                    <Link
-                      to={`/sites/${id}?tab=staging`}
-                      className="flex items-center gap-1.5 hover:text-dark-50 transition-colors"
-                    >
-                      <svg className="w-4 h-4 text-dark-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                      </svg>
-                      Clone
-                    </Link>
+                    {desktop ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowCloneModal(true)}
+                        className="flex items-center gap-1.5 hover:text-dark-50 transition-colors"
+                      >
+                        <svg className="w-4 h-4 text-dark-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                        </svg>
+                        Clone
+                      </button>
+                    ) : (
+                      <Link
+                        to={`/sites/${id}?tab=staging`}
+                        className="flex items-center gap-1.5 hover:text-dark-50 transition-colors"
+                      >
+                        <svg className="w-4 h-4 text-dark-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                        </svg>
+                        Clone
+                      </Link>
+                    )}
 
                     <Link
                       to={`/sites/${id}/backups`}
@@ -2077,12 +2123,15 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                 </svg>
                 Updates
               </button>
-              <button
-                onClick={() => setShowAutoupdateModal(true)}
-                className="text-accent-400 hover:underline transition-colors"
-              >
-                Autoupdate settings
-              </button>
+              {!desktop && (
+                <button
+                  type="button"
+                  onClick={openAutoupdateModal}
+                  className="text-accent-400 hover:underline transition-colors"
+                >
+                  Autoupdate settings
+                </button>
+              )}
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -2577,6 +2626,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
       </Modal>
 
       {/* Copy Data Modal */}
+      {!desktop && (
       <Modal
         isOpen={showCopyDataModal}
         onClose={() => setShowCopyDataModal(false)}
@@ -2655,6 +2705,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
               </label>
             </div>
       </Modal>
+      )}
 
       {/* Password Protection Modal */}
       <Modal
@@ -2884,76 +2935,114 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
       </Modal>
 
       {/* Autoupdate Settings Modal */}
-      <Modal
-        isOpen={showAutoupdateModal}
-        onClose={() => setShowAutoupdateModal(false)}
-        size="sm"
-        title="Autoupdate Settings"
-        subtitle="Set automated security update policies for WordPress Core, Plugins, and Themes."
-        bodyClassName="p-6 space-y-3 text-xs"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setShowAutoupdateModal(false)}
-              className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors"
+      {!desktop && (
+        <Modal
+          isOpen={showAutoupdateModal}
+          onClose={() => setShowAutoupdateModal(false)}
+          preventClose={savingAutoupdate}
+          size="sm"
+          title="Autoupdate Settings"
+          subtitle="Set automated security update policies for WordPress Core, Plugins, and Themes."
+          bodyClassName="p-6 space-y-3 text-xs"
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={() => setShowAutoupdateModal(false)}
+                disabled={savingAutoupdate}
+                className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={loadingAutoupdate || savingAutoupdate}
+                onClick={async () => {
+                  setSavingAutoupdate(true);
+                  try {
+                    const saved = await api.post<{
+                      core: "disabled" | "minor" | "all";
+                      plugins: boolean;
+                      themes: boolean;
+                      enabled: boolean;
+                    }>(`/sites/${id}/wordpress/autoupdate-settings`, {
+                      core: autoUpdateCore,
+                      plugins: modalAutoUpdatePlugins,
+                      themes: modalAutoUpdateThemes,
+                    });
+                    setAutoUpdateCore(saved.core);
+                    setModalAutoUpdatePlugins(saved.plugins);
+                    setModalAutoUpdateThemes(saved.themes);
+                    setInfo((prev) => (prev ? { ...prev, auto_update: saved.enabled } : prev));
+                    showGlobalNotification("success", "Autoupdate settings saved");
+                    setShowAutoupdateModal(false);
+                  } catch (e) {
+                    showGlobalNotification("error", e instanceof Error ? e.message : "Failed to save autoupdate settings");
+                  } finally {
+                    setSavingAutoupdate(false);
+                  }
+                }}
+                className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors disabled:opacity-50"
+              >
+                {savingAutoupdate ? "Saving..." : "Save"}
+              </button>
+            </>
+          }
+        >
+          <div>
+            <label htmlFor="wp-autoupdate-core" className="block text-dark-200 mb-1 font-medium">Core Updates</label>
+            <select
+              id="wp-autoupdate-core"
+              value={autoUpdateCore}
+              disabled={loadingAutoupdate || savingAutoupdate}
+              onChange={(e) => setAutoUpdateCore(e.target.value as "minor" | "all" | "disabled")}
+              className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-dark-100 outline-none disabled:opacity-50"
             >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await api.post(`/sites/${id}/wordpress/autoupdate-settings`, {
-                    enabled: autoUpdateCore !== "disabled",
-                  });
-                  showGlobalNotification("success", "Autoupdate settings saved");
-                  setShowAutoupdateModal(false);
-                } catch (e) {
-                  showGlobalNotification("error", e instanceof Error ? e.message : "Failed to save autoupdate settings");
-                }
-              }}
-              className="px-4 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium transition-colors"
-            >
-              Save
-            </button>
-          </>
-        }
-      >
-        <div>
-          <label htmlFor="wp-autoupdate-core" className="block text-dark-200 mb-1 font-medium">Core Updates</label>
-          <select
-            id="wp-autoupdate-core"
-            value={autoUpdateCore}
-            onChange={(e) => setAutoUpdateCore(e.target.value as "minor" | "all" | "disabled")}
-            className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded text-dark-100 outline-none"
-          >
-            <option value="minor">Minor updates only (Recommended)</option>
-            <option value="all">Major & minor updates</option>
-            <option value="disabled">Disable automatic core updates</option>
-          </select>
-        </div>
-        <div className="p-3 bg-dark-900 rounded border border-dark-700 space-y-2">
-          <label className="flex items-center justify-between cursor-pointer">
-            <span className="text-dark-100">Plugins Autoupdate</span>
-            <input
-              type="checkbox"
-              checked={autoUpdatePlugins}
-              onChange={(e) => setAutoUpdatePlugins(e.target.checked)}
-              className="rounded border-dark-500 bg-dark-800 text-rust-500"
-            />
-          </label>
-          <label className="flex items-center justify-between cursor-pointer">
-            <span className="text-dark-100">Themes Autoupdate</span>
-            <input
-              type="checkbox"
-              checked={autoUpdateThemes}
-              onChange={(e) => setAutoUpdateThemes(e.target.checked)}
-              className="rounded border-dark-500 bg-dark-800 text-rust-500"
-            />
-          </label>
-        </div>
-      </Modal>
+              <option value="minor">Minor updates only (Recommended)</option>
+              <option value="all">Major & minor updates</option>
+              <option value="disabled">Disable automatic core updates</option>
+            </select>
+          </div>
+          <div className="p-3 bg-dark-900 rounded border border-dark-700 space-y-2">
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-dark-100">Plugins Autoupdate</span>
+              <input
+                type="checkbox"
+                checked={modalAutoUpdatePlugins}
+                disabled={loadingAutoupdate || savingAutoupdate}
+                onChange={(e) => setModalAutoUpdatePlugins(e.target.checked)}
+                className="rounded border-dark-500 bg-dark-800 text-rust-500"
+              />
+            </label>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-dark-100">Themes Autoupdate</span>
+              <input
+                type="checkbox"
+                checked={modalAutoUpdateThemes}
+                disabled={loadingAutoupdate || savingAutoupdate}
+                onChange={(e) => setModalAutoUpdateThemes(e.target.checked)}
+                className="rounded border-dark-500 bg-dark-800 text-rust-500"
+              />
+            </label>
+          </div>
+        </Modal>
+      )}
+
+      {desktop && site && showCloneModal && (
+        <CloneSiteModal
+          isOpen={showCloneModal}
+          onClose={() => setShowCloneModal(false)}
+          siteId={id!}
+          domain={domain}
+          onCloned={(res: CloneSiteResponse) => {
+            const sum = res.clone_summary;
+            const msg = sum
+              ? `Site cloned to ${res.domain}${sum.target_db ? ` with isolated DB "${sum.target_db}"` : ""} (${sum.files_copied} files).`
+              : `Site cloned to ${res.domain}`;
+            showGlobalNotification("success", msg);
+          }}
+        />
+      )}
 
       {/* Hotlink Protection Modal */}
       <Modal

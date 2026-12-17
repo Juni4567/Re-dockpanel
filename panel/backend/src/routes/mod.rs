@@ -1466,7 +1466,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/sites/{id}/wordpress/update/{target}", post(wordpress::update))
         .route("/api/sites/{id}/wordpress/plugin/{action}", post(wordpress::plugin_action))
         .route("/api/sites/{id}/wordpress/theme/{action}", post(wordpress::theme_action))
-        .route("/api/sites/{id}/wordpress/auto-update", post(wordpress::set_auto_update))
+        .route("/api/sites/{id}/wordpress/auto-update", get(wordpress::get_auto_update).post(wordpress::set_auto_update))
         .route("/api/sites/{id}/wordpress/update-safe", post(wordpress::update_safe))
         .route("/api/sites/{id}/wordpress/maintenance", post(wordpress::maintenance_mode))
         .route("/api/sites/{id}/wordpress/clear-cache", post(wordpress::clear_cache))

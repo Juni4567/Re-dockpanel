@@ -1139,16 +1139,108 @@ fn line_marked_for(line: &str, marker: &str) -> bool {
     line.trim_end().ends_with(marker)
 }
 
-/// Set or remove auto-update cron.
-pub async fn set_auto_update(domain: &str, enabled: bool) -> Result<(), String> {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AutoUpdatePolicy {
+    pub core: String,
+    pub plugins: bool,
+    pub themes: bool,
+}
+
+impl AutoUpdatePolicy {
+    pub fn disabled() -> Self {
+        Self {
+            core: "disabled".to_string(),
+            plugins: false,
+            themes: false,
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        matches!(self.core.as_str(), "minor" | "all") || self.plugins || self.themes
+    }
+
+    pub fn normalized(&self) -> Self {
+        Self {
+            core: match self.core.as_str() {
+                "minor" => "minor".to_string(),
+                "all" => "all".to_string(),
+                _ => "disabled".to_string(),
+            },
+            plugins: self.plugins,
+            themes: self.themes,
+        }
+    }
+}
+
+/// Render the daily root crontab entry for a site's auto-update policy,
+/// or `None` when core, plugins, and themes are all disabled.
+pub fn render_auto_update_cron_line(
+    domain: &str,
+    path: &str,
+    policy: &AutoUpdatePolicy,
+) -> Option<String> {
+    let mut steps: Vec<String> = Vec::new();
+    match policy.core.as_str() {
+        "minor" => steps.push(format!(
+            "{WP_CLI} core update --minor --skip-plugins --skip-themes --allow-root --path={path} > /dev/null 2>&1"
+        )),
+        "all" => steps.push(format!(
+            "{WP_CLI} core update --skip-plugins --skip-themes --allow-root --path={path} > /dev/null 2>&1"
+        )),
+        _ => {}
+    }
+    if policy.plugins {
+        steps.push(format!(
+            "{WP_CLI} plugin update --all --skip-plugins --skip-themes --allow-root --path={path} > /dev/null 2>&1"
+        ));
+    }
+    if policy.themes {
+        steps.push(format!(
+            "{WP_CLI} theme update --all --skip-plugins --skip-themes --allow-root --path={path} > /dev/null 2>&1"
+        ));
+    }
+    if steps.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "0 3 * * * {} {}",
+        steps.join("; "),
+        auto_update_marker(domain)
+    ))
+}
+
+/// Parse a domain's auto-update policy from root's crontab contents.
+/// Uses line-anchored marker matching so `example.com` cannot match `example.community`.
+pub fn parse_auto_update_policy_from_crontab(crontab: &str, domain: &str) -> AutoUpdatePolicy {
+    let marker = auto_update_marker(domain);
+    let Some(line) = crontab.lines().find(|l| line_marked_for(l, &marker)) else {
+        return AutoUpdatePolicy::disabled();
+    };
+    let core = if line.contains("core update --minor") {
+        "minor".to_string()
+    } else if line.contains("core update") {
+        "all".to_string()
+    } else {
+        "disabled".to_string()
+    };
+    let plugins = line.contains("plugin update --all");
+    let themes = line.contains("theme update --all");
+    AutoUpdatePolicy {
+        core,
+        plugins,
+        themes,
+    }
+}
+
+/// Set or remove granular auto-update cron policy for a domain.
+pub async fn set_auto_update_policy(
+    domain: &str,
+    policy: &AutoUpdatePolicy,
+) -> Result<AutoUpdatePolicy, String> {
     let path = site_path(domain)?;
     let marker = auto_update_marker(domain);
-    let cron_line = format!(
-        "0 3 * * * {WP_CLI} core update --skip-plugins --skip-themes --allow-root --path={path} > /dev/null 2>&1 && \
-         {WP_CLI} plugin update --all --skip-plugins --skip-themes --allow-root --path={path} > /dev/null 2>&1 && \
-         {WP_CLI} theme update --all --skip-plugins --skip-themes --allow-root --path={path} > /dev/null 2>&1 \
-         {marker}"
-    );
+    let normalized = policy.normalized();
+    let cron_line = render_auto_update_cron_line(domain, &path, &normalized);
 
     // Get current crontab, FAIL-CLOSED.
     //
@@ -1173,31 +1265,46 @@ pub async fn set_auto_update(domain: &str, enabled: bool) -> Result<(), String> 
         new_crontab.push('\n');
     }
 
-    if enabled {
-        new_crontab.push_str(&cron_line);
+    if let Some(line) = cron_line {
+        new_crontab.push_str(&line);
         new_crontab.push('\n');
     }
 
-    crate::services::crontab::write_crontab(&new_crontab).await
+    crate::services::crontab::write_crontab(&new_crontab).await?;
+    Ok(normalized)
 }
 
-/// Check if auto-update cron is enabled for a domain.
+/// Set or remove auto-update cron.
+pub async fn set_auto_update(domain: &str, enabled: bool) -> Result<(), String> {
+    let policy = if enabled {
+        AutoUpdatePolicy {
+            core: "minor".to_string(),
+            plugins: true,
+            themes: true,
+        }
+    } else {
+        AutoUpdatePolicy::disabled()
+    };
+    set_auto_update_policy(domain, &policy).await.map(|_| ())
+}
+
+/// Read auto-update cron policy for a domain from root's crontab.
 ///
 /// Line-anchored for the same reason the removal is: the unanchored form
 /// reported `example.com` as enabled off `example.community`'s line, and
 /// `delete_site` used that answer to decide whether to run the strip — so the
 /// mis-read and the destructive act were the same bug twice.
+pub fn get_auto_update_policy(domain: &str) -> AutoUpdatePolicy {
+    let crontab = match safe_command_sync("crontab").args(["-l", "-u", "root"]).output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        _ => return AutoUpdatePolicy::disabled(),
+    };
+    parse_auto_update_policy_from_crontab(&crontab, domain)
+}
+
+/// Check if auto-update cron is enabled for a domain.
 pub fn is_auto_update_enabled(domain: &str) -> bool {
-    let marker = auto_update_marker(domain);
-    safe_command_sync("crontab")
-        .args(["-l", "-u", "root"])
-        .output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .any(|l| line_marked_for(l, &marker))
-        })
-        .unwrap_or(false)
+    get_auto_update_policy(domain).is_enabled()
 }
 
 /// Create a pre-update snapshot (files + DB) for rollback.
@@ -2204,7 +2311,10 @@ pub fn clear_debug_log(domain: &str) -> Result<serde_json::Value, String> {
 
 #[cfg(test)]
 mod canonical_url_tests {
-    use super::{auto_update_marker, https_promotion_target, line_marked_for};
+    use super::{
+        auto_update_marker, https_promotion_target, line_marked_for,
+        parse_auto_update_policy_from_crontab, render_auto_update_cron_line, AutoUpdatePolicy,
+    };
 
     #[test]
     fn promotes_this_vhost_own_plain_http_url() {
@@ -2283,5 +2393,101 @@ mod canonical_url_tests {
     fn trailing_whitespace_does_not_hide_the_marker() {
         let line = format!("0 3 * * * wp core update {}   ", auto_update_marker("a.com"));
         assert!(line_marked_for(&line, &auto_update_marker("a.com")));
+    }
+
+    #[test]
+    fn auto_update_cron_roundtrip_and_domain_boundary() {
+        let minor_plugins = AutoUpdatePolicy {
+            core: "minor".to_string(),
+            plugins: true,
+            themes: false,
+        };
+        assert!(minor_plugins.is_enabled());
+        let line1 = render_auto_update_cron_line(
+            "example.com",
+            "/var/www/example.com/public",
+            &minor_plugins,
+        )
+        .expect("minor + plugins must render cron line");
+        assert!(line1.contains("core update --minor"));
+        assert!(line1.contains("plugin update --all"));
+        assert!(!line1.contains("theme update --all"));
+        assert!(line1.ends_with(&auto_update_marker("example.com")));
+        assert_eq!(
+            parse_auto_update_policy_from_crontab(&line1, "example.com"),
+            minor_plugins
+        );
+
+        let all_core = AutoUpdatePolicy {
+            core: "all".to_string(),
+            plugins: false,
+            themes: false,
+        };
+        assert!(all_core.is_enabled());
+        let line2 = render_auto_update_cron_line(
+            "example.com",
+            "/var/www/example.com/public",
+            &all_core,
+        )
+        .expect("all + none must render cron line");
+        assert!(line2.contains("core update --skip-plugins"));
+        assert!(!line2.contains("--minor"));
+        assert!(!line2.contains("plugin update --all"));
+        assert!(!line2.contains("theme update --all"));
+        assert_eq!(
+            parse_auto_update_policy_from_crontab(&line2, "example.com"),
+            all_core
+        );
+
+        let themes_only = AutoUpdatePolicy {
+            core: "disabled".to_string(),
+            plugins: false,
+            themes: true,
+        };
+        assert!(themes_only.is_enabled());
+        let line3 = render_auto_update_cron_line(
+            "example.com",
+            "/var/www/example.com/public",
+            &themes_only,
+        )
+        .expect("disabled + themes must render cron line");
+        assert!(!line3.contains("core update"));
+        assert!(!line3.contains("plugin update --all"));
+        assert!(line3.contains("theme update --all"));
+        assert_eq!(
+            parse_auto_update_policy_from_crontab(&line3, "example.com"),
+            themes_only
+        );
+
+        let all_disabled = AutoUpdatePolicy {
+            core: "disabled".to_string(),
+            plugins: false,
+            themes: false,
+        };
+        assert!(!all_disabled.is_enabled());
+        assert_eq!(
+            render_auto_update_cron_line(
+                "example.com",
+                "/var/www/example.com/public",
+                &all_disabled,
+            ),
+            None
+        );
+
+        // Domain boundary: example.com must NOT match # wp-auto-update-example.community
+        let community_line = render_auto_update_cron_line(
+            "example.community",
+            "/var/www/example.community/public",
+            &minor_plugins,
+        )
+        .expect("community policy must render");
+        assert_eq!(
+            parse_auto_update_policy_from_crontab(&community_line, "example.com"),
+            all_disabled
+        );
+        assert_eq!(
+            parse_auto_update_policy_from_crontab(&community_line, "example.community"),
+            minor_plugins
+        );
     }
 }
