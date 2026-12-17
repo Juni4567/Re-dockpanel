@@ -62,33 +62,51 @@ fn ensure_adminer_wrapper(config_dir: &Path) -> Result<PathBuf, String> {
     let wrapper = dir.join("index.php");
     const WRAPPER_PHP: &str = r#"<?php
 // DockPanel Desktop loopback-only Adminer auto-login wrapper
+$GLOBALS['_dp_adminer_auto_login'] = false;
 $sessionsDir = __DIR__ . DIRECTORY_SEPARATOR . 'adminer-sessions';
-if (!empty($_GET['dp_token']) && preg_match('/^[a-f0-9]{32,64}$/', $_GET['dp_token'])) {
+if (
+    ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET'
+    && !empty($_GET['dp_token'])
+    && is_string($_GET['dp_token'])
+    && preg_match('/^[a-f0-9]{32,64}$/', $_GET['dp_token'])
+) {
     $sf = $sessionsDir . DIRECTORY_SEPARATOR . $_GET['dp_token'] . '.json';
     if (is_file($sf)) {
         $raw = @file_get_contents($sf);
         @unlink($sf); // One-time nonce consumption
         $data = json_decode((string)$raw, true);
         if (is_array($data) && isset($data['expires_unix']) && time() <= (int)$data['expires_unix']) {
-            $driver = ($data['engine'] === 'sqlite') ? 'sqlite' : 'server';
-            $server = ($driver === 'sqlite') ? '' : ($data['host'] . ':' . (int)$data['port']);
+            $engine = (string)($data['engine'] ?? '');
+            $driver = ($engine === 'sqlite') ? 'sqlite' : 'server';
+            $server = ($driver === 'sqlite') ? '' : ((string)($data['host'] ?? '') . ':' . (int)($data['port'] ?? 0));
             $db = ($driver === 'sqlite') ? (string)($data['sqlite_path'] ?? '') : (string)($data['database'] ?? '');
-            $_POST['auth'] = [
-                'driver' => $driver,
-                'server' => $server,
-                'username' => (string)($data['username'] ?? ''),
-                'password' => (string)($data['password'] ?? ''),
-                'db' => $db,
+            $_POST = [
+                'auth' => [
+                    'driver' => $driver,
+                    'server' => $server,
+                    'username' => (string)($data['username'] ?? ''),
+                    'password' => (string)($data['password'] ?? ''),
+                    'db' => $db,
+                ],
             ];
+            $GLOBALS['_dp_adminer_auto_login'] = true;
         }
     }
 }
 function adminer_object() {
-    class DockPanelAdminer extends Adminer {
-        function name() { return 'DockPanel Adminer'; }
-        function login($login, $password) { return true; }
+    if (class_exists(\Adminer\Adminer::class, false)) {
+        // Adminer 5+ / 6+ defines Adminer in namespace Adminer and enforces verifyLoginToken().
+        return new class extends \Adminer\Adminer {
+            public function name() { return 'DockPanel Adminer'; }
+            public function login($login, $password) { return true; }
+            public function verifyLoginToken() { return empty($GLOBALS['_dp_adminer_auto_login']); }
+        };
     }
-    return new DockPanelAdminer();
+    // Adminer 4.x fallback (global namespace).
+    return new class extends \Adminer {
+        public function name() { return 'DockPanel Adminer'; }
+        public function login($login, $password) { return true; }
+    };
 }
 require __DIR__ . DIRECTORY_SEPARATOR . 'adminer.php';
 "#;
@@ -134,6 +152,7 @@ pub fn issue_adminer_token(
 }
 
 pub fn ensure_adminer_worker_port(state: &AppState) -> Result<u16, String> {
+    ensure_adminer_wrapper(&state.config_dir)?;
     {
         let mut guard = state
             .adminer_worker
@@ -149,7 +168,6 @@ pub fn ensure_adminer_worker_port(state: &AppState) -> Result<u16, String> {
     let php_exe = crate::state::find_php_binary(None)
         .ok_or_else(|| "No PHP runtime installed; install any PHP version to launch Adminer".to_string())?;
     let dir = adminer_tools_dir(&state.config_dir);
-    ensure_adminer_wrapper(&state.config_dir)?;
 
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| format!("Failed reserving loopback port for Adminer: {e}"))?;
@@ -271,5 +289,29 @@ mod tests {
         assert!(!adminer_sessions_dir(&tmp).join(format!("{old_tok}.json")).exists());
         assert!(adminer_sessions_dir(&tmp).join(format!("{new_tok}.json")).is_file());
         assert_eq!(new_tok.len(), 64);
+    }
+
+    #[test]
+    fn test_ensure_adminer_wrapper_supports_namespaced_and_legacy_adminer() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_adm_wrap_{}", uuid::Uuid::new_v4()));
+        let _g = Guard(tmp.clone());
+        let dir = adminer_tools_dir(&tmp);
+        fs::create_dir_all(&dir).unwrap();
+        let wrapper = dir.join("index.php");
+        fs::write(&wrapper, "<?php // stale wrapper\n").unwrap();
+
+        let written = ensure_adminer_wrapper(&tmp).unwrap();
+        assert_eq!(written, wrapper);
+        let content = fs::read_to_string(&wrapper).unwrap();
+        assert!(content.contains(r"class_exists(\Adminer\Adminer::class, false)"));
+        assert!(content.contains(r"new class extends \Adminer\Adminer"));
+        assert!(content.contains(r"new class extends \Adminer {"));
+        assert!(content.contains("function verifyLoginToken()"));
+        assert!(content.contains("_dp_adminer_auto_login"));
+        assert!(!content.contains("extends Adminer {"));
+
+        // Second call is idempotent and preserves contents.
+        ensure_adminer_wrapper(&tmp).unwrap();
+        assert_eq!(fs::read_to_string(&wrapper).unwrap(), content);
     }
 }
