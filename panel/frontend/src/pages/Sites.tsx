@@ -11,6 +11,7 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import { PrereqCallout, useDnsPrereq } from "../components/Prerequisite";
 import { FieldHelp, InfoTip } from "../components/FieldHelp";
 import PhpVersionPicker from "../components/PhpVersionPicker";
+import CreateSiteModal from "../components/CreateSiteModal";
 import SiteThumbnail, { warmSiteThumbnailCache } from "../components/SiteThumbnail";
 import SiteFavicon from "../components/SiteFavicon";
 import DesktopSiteActions from "../components/DesktopSiteActions";
@@ -980,6 +981,27 @@ export default function Sites() {
     discoverFolders();
   };
 
+  const closeCreateModal = () => {
+    setShowForm(false);
+    setError("");
+  };
+
+  const filteredSites = sites
+    .filter((s) => !s.parent_site_id && s.domain.toLowerCase().includes(search.toLowerCase()))
+    .sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === "domain") {
+        cmp = a.domain.localeCompare(b.domain);
+      } else if (sortBy === "created") {
+        cmp = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+      } else if (sortBy === "disk") {
+        cmp = (metrics[a.id]?.disk_usage_bytes || 0) - (metrics[b.id]?.disk_usage_bytes || 0);
+      } else if (sortBy === "traffic") {
+        cmp = (metrics[a.id]?.traffic_bytes_this_month || 0) - (metrics[b.id]?.traffic_bytes_this_month || 0);
+      }
+      return sortOrder === "asc" ? cmp : -cmp;
+    });
+
   return (
     <div className="animate-fade-up">
       <div className="page-header">
@@ -988,7 +1010,7 @@ export default function Sites() {
           <p className="page-header-subtitle">Manage your websites and applications</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {isAdmin && (
+          {isAdmin && filteredSites.length > 0 && (
             <label className="flex items-center gap-2 text-sm text-dark-200 select-none cursor-pointer">
               <input
                 type="checkbox"
@@ -1062,10 +1084,13 @@ export default function Sites() {
           )}
           {!isClient && (
             <button
-              onClick={() => setShowForm(!showForm)}
+              onClick={() => {
+                setError("");
+                setShowForm(true);
+              }}
               className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors"
             >
-              {showForm ? "Cancel" : "Create Site"}
+              Create Site
             </button>
           )}
         </div>
@@ -1096,7 +1121,7 @@ export default function Sites() {
         </div>
       )}
 
-      {error && (
+      {error && !showForm && (
         <div role="alert" className="bg-danger-500/10 text-danger-400 text-sm px-4 py-3 rounded-lg border border-danger-500/20 mb-4">
           {error}
           <button onClick={() => setError("")} className="float-right font-bold" aria-label="Close error">&times;</button>
@@ -1114,30 +1139,6 @@ export default function Sites() {
           onComplete={handleProvisionComplete}
           onDismiss={() => setProvisionJob(null)}
         />
-      )}
-
-      {/* Manual local folder scan trigger + Discovered folders in Default Websites Directory */}
-      {isDesktopApp() && !isClient && !hasScannedFolders && discoveredFolders.length === 0 && !scanningFolders && (
-        <div className="mb-6 rounded-xl border border-dark-600/80 bg-dark-800/70 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-dark-100">
-              Scan Default Websites Directory
-            </div>
-            <div className="text-xs font-mono text-dark-400 truncate mt-0.5" title={defaultSitesDir}>
-              {defaultSitesDir || "Configured local sites directory"} — Scan manually to discover and import existing folders &amp; SQL dumps.
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={discoverFolders}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-accent-600 hover:bg-accent-500 text-white text-xs font-semibold transition-colors shrink-0"
-          >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
-            </svg>
-            Scan Local Folder
-          </button>
-        </div>
       )}
 
       {isDesktopApp() && !isClient && hasScannedFolders && discoveredFolders.length === 0 && !scanningFolders && (
@@ -1183,13 +1184,15 @@ export default function Sites() {
         />
       )}
 
-      {/* Create form */}
-      {showForm && (
-        <div className="mb-6">
-        <form
-          onSubmit={handleCreate}
-          className="bg-dark-800 rounded-lg border border-dark-500 p-5 space-y-4"
-        >
+      {/* Create form modal */}
+      <CreateSiteModal open={showForm} onClose={closeCreateModal} title="Create Site">
+        <form onSubmit={handleCreate} className="space-y-4">
+          {error && (
+            <div role="alert" className="bg-danger-500/10 text-danger-400 text-sm px-4 py-3 rounded-lg border border-danger-500/20">
+              {error}
+              <button type="button" onClick={() => setError("")} className="float-right font-bold" aria-label="Close error">&times;</button>
+            </div>
+          )}
           {/* Quick CMS Install */}
           <div>
             <label className="block text-xs font-medium text-dark-200 mb-2">Quick Install</label>
@@ -1351,39 +1354,28 @@ export default function Sites() {
                   </div>
                 )}
               </div>
-              <div className="flex">
-                <input
-                  id="site-domain"
-                  type="text"
-                  value={domain}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val.endsWith(".test")) {
-                      setDomainSuffix(".test");
-                    } else if (val.endsWith(".local")) {
-                      setDomainSuffix(".local");
-                    }
-                    setDomain(val);
-                  }}
-                  required
-                  placeholder={isDesktopApp() ? "mysite" : "example.com"}
-                  className={`w-full px-3 py-2.5 border border-dark-500 ${
-                    isDesktopApp() ? "rounded-l-lg border-r-0" : "rounded-lg"
-                  } focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none text-sm`}
-                />
-                {isDesktopApp() && (
-                  <select
-                    id="site-domain-suffix"
-                    aria-label="Domain suffix"
-                    value={domainSuffix}
-                    onChange={(e) => setDomainSuffix(e.target.value as ".test" | ".local")}
-                    className="px-3 py-2.5 bg-dark-700 border border-dark-500 rounded-r-lg text-sm font-mono text-dark-100 outline-none focus:ring-2 focus:ring-accent-500 cursor-pointer"
-                  >
-                    <option value=".test">.test</option>
-                    <option value=".local">.local</option>
-                  </select>
-                )}
-              </div>
+              <input
+                id="site-domain"
+                type="text"
+                value={domain}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val.endsWith(".test")) {
+                    setDomainSuffix(".test");
+                  } else if (val.endsWith(".local")) {
+                    setDomainSuffix(".local");
+                  }
+                  setDomain(val);
+                }}
+                required
+                placeholder={isDesktopApp() ? `mysite${domainSuffix}` : "example.com"}
+                className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none text-sm"
+              />
+              {isDesktopApp() && domain.trim() && (
+                <p className="text-[11px] text-dark-400 font-mono mt-1">
+                  Local domain: {effectiveDomain}
+                </p>
+              )}
               <FieldHelp id="sites.create.domain" />
               <PrereqCallout
                 prereq={dnsPrereq}
@@ -1418,8 +1410,8 @@ export default function Sites() {
                   {runtime === "node" ? (isDesktopApp() ? "Node.js app with managed local process (auto-assigned $PORT)" : "Node.js app with managed process (systemd + nginx reverse proxy)") :
                    runtime === "python" ? "Python app with managed process (systemd + nginx reverse proxy)" :
                    runtime === "proxy" ? "Reverse proxy to a port (Docker container or external service)" :
-                   runtime === "php" ? "PHP with PHP-FPM — WordPress, Laravel, Drupal, etc." :
-                   "Static HTML/CSS/JS files served by nginx"}
+                   runtime === "php" ? (isDesktopApp() ? "Local PHP runtime — WordPress, Laravel, Drupal, etc." : "PHP with PHP-FPM — WordPress, Laravel, Drupal, etc.") :
+                   (isDesktopApp() ? "Static HTML/CSS/JS files served by the local router" : "Static HTML/CSS/JS files served by nginx")}
                 </p>
               </div>
             ) : ["wordpress", "drupal", "joomla"].includes(cms) ? (
@@ -1791,7 +1783,9 @@ export default function Sites() {
                   <option value="codeigniter">CodeIgniter</option>
                   <option value="magento">Magento</option>
                 </select>
-                <p className="text-xs text-dark-400 mt-1.5">Nginx configuration preset for your PHP framework</p>
+                <p className="text-xs text-dark-400 mt-1.5">
+                  {isDesktopApp() ? "Routing preset for your PHP framework" : "Nginx configuration preset for your PHP framework"}
+                </p>
               </div>
             </div>
           )}
@@ -1873,15 +1867,14 @@ export default function Sites() {
             </button>
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={closeCreateModal}
               className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors"
             >
               Cancel
             </button>
           </div>
         </form>
-        </div>
-      )}
+      </CreateSiteModal>
 
       {/* Sites list */}
       {loading ? (
@@ -1892,7 +1885,7 @@ export default function Sites() {
             </div>
           ))}
         </div>
-      ) : !showForm && sites.length === 0 ? (
+      ) : sites.length === 0 ? (
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-12 text-center">
           <svg className="w-12 h-12 mx-auto text-dark-300 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9.004 9.004 0 0 0 8.716-6.747M12 21a9.004 9.004 0 0 1-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 0 1 7.843 4.582M12 3a8.997 8.997 0 0 0-7.843 4.582m15.686 0A11.953 11.953 0 0 1 12 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0 1 21 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0 1 12 16.5a17.92 17.92 0 0 1-8.716-2.247m0 0A9 9 0 0 1 3 12c0-1.47.353-2.856.978-4.082" />
@@ -1912,8 +1905,18 @@ export default function Sites() {
             </p>
           ) : (
             <>
-              <p className="text-dark-300 text-sm mt-2 max-w-md mx-auto">Deploy static, PHP, Node.js, or Python sites with automatic SSL certificates, nginx configuration, and one-click CMS installs.</p>
-              <button onClick={() => setShowForm(true)} className="mt-3 px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors">
+              <p className="text-dark-300 text-sm mt-2 max-w-md mx-auto">
+                {isDesktopApp()
+                  ? "Create local PHP, WordPress, Laravel, Node.js, or static sites with one-click setup, local HTTPS, and instant domain routing."
+                  : "Deploy static, PHP, Node.js, or Python sites with automatic SSL certificates, nginx configuration, and one-click CMS installs."}
+              </p>
+              <button
+                onClick={() => {
+                  setError("");
+                  setShowForm(true);
+                }}
+                className="mt-3 px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors"
+              >
                 Create your first site
               </button>
             </>
@@ -1922,25 +1925,10 @@ export default function Sites() {
       ) : sites.length > 0 ? (
         <div>
           {(() => {
-            const filtered = sites
-              .filter((s) => !s.parent_site_id && s.domain.toLowerCase().includes(search.toLowerCase()))
-              .sort((a, b) => {
-                let cmp = 0;
-                if (sortBy === "domain") {
-                  cmp = a.domain.localeCompare(b.domain);
-                } else if (sortBy === "created") {
-                  cmp = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
-                } else if (sortBy === "disk") {
-                  cmp = (metrics[a.id]?.disk_usage_bytes || 0) - (metrics[b.id]?.disk_usage_bytes || 0);
-                } else if (sortBy === "traffic") {
-                  cmp = (metrics[a.id]?.traffic_bytes_this_month || 0) - (metrics[b.id]?.traffic_bytes_this_month || 0);
-                }
-                return sortOrder === "asc" ? cmp : -cmp;
-              });
-            const displayed = filtered.slice(0, displayCount);
-            const remaining = filtered.length - displayed.length;
+            const displayed = filteredSites.slice(0, displayCount);
+            const remaining = filteredSites.length - displayed.length;
 
-            if (filtered.length === 0) {
+            if (filteredSites.length === 0) {
               return (
                 <div className="bg-dark-800 rounded-lg border border-dark-500 p-10 text-center">
                   <svg className="w-10 h-10 mx-auto text-dark-400 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">

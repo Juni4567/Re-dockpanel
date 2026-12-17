@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useServer } from "../context/ServerContext";
 import { useAuth } from "../context/AuthContext";
+import { useBranding } from "../context/BrandingContext";
 import { isNavVisible, navFlagsFor } from "../data/navItems";
 import { formatSize, formatRate, formatUptime, timeAgo, safeHttpUrl } from "../utils/format";
 import ConfirmDialog from "../components/ConfirmDialog";
@@ -284,6 +285,8 @@ export default function Dashboard() {
   // indistinguishable from having no access to their own site. Reported that
   // way on #51, twice, by an operator who was testing a client account.
   const { user } = useAuth();
+  const branding = useBranding();
+  const brandName = branding.hideBranding ? "" : branding.panelName;
   const isAdmin = user?.role === "admin";
   const desktop = isDesktopApp();
 
@@ -317,6 +320,7 @@ export default function Dashboard() {
   const [onboardingCollapsed, setOnboardingCollapsed] = useState(() => localStorage.getItem('dp-onboarding-collapsed') === '1');
   const [metricsHistory, setMetricsHistory] = useState<MetricPoint[]>([]);
   const [twoFaEnabled, setTwoFaEnabled] = useState(false);
+  const [desktopPhpInstalled, setDesktopPhpInstalled] = useState(false);
   const [backupSetup, setBackupSetup] = useState<{ has_schedule: boolean; has_backup: boolean }>({ has_schedule: false, has_backup: false });
   const [sitesList, setSitesList] = useState<SiteDetail[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
@@ -535,6 +539,11 @@ export default function Dashboard() {
       api
         .get<{ enabled: boolean }>("/auth/2fa/status", opts)
         .then((d) => setTwoFaEnabled(d.enabled))
+        .catch(() => {});
+    } else {
+      api
+        .get<{ php?: { installed?: boolean } }>("/services/install-status", opts)
+        .then((d) => setDesktopPhpInstalled(Boolean(d?.php?.installed)))
         .catch(() => {});
     }
     api
@@ -1180,9 +1189,9 @@ export default function Dashboard() {
         const steps: OnboardingStep[] = desktop
           ? [
               { id: "site", label: "Create your first local site", description: "Launch a local PHP, static, or WordPress site", link: "/sites", check: () => sites.total > 0 },
-              { id: "db", label: "Create or inspect a database", description: "Manage local SQLite databases & run SQL queries", link: "/databases", check: () => dbCount > 0 },
-              { id: "php", label: "Manage PHP & Router settings", description: "Install PHP versions or configure local site router ports", link: "/settings", check: () => sites.total > 0 },
-              { id: "backup", label: "Create a local backup", description: "Snapshot and download site backups locally", link: "/backups", check: () => backupSetup.has_schedule || backupSetup.has_backup },
+              { id: "db", label: "Create or inspect a database", description: "Manage local MariaDB or SQLite databases & run SQL queries", link: "/databases", check: () => dbCount > 0 },
+              { id: "php", label: "Manage PHP & Router settings", description: "Install PHP versions or configure local site router ports", link: "/settings?tab=services", check: () => desktopPhpInstalled },
+              { id: "backup", label: "Create a local backup", description: "Snapshot and download site backups locally", link: sites.total > 0 ? "/backups" : "/sites", check: () => backupSetup.has_schedule || backupSetup.has_backup },
               { id: "logs", label: "Review live activity logs", description: "Inspect provisioning and router event logs", link: "/logs", check: () => recentActivity.length > 0 },
             ]
           : [
@@ -1225,19 +1234,26 @@ export default function Dashboard() {
         return (
           <div className="mb-6 bg-dark-800 border border-dark-500 rounded-lg p-5 animate-fade-up">
             <div className="flex items-center justify-between mb-1">
-              <h3 className="text-sm font-bold text-dark-50 typewriter inline-block">Welcome to DockPanel</h3>
+              <h3 className="text-sm font-bold text-dark-50 typewriter inline-block">
+                {`Welcome to ${brandName || "Re-DockPanel"}`}
+              </h3>
               <div className="flex items-center gap-3">
                 <button onClick={toggleCollapse} className="text-dark-300 hover:text-dark-200 text-xs shrink-0">Collapse</button>
                 <button onClick={dismissOnboarding} className="text-dark-300 hover:text-dark-200 text-xs shrink-0">Dismiss</button>
               </div>
             </div>
-            <p className="text-xs text-dark-300 mb-4">Complete these steps to set up your server. <span className="text-dark-200">{completed}/{steps.length} done</span></p>
+            <p className="text-xs text-dark-300 mb-4">
+              {desktop
+                ? "Complete these steps to set up your local workspace."
+                : "Complete these steps to set up your server."}{" "}
+              <span className="text-dark-200">{completed}/{steps.length} done</span>
+            </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 stagger-children">
               {steps.map(step => (
                 <Link
                   key={step.id}
                   to={step.link}
-                  className={`border p-4 transition-all hover-lift ${
+                  className={`rounded-lg border p-4 transition-all hover-lift ${
                     step.check()
                       ? "border-rust-500/30 bg-dark-900/50 opacity-60"
                       : "border-dark-500 bg-dark-900/50 hover:border-rust-500/40"
@@ -1249,8 +1265,8 @@ export default function Dashboard() {
                         <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
                       </div>
                     ) : (
-                      <div className="w-5 h-5 border border-dark-400 flex items-center justify-center">
-                        <span className="text-[8px] text-dark-300 font-bold">{steps.indexOf(step) + 1}</span>
+                      <div className="w-5 h-5 rounded-full border border-dark-400 flex items-center justify-center">
+                        <span className="text-[10px] text-dark-300 font-bold">{steps.indexOf(step) + 1}</span>
                       </div>
                     )}
                     <span className={`text-xs font-medium ${step.check() ? "text-rust-400" : "text-dark-50"}`}>{step.label}</span>
