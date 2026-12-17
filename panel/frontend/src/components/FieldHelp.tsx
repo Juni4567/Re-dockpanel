@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { FIELD_GUIDANCE, type FieldGuidanceId } from "../content/guidance.generated";
 
@@ -130,6 +131,35 @@ export interface MetricInfoTipProps {
   className?: string;
 }
 
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+/**
+ * Compute viewport-clamped fixed coordinates for a portalled popover,
+ * preferring placement below the trigger and flipping above when bottom
+ * space is insufficient and more room exists above.
+ */
+export function computePopoverPosition(
+  rect: { top: number; bottom: number; left: number; right: number },
+  viewport: { width: number; height: number },
+  panelSize: { width: number; height: number }
+): { top: number; left: number; placement: "bottom" | "top" } {
+  const MARGIN = 12;
+  const GAP = 8;
+  const overflowsBottom = rect.bottom + panelSize.height + 16 > viewport.height;
+  const hasRoomAbove = rect.top > viewport.height - rect.bottom;
+  const placement: "bottom" | "top" = overflowsBottom && hasRoomAbove ? "top" : "bottom";
+
+  const top =
+    placement === "top"
+      ? Math.max(MARGIN, rect.top - panelSize.height - GAP)
+      : rect.bottom + GAP;
+
+  const maxLeft = Math.max(MARGIN, viewport.width - panelSize.width - MARGIN);
+  const left = Math.max(MARGIN, Math.min(rect.left, maxLeft));
+
+  return { top, left, placement };
+}
+
 /**
  * Click-to-open `(i)` explanation popover for KPI cards, health/settings gauges,
  * and system controls where users benefit from transparent formulas and quick CTAs.
@@ -144,37 +174,57 @@ export function MetricInfoTip({
   className = "",
 }: MetricInfoTipProps) {
   const [open, setOpen] = useState(false);
-  const [alignRight, setAlignRight] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number; placement: "bottom" | "top" } | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
 
-  useLayoutEffect(() => {
-    if (!open || !wrapRef.current) return;
-    const { left } = wrapRef.current.getBoundingClientRect();
-    const PANEL_WIDTH = 304;
-    const MARGIN = 16;
-    setAlignRight(left + PANEL_WIDTH + MARGIN > window.innerWidth);
+  useIsomorphicLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    if (!btnRef.current) return;
+    const rect = btnRef.current.getBoundingClientRect();
+    const panelWidth = panelRef.current?.offsetWidth || 304;
+    const panelHeight = panelRef.current?.offsetHeight || 180;
+    setPos(
+      computePopoverPosition(
+        rect,
+        { width: window.innerWidth, height: window.innerHeight },
+        { width: panelWidth, height: panelHeight }
+      )
+    );
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (wrapRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    const onViewportChange = () => setOpen(false);
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onViewportChange, true);
+    window.addEventListener("resize", onViewportChange);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onViewportChange, true);
+      window.removeEventListener("resize", onViewportChange);
     };
   }, [open]);
 
   return (
     <span ref={wrapRef} className={`relative inline-flex items-center align-middle ${className}`}>
       <button
+        ref={btnRef}
         type="button"
         aria-label={`Explain ${label}`}
         aria-expanded={open}
@@ -187,63 +237,74 @@ export function MetricInfoTip({
       >
         i
       </button>
-      {open && (
-        <div
-          id={panelId}
-          role="dialog"
-          aria-label={label}
-          onClick={(e) => e.stopPropagation()}
-          className={`absolute ${alignRight ? "right-0" : "left-0"} top-6 z-40 w-76 max-w-[calc(100vw-2rem)] p-3.5 rounded-lg border border-dark-600 bg-dark-900 shadow-2xl text-left font-normal normal-case tracking-normal space-y-2`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-dark-50">{label}</span>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              aria-label="Close explanation"
-              className="text-dark-400 hover:text-dark-100 text-xs px-1"
-            >
-              ×
-            </button>
-          </div>
-          <p className="text-xs text-dark-200 leading-relaxed">{description}</p>
-          {items && items.length > 0 && (
-            <ul className="space-y-1 pt-1 border-t border-dark-700/80">
-              {items.map((item, idx) => (
-                <li key={idx} className="text-[11px] text-dark-300 flex items-start gap-1.5 leading-snug">
-                  <span className="text-rust-400 mt-0.5 shrink-0">•</span>
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {ctaLabel && ctaTo && (
-            <div className="pt-1.5 border-t border-dark-700/80">
-              <Link
-                to={ctaTo}
-                onClick={() => setOpen(false)}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-rust-400 hover:text-rust-300"
-              >
-                {ctaLabel} →
-              </Link>
-            </div>
-          )}
-          {ctaLabel && onCtaClick && !ctaTo && (
-            <div className="pt-1.5 border-t border-dark-700/80">
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={panelRef}
+            id={panelId}
+            role="dialog"
+            aria-label={label}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              top: pos?.top ?? 0,
+              left: pos?.left ?? 0,
+              zIndex: 60,
+              visibility: pos ? "visible" : "hidden",
+            }}
+            className="w-76 max-w-[calc(100vw-24px)] p-3.5 rounded-lg border border-dark-600 bg-dark-900 shadow-2xl text-left font-normal normal-case tracking-normal space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-dark-50">{label}</span>
               <button
                 type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onCtaClick();
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rust-500/15 hover:bg-rust-500/25 border border-rust-500/30 text-[11px] font-semibold text-rust-300 transition-colors"
+                onClick={() => setOpen(false)}
+                aria-label="Close explanation"
+                className="text-dark-400 hover:text-dark-100 text-xs px-1"
               >
-                {ctaLabel}
+                ×
               </button>
             </div>
-          )}
-        </div>
-      )}
+            <p className="text-xs text-dark-200 leading-relaxed">{description}</p>
+            {items && items.length > 0 && (
+              <ul className="space-y-1 pt-1 border-t border-dark-700/80">
+                {items.map((item, idx) => (
+                  <li key={idx} className="text-[11px] text-dark-300 flex items-start gap-1.5 leading-snug">
+                    <span className="text-rust-400 mt-0.5 shrink-0">•</span>
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {ctaLabel && ctaTo && (
+              <div className="pt-1.5 border-t border-dark-700/80">
+                <Link
+                  to={ctaTo}
+                  onClick={() => setOpen(false)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rust-400 hover:text-rust-300"
+                >
+                  {ctaLabel} →
+                </Link>
+              </div>
+            )}
+            {ctaLabel && onCtaClick && !ctaTo && (
+              <div className="pt-1.5 border-t border-dark-700/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onCtaClick();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rust-500/15 hover:bg-rust-500/25 border border-rust-500/30 text-[11px] font-semibold text-rust-300 transition-colors"
+                >
+                  {ctaLabel}
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </span>
   );
 }
