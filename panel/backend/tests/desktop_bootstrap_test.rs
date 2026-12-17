@@ -70,6 +70,8 @@ fn create_test_app_state() -> AppState {
         shutdown_tx,
         passkey_challenges: dockpanel_api::routes::passkeys::new_challenge_store(),
         panel_update_state: dockpanel_api::services::panel_update::new_state_handle(),
+        disk_usage_cache: Arc::new(Mutex::new(Default::default())),
+        wp_detect_cache: Arc::new(Mutex::new(Default::default())),
     }
 }
 

@@ -29,11 +29,16 @@ fn site_with_wp_flag(state: &AppState, site: &state::LocalSite) -> serde_json::V
 }
 
 pub(crate) async fn list_sites_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let sites = state.list_sites();
-    let list: Vec<serde_json::Value> = sites
-        .iter()
-        .map(|s| site_with_wp_flag(&state, s))
-        .collect();
+    let st = state.clone();
+    let list = tokio::task::spawn_blocking(move || {
+        let sites = st.list_sites();
+        sites
+            .iter()
+            .map(|s| site_with_wp_flag(&st, s))
+            .collect::<Vec<serde_json::Value>>()
+    })
+    .await
+    .unwrap_or_default();
     Json(serde_json::Value::Array(list))
 }
 
@@ -41,8 +46,15 @@ pub(crate) async fn get_site_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Some(site) = state.get_site(&id) {
-        Json(site_with_wp_flag(&state, &site)).into_response()
+    let st = state.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        st.get_site(&id).map(|site| site_with_wp_flag(&st, &site))
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(val) = found {
+        Json(val).into_response()
     } else {
         json_err(StatusCode::NOT_FOUND, "Site not found")
     }
@@ -682,6 +694,7 @@ pub(crate) async fn create_site_handler(
                 );
             }
             let site = state.start_site(&site.id).unwrap_or_else(|_| state.get_site(&site.id).unwrap_or(site));
+            state.invalidate_metrics_overview_cache();
             Json(site).into_response()
         }
         Err(err) => {
@@ -944,11 +957,203 @@ pub(crate) fn is_safe_external_thumbnail_url(url: &str) -> bool {
     true
 }
 
+const MAX_DESKTOP_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+const DESKTOP_THUMBNAIL_RASTER_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+const DESKTOP_THUMBNAIL_SVG_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+fn desktop_thumb_local_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(6))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("DockPanel-ThumbnailFetcher/1.0")
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+fn desktop_thumb_external_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(2500))
+                .user_agent("DockPanel-ThumbnailFetcher/1.0")
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+fn has_inline_svg_event_handler(lower_svg: &str) -> bool {
+    for tag in lower_svg.split('<').skip(1) {
+        let header = tag.split('>').next().unwrap_or("");
+        let bytes = header.as_bytes();
+        let mut i = 0;
+        while i + 3 < bytes.len() {
+            let prev_is_sep = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'/';
+            if prev_is_sep && bytes[i] == b'o' && bytes[i + 1] == b'n' && bytes[i + 2].is_ascii_alphabetic() {
+                let mut j = i + 2;
+                while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'=' {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Verifies a cached fallback SVG was produced in our fixed preview envelope and contains
+/// no script/event-handler payloads, keeping stored SVG XSS protection intact.
+pub(crate) fn is_safe_cached_fallback_svg(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 32 * 1024 {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let trimmed = text.trim();
+    if !trimmed.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="320" viewBox="0 0 600 320">"#)
+        || !trimmed.ends_with("</svg>")
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("<script")
+        || lower.contains("javascript:")
+        || lower.contains("<foreignobject")
+        || lower.contains("<iframe")
+        || lower.contains("<object")
+        || lower.contains("<embed")
+        || lower.contains("data:text/html")
+        || has_inline_svg_event_handler(&lower)
+    {
+        return false;
+    }
+    true
+}
+
+fn is_file_within_ttl(meta: &std::fs::Metadata, ttl: std::time::Duration) -> bool {
+    meta.modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .is_some_and(|age| age < ttl)
+}
+
+fn raster_ct_from_path(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "ico" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+fn read_bounded_raster_file(path: &std::path::Path, ct: &'static str) -> Option<(Vec<u8>, &'static str)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() as usize > MAX_DESKTOP_THUMBNAIL_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_DESKTOP_THUMBNAIL_BYTES {
+        return None;
+    }
+    Some((bytes, ct))
+}
+
+/// Inspects a local site's docroot on disk for favicon/apple-touch-icon files and
+/// static `index.html` metadata without waking sleeping PHP/Node workers.
+pub(crate) fn lookup_local_site_thumbnail_on_disk(
+    doc_root: &std::path::Path,
+    base_root: &std::path::Path,
+) -> (Option<(Vec<u8>, &'static str)>, Option<String>) {
+    let mut roots: Vec<&std::path::Path> = Vec::new();
+    roots.push(doc_root);
+    if base_root != doc_root {
+        roots.push(base_root);
+    }
+
+    for root in &roots {
+        for (name, ct) in [
+            ("apple-touch-icon.png", "image/png"),
+            ("favicon.png", "image/png"),
+            ("favicon.ico", "image/x-icon"),
+        ] {
+            let candidate = root.join(name);
+            if let Some(hit) = read_bounded_raster_file(&candidate, ct) {
+                return (Some(hit), None);
+            }
+        }
+    }
+
+    let mut detected_title: Option<String> = None;
+    for root in &roots {
+        let index_html = root.join("index.html");
+        let Ok(meta) = std::fs::metadata(&index_html) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > 512 * 1024 {
+            continue;
+        }
+        let Ok(html) = std::fs::read_to_string(&index_html) else {
+            continue;
+        };
+        let Some((title, img_rel)) = extract_html_icon_or_og_url(&html) else {
+            continue;
+        };
+        if detected_title.is_none() {
+            detected_title = title;
+        }
+        if let Some(rel) = img_rel {
+            let trimmed = rel.split(['?', '#']).next().unwrap_or("").trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with("http://")
+                || trimmed.starts_with("https://")
+                || trimmed.starts_with("//")
+                || trimmed.starts_with("data:")
+                || trimmed.contains("..")
+            {
+                continue;
+            }
+            let rel_clean = trimmed.trim_start_matches(['/', '\\']);
+            if rel_clean.is_empty() {
+                continue;
+            }
+            let candidate = root.join(rel_clean);
+            let (Ok(canon_root), Ok(canon_cand)) = (root.canonicalize(), candidate.canonicalize()) else {
+                continue;
+            };
+            if !canon_cand.starts_with(&canon_root) {
+                continue;
+            }
+            if let Some(ct) = raster_ct_from_path(&canon_cand) {
+                if let Some(hit) = read_bounded_raster_file(&canon_cand, ct) {
+                    return (Some(hit), detected_title);
+                }
+            }
+        }
+    }
+
+    (None, detected_title)
+}
+
 pub(crate) async fn site_thumbnail_handler(
     State(state): State<Arc<AppState>>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
     const THUMB_CSP: &str = "default-src 'none'; sandbox";
 
     let raw_domain = params.get("domain").map(String::as_str).unwrap_or("").trim();
@@ -958,28 +1163,57 @@ pub(crate) async fn site_thumbnail_handler(
     let clean_key = sanitize_thumb_domain_key(raw_domain);
     let force_refresh = params
         .get("refresh")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .map(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
+        })
         .unwrap_or(false);
 
     let thumb_dir = state.config_dir.join("thumbnails");
-    let _ = std::fs::create_dir_all(&thumb_dir);
+    let _ = tokio::fs::create_dir_all(&thumb_dir).await;
     let bin_path = thumb_dir.join(format!("{}.bin", clean_key));
     let ct_path = thumb_dir.join(format!("{}.ct", clean_key));
 
-    // Serve from persistent local cache immediately unless manually refreshed
-    if !force_refresh && bin_path.is_file() {
-        if let Ok(bytes) = std::fs::read(&bin_path) {
-            if !bytes.is_empty() && bytes.len() <= MAX_THUMBNAIL_BYTES {
-                if let Some(ct) = std::fs::read_to_string(&ct_path)
-                    .ok()
-                    .and_then(|s| allowed_desktop_thumbnail_raster_ct(&s))
+    // Serve from persistent local cache immediately unless manually refreshed or expired
+    if !force_refresh {
+        if let (Ok(meta), Ok(bytes), Ok(raw_ct)) = (
+            tokio::fs::metadata(&bin_path).await,
+            tokio::fs::read(&bin_path).await,
+            tokio::fs::read_to_string(&ct_path).await,
+        ) {
+            if !bytes.is_empty() && bytes.len() <= MAX_DESKTOP_THUMBNAIL_BYTES {
+                if let Some(ct) = allowed_desktop_thumbnail_raster_ct(&raw_ct) {
+                    if is_file_within_ttl(&meta, DESKTOP_THUMBNAIL_RASTER_TTL) {
+                        return (
+                            [
+                                (axum::http::header::CONTENT_TYPE, ct.to_string()),
+                                (
+                                    axum::http::header::CACHE_CONTROL,
+                                    "public, max-age=604800".to_string(),
+                                ),
+                                (
+                                    axum::http::header::CONTENT_SECURITY_POLICY,
+                                    THUMB_CSP.to_string(),
+                                ),
+                                (
+                                    axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                                    "nosniff".to_string(),
+                                ),
+                            ],
+                            bytes,
+                        )
+                            .into_response();
+                    }
+                } else if raw_ct.trim().eq_ignore_ascii_case("image/svg+xml")
+                    && is_safe_cached_fallback_svg(&bytes)
+                    && is_file_within_ttl(&meta, DESKTOP_THUMBNAIL_SVG_TTL)
                 {
                     return (
                         [
-                            (axum::http::header::CONTENT_TYPE, ct.to_string()),
+                            (axum::http::header::CONTENT_TYPE, "image/svg+xml".to_string()),
                             (
                                 axum::http::header::CACHE_CONTROL,
-                                "public, max-age=604800".to_string(),
+                                "public, max-age=86400".to_string(),
                             ),
                             (
                                 axum::http::header::CONTENT_SECURITY_POLICY,
@@ -999,21 +1233,9 @@ pub(crate) async fn site_thumbnail_handler(
     }
 
     let site_opt = state
-        .list_sites()
-        .into_iter()
-        .find(|s| s.domain.eq_ignore_ascii_case(raw_domain) || s.domain.eq_ignore_ascii_case(&clean_key));
-
-    let local_client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("DockPanel-ThumbnailFetcher/1.0")
-        .build()
-        .ok();
-    let external_client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent("DockPanel-ThumbnailFetcher/1.0")
-        .build()
-        .ok();
+        .get_site(raw_domain)
+        .or_else(|| state.get_site(&clean_key))
+        .or_else(|| state.resolve_site_by_host(&clean_key));
 
     let mut fetched: Option<(Vec<u8>, &'static str)> = None;
     let mut detected_title: Option<String> = None;
@@ -1022,49 +1244,80 @@ pub(crate) async fn site_thumbnail_handler(
     let is_local = is_local_thumbnail_domain(raw_domain) || site_opt.is_some();
 
     if is_local {
-        if let Some(ref c) = local_client {
-            // Probe local site directly via router to grab <title> and og:image / favicon
-            let probe_url = format!("http://127.0.0.1:{}/", local_port);
-            let local_origin_prefix = format!("http://127.0.0.1:{}/", local_port);
-            if let Ok(resp) = c.get(&probe_url).header("Host", raw_domain).send().await {
-                if let Ok(html) = resp.text().await {
-                    if let Some((t, img_rel)) = extract_html_icon_or_og_url(&html) {
-                        detected_title = t;
-                        if let Some(rel) = img_rel {
-                            let img_url = if rel.starts_with("https://") {
-                                Some(rel)
-                            } else if rel.starts_with("//") {
-                                Some(format!("https:{}", rel))
-                            } else if rel.starts_with('/') {
-                                Some(format!("http://127.0.0.1:{}{}", local_port, rel))
-                            } else if !rel.starts_with("http://") {
-                                Some(format!("http://127.0.0.1:{}/{}", local_port, rel))
-                            } else {
-                                None
-                            };
-                            if let Some(u) = img_url {
-                                let is_own_router = u.starts_with(&local_origin_prefix);
-                                if is_own_router || is_safe_external_thumbnail_url(&u) {
-                                    let req_b = if is_own_router {
-                                        c.get(&u).header("Host", raw_domain)
-                                    } else {
-                                        c.get(&u)
-                                    };
-                                    if let Ok(r2) = req_b.send().await {
-                                        if r2.status().is_success()
-                                            && !r2
-                                                .content_length()
-                                                .is_some_and(|l| l as usize > MAX_THUMBNAIL_BYTES)
-                                        {
-                                            let ct_opt = r2
-                                                .headers()
-                                                .get(reqwest::header::CONTENT_TYPE)
-                                                .and_then(|v| v.to_str().ok())
-                                                .and_then(allowed_desktop_thumbnail_raster_ct);
-                                            if let Some(ct) = ct_opt {
-                                                if let Ok(b) = r2.bytes().await {
-                                                    if b.len() > 256 && b.len() <= MAX_THUMBNAIL_BYTES {
-                                                        fetched = Some((b.to_vec(), ct));
+        if let Some(ref site) = site_opt {
+            let doc_root = state.effective_php_doc_root(site);
+            let base_root = state.site_dir(site);
+            if let Ok((disk_hit, disk_title)) = tokio::task::spawn_blocking(move || {
+                lookup_local_site_thumbnail_on_disk(&doc_root, &base_root)
+            })
+            .await
+            {
+                if disk_title.is_some() {
+                    detected_title = disk_title;
+                }
+                if disk_hit.is_some() {
+                    fetched = disk_hit;
+                }
+            }
+        }
+
+        // Only probe 127.0.0.1:{local_port} for static sites or sites whose worker is
+        // already running; never wake sleeping on-demand PHP/Node pools for a thumbnail.
+        let allow_http_probe = match site_opt.as_ref() {
+            Some(site) => {
+                site.enabled
+                    && site.status == "active"
+                    && (site.runtime == "static" || state.is_site_worker_running(&site.domain))
+            }
+            None => true,
+        };
+
+        if fetched.is_none() && allow_http_probe {
+            if let Some(c) = desktop_thumb_local_client() {
+                let probe_url = format!("http://127.0.0.1:{}/", local_port);
+                let local_origin_prefix = format!("http://127.0.0.1:{}/", local_port);
+                if let Ok(resp) = c.get(&probe_url).header("Host", raw_domain).send().await {
+                    if let Ok(html) = resp.text().await {
+                        if let Some((t, img_rel)) = extract_html_icon_or_og_url(&html) {
+                            if detected_title.is_none() || t.is_some() {
+                                detected_title = t.or(detected_title);
+                            }
+                            if let Some(rel) = img_rel {
+                                let img_url = if rel.starts_with("https://") {
+                                    Some(rel)
+                                } else if rel.starts_with("//") {
+                                    Some(format!("https:{}", rel))
+                                } else if rel.starts_with('/') {
+                                    Some(format!("http://127.0.0.1:{}{}", local_port, rel))
+                                } else if !rel.starts_with("http://") {
+                                    Some(format!("http://127.0.0.1:{}/{}", local_port, rel))
+                                } else {
+                                    None
+                                };
+                                if let Some(u) = img_url {
+                                    let is_own_router = u.starts_with(&local_origin_prefix);
+                                    if is_own_router || is_safe_external_thumbnail_url(&u) {
+                                        let req_b = if is_own_router {
+                                            c.get(&u).header("Host", raw_domain)
+                                        } else {
+                                            c.get(&u)
+                                        };
+                                        if let Ok(r2) = req_b.send().await {
+                                            if r2.status().is_success()
+                                                && !r2
+                                                    .content_length()
+                                                    .is_some_and(|l| l as usize > MAX_DESKTOP_THUMBNAIL_BYTES)
+                                            {
+                                                let ct_opt = r2
+                                                    .headers()
+                                                    .get(reqwest::header::CONTENT_TYPE)
+                                                    .and_then(|v| v.to_str().ok())
+                                                    .and_then(allowed_desktop_thumbnail_raster_ct);
+                                                if let Some(ct) = ct_opt {
+                                                    if let Ok(b) = r2.bytes().await {
+                                                        if b.len() > 256 && b.len() <= MAX_DESKTOP_THUMBNAIL_BYTES {
+                                                            fetched = Some((b.to_vec(), ct));
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1080,43 +1333,57 @@ pub(crate) async fn site_thumbnail_handler(
     }
 
     if fetched.is_none() && !is_local_thumbnail_domain(raw_domain) {
-        if let Some(ref c) = external_client {
+        if let Some(c) = desktop_thumb_external_client() {
             let candidates = [
                 format!("https://api.microlink.io?url=https%3A%2F%2F{}&screenshot=true&meta=false&embed=screenshot.url", clean_key),
                 format!("https://image.thum.io/get/width/600/crop/400/noanimate/https://{}", clean_key),
                 format!("https://unavatar.io/{}?fallback=false", clean_key),
                 format!("https://www.google.com/s2/favicons?domain={}&sz=128", clean_key),
             ];
+            let mut set = tokio::task::JoinSet::new();
             for url in candidates {
-                if let Ok(resp) = c.get(&url).send().await {
-                    if resp.status().is_success()
-                        && !resp
+                let client = c.clone();
+                set.spawn(async move {
+                    let resp = client
+                        .get(&url)
+                        .timeout(std::time::Duration::from_millis(2500))
+                        .send()
+                        .await
+                        .ok()?;
+                    if !resp.status().is_success()
+                        || resp
                             .content_length()
-                            .is_some_and(|l| l as usize > MAX_THUMBNAIL_BYTES)
+                            .is_some_and(|l| l as usize > MAX_DESKTOP_THUMBNAIL_BYTES)
                     {
-                        let ct_opt = resp
-                            .headers()
-                            .get(reqwest::header::CONTENT_TYPE)
-                            .and_then(|v| v.to_str().ok())
-                            .and_then(allowed_desktop_thumbnail_raster_ct);
-                        if let Some(ct) = ct_opt {
-                            if let Ok(b) = resp.bytes().await {
-                                if b.len() > 256 && b.len() <= MAX_THUMBNAIL_BYTES {
-                                    fetched = Some((b.to_vec(), ct));
-                                    break;
-                                }
-                            }
-                        }
+                        return None;
                     }
+                    let ct = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(allowed_desktop_thumbnail_raster_ct)?;
+                    let b = resp.bytes().await.ok()?;
+                    if b.len() > 256 && b.len() <= MAX_DESKTOP_THUMBNAIL_BYTES {
+                        Some((b.to_vec(), ct))
+                    } else {
+                        None
+                    }
+                });
+            }
+            while let Some(res) = set.join_next().await {
+                if let Ok(Some(hit)) = res {
+                    fetched = Some(hit);
+                    set.abort_all();
+                    break;
                 }
             }
         }
     }
 
-    let (bytes, ct) = if let Some((b, ct)) = fetched {
-        let _ = std::fs::write(&bin_path, &b);
-        let _ = std::fs::write(&ct_path, ct);
-        (b, ct)
+    let (bytes, ct, max_age) = if let Some((b, ct)) = fetched {
+        let _ = tokio::fs::write(&bin_path, &b).await;
+        let _ = tokio::fs::write(&ct_path, ct).await;
+        (b, ct, "public, max-age=604800")
     } else {
         let badge = site_opt
             .as_ref()
@@ -1129,19 +1396,16 @@ pub(crate) async fn site_thumbnail_handler(
             })
             .unwrap_or_else(|| "Website".to_string());
         let running = site_opt.as_ref().map(|s| s.status == "active").unwrap_or(false);
-        (
-            build_svg_site_preview(raw_domain, detected_title.as_deref(), &badge, running),
-            "image/svg+xml",
-        )
+        let svg_bytes = build_svg_site_preview(raw_domain, detected_title.as_deref(), &badge, running);
+        let _ = tokio::fs::write(&bin_path, &svg_bytes).await;
+        let _ = tokio::fs::write(&ct_path, "image/svg+xml").await;
+        (svg_bytes, "image/svg+xml", "public, max-age=86400")
     };
 
     (
         [
             (axum::http::header::CONTENT_TYPE, ct.to_string()),
-            (
-                axum::http::header::CACHE_CONTROL,
-                "public, max-age=604800".to_string(),
-            ),
+            (axum::http::header::CACHE_CONTROL, max_age.to_string()),
             (
                 axum::http::header::CONTENT_SECURITY_POLICY,
                 THUMB_CSP.to_string(),
@@ -1199,14 +1463,26 @@ pub(crate) async fn stop_site_handler(
 #[derive(Debug, Default, serde::Deserialize)]
 pub(crate) struct RefreshQuery {
     #[serde(default)]
-    pub refresh: Option<bool>,
+    pub refresh: Option<String>,
+}
+
+impl RefreshQuery {
+    pub(crate) fn is_refresh(&self) -> bool {
+        matches!(
+            self.refresh
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1") | Some("true") | Some("yes")
+        )
+    }
 }
 
 pub(crate) async fn php_versions_handler(
     State(state): State<Arc<AppState>>,
     Query(q): Query<RefreshQuery>,
 ) -> Json<serde_json::Value> {
-    let force_refresh = q.refresh.unwrap_or(false);
+    let force_refresh = q.is_refresh();
     let (catalog, source, checked_at) =
         crate::component_updates::get_php_release_catalog(&state.config_dir, force_refresh).await;
     let versions = tokio::task::spawn_blocking(move || {
@@ -1227,7 +1503,7 @@ pub(crate) async fn desktop_components_updates_handler(
 ) -> Json<serde_json::Value> {
     let snap = crate::component_updates::check_all_component_updates(
         &state,
-        q.refresh.unwrap_or(false),
+        q.is_refresh(),
     )
     .await;
     Json(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({ "components": [] })))
@@ -1406,6 +1682,7 @@ pub(crate) async fn site_app_action_handler(
     };
     match result {
         Ok(updated) => {
+            state.invalidate_health_summary_cache(&updated.id);
             let status_payload = inspect_site_app_status(&state, &updated);
             Json(serde_json::json!({
                 "ok": true,
@@ -1432,12 +1709,15 @@ pub(crate) async fn site_app_restart_handler(
     };
     let _ = state.stop_site(&site.id);
     match state.start_site(&site.id) {
-        Ok(updated) => Json(serde_json::json!({
-            "ok": true,
-            "status": "running",
-            "port": state.get_site_worker_port(&updated.domain),
-        }))
-        .into_response(),
+        Ok(updated) => {
+            state.invalidate_health_summary_cache(&updated.id);
+            Json(serde_json::json!({
+                "ok": true,
+                "status": "running",
+                "port": state.get_site_worker_port(&updated.domain),
+            }))
+            .into_response()
+        }
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -1858,38 +2138,97 @@ pub(crate) fn set_php_extension_enabled(version: &str, ext: &str, enable: bool) 
     Ok(ini_path.to_string_lossy().to_string())
 }
 
-pub(crate) async fn php_extensions_handler(Path(version): Path<String>) -> Json<serde_json::Value> {
-    let mut installed = Vec::new();
-    let mut dll_available = Vec::new();
-    let mut ini_path_str = String::new();
-    if let Some(exe) = state::find_php_binary_exact(&version) {
-        if let Some(dir) = exe.parent() {
-            ini_path_str = dir.join("php.ini").to_string_lossy().to_string();
+pub(crate) async fn load_php_installed_extensions(
+    state: &AppState,
+    exe: &std::path::Path,
+) -> Vec<String> {
+    let exe_buf = exe.to_path_buf();
+    let mtime_secs = tokio::fs::metadata(&exe_buf)
+        .await
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cache_key = (exe_buf.clone(), mtime_secs);
+    {
+        let cache = state
+            .php_ext_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.get(&cache_key) {
+            return cached.clone();
         }
-        dll_available = scan_php_dll_extensions(&exe);
+    }
+
+    let exe_for_cmd = exe_buf;
+    let installed = tokio::task::spawn_blocking(move || {
+        let mut out_exts = Vec::new();
+        let mut cmd = std::process::Command::new(&exe_for_cmd);
+        cmd.arg("-m");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            if let Ok(out) = std::process::Command::new(&exe)
-                .arg("-m")
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-            {
-                if out.status.success() {
-                    for line in String::from_utf8_lossy(&out.stdout).lines() {
-                        let t = line.trim();
-                        if !t.is_empty() && !t.starts_with('[') {
-                            let lower = t.to_lowercase();
-                            if !installed.iter().any(|x| x == &lower) {
-                                installed.push(lower);
-                            }
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let t = line.trim();
+                    if !t.is_empty() && !t.starts_with('[') {
+                        let lower = t.to_lowercase();
+                        if !out_exts.iter().any(|x| x == &lower) {
+                            out_exts.push(lower);
                         }
                     }
                 }
             }
         }
+        out_exts
+    })
+    .await
+    .unwrap_or_default();
+
+    {
+        let mut cache = state
+            .php_ext_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache.insert(cache_key, installed.clone());
     }
+    installed
+}
+
+pub(crate) async fn php_extensions_handler(
+    State(state): State<Arc<AppState>>,
+    Path(version): Path<String>,
+) -> Json<serde_json::Value> {
+    let ver_clone = version.clone();
+    let (exe_opt, dll_available, ini_path_str) = tokio::task::spawn_blocking(move || {
+        if let Some(exe) = state::find_php_binary_exact(&ver_clone) {
+            let ini_str = exe
+                .parent()
+                .map(|dir| dir.join("php.ini").to_string_lossy().to_string())
+                .unwrap_or_default();
+            let dlls = scan_php_dll_extensions(&exe);
+            (Some(exe), dlls, ini_str)
+        } else {
+            (None, Vec::new(), String::new())
+        }
+    })
+    .await
+    .unwrap_or((None, Vec::new(), String::new()));
+
+    let installed = if let Some(ref exe) = exe_opt {
+        load_php_installed_extensions(&state, exe).await
+    } else {
+        Vec::new()
+    };
+
     let common = [
         "curl", "exif", "fileinfo", "gd", "intl", "mbstring", "mysqli", "opcache", "openssl",
         "pdo_mysql", "pdo_sqlite", "soap", "sockets", "sodium", "sqlite3", "xsl", "zip",
@@ -1931,6 +2270,7 @@ pub(crate) async fn php_extension_install_handler(
     }
     match set_php_extension_enabled(version, extension, true) {
         Ok(ini_path) => {
+            state.invalidate_php_ext_cache();
             state.restart_sites_for_php_version(version);
             state.record_event(
                 "php_extension_enable",
@@ -1966,6 +2306,7 @@ pub(crate) async fn php_extension_disable_handler(
     }
     match set_php_extension_enabled(version, extension, false) {
         Ok(ini_path) => {
+            state.invalidate_php_ext_cache();
             state.restart_sites_for_php_version(version);
             state.record_event(
                 "php_extension_disable",
@@ -2034,7 +2375,19 @@ pub(crate) async fn site_provision_log_handler(
         .into_response()
 }
 
-pub(crate) async fn metrics_overview_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+struct DesktopMetricsInFlightGuard {
+    cache: Arc<std::sync::Mutex<state::MetricsOverviewCache>>,
+}
+
+impl Drop for DesktopMetricsInFlightGuard {
+    fn drop(&mut self) {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.in_flight = false;
+    }
+}
+
+pub(crate) fn compute_desktop_metrics_overview(state: &AppState) -> serde_json::Value {
+    let mail_running = state.mail_catcher.is_running();
     let mut map = serde_json::Map::new();
     for site in state.list_sites() {
         let site_dir = state.site_dir(&site);
@@ -2048,11 +2401,78 @@ pub(crate) async fn metrics_overview_handler(State(state): State<Arc<AppState>>)
                 "traffic_bytes_this_month": 0,
                 "server_location": site.document_root,
                 "has_database": has_db,
-                "has_mail": state.mail_catcher.is_running(),
+                "has_mail": mail_running,
             }),
         );
     }
-    Json(serde_json::Value::Object(map))
+    serde_json::Value::Object(map)
+}
+
+pub(crate) async fn metrics_overview_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<RefreshQuery>,
+) -> Json<serde_json::Value> {
+    let force_refresh = q.is_refresh();
+    let (cached_or_stale, should_spawn_bg, started_gen) = {
+        let mut cache = state
+            .metrics_overview_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if force_refresh {
+            cache.generation = cache.generation.wrapping_add(1);
+            (None, false, cache.generation)
+        } else if let Some((ts, val)) = cache.data.clone() {
+            if ts.elapsed() < AppState::METRICS_OVERVIEW_CACHE_TTL {
+                (Some(val), false, cache.generation)
+            } else {
+                let spawn_bg = !cache.in_flight;
+                if spawn_bg {
+                    cache.in_flight = true;
+                }
+                (Some(val), spawn_bg, cache.generation)
+            }
+        } else {
+            (None, false, cache.generation)
+        }
+    };
+
+    if let Some(cached) = cached_or_stale {
+        if should_spawn_bg {
+            let guard = DesktopMetricsInFlightGuard {
+                cache: state.metrics_overview_cache.clone(),
+            };
+            let st = state.clone();
+            tokio::spawn(async move {
+                let _guard = guard;
+                let st_walk = st.clone();
+                if let Ok(fresh) = tokio::task::spawn_blocking(move || compute_desktop_metrics_overview(&st_walk)).await {
+                    let mut cache = st
+                        .metrics_overview_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if cache.generation == started_gen {
+                        cache.data = Some((std::time::Instant::now(), fresh));
+                    }
+                }
+            });
+        }
+        return Json(cached);
+    }
+
+    let st = state.clone();
+    let fresh = tokio::task::spawn_blocking(move || compute_desktop_metrics_overview(&st))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({}));
+    {
+        let mut cache = state
+            .metrics_overview_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.generation == started_gen {
+            cache.data = Some((std::time::Instant::now(), fresh.clone()));
+        }
+    }
+    Json(fresh)
 }
 
 pub(crate) async fn site_health_handler(
@@ -2130,6 +2550,28 @@ pub(crate) fn compute_desktop_health_checks(
     php_fatal_count: usize,
     php_warning_count: usize,
 ) -> (u32, Vec<ScoreCheckItem>) {
+    compute_desktop_health_checks_with_standby(
+        site_active,
+        false,
+        http_status,
+        response_time_ms,
+        ssl_ready,
+        backup_hours_since,
+        php_fatal_count,
+        php_warning_count,
+    )
+}
+
+pub(crate) fn compute_desktop_health_checks_with_standby(
+    site_active: bool,
+    sleeping_standby: bool,
+    http_status: u16,
+    response_time_ms: u64,
+    ssl_ready: bool,
+    backup_hours_since: Option<i64>,
+    php_fatal_count: usize,
+    php_warning_count: usize,
+) -> (u32, Vec<ScoreCheckItem>) {
     let mut checks = Vec::with_capacity(4);
 
     // 1. Reachability (35 pts)
@@ -2140,6 +2582,14 @@ pub(crate) fn compute_desktop_health_checks(
             "Site is currently stopped or disabled.".to_string(),
             Some("start_site"),
             Some("Start Site"),
+        )
+    } else if sleeping_standby {
+        (
+            35,
+            true,
+            "Worker is sleeping on demand and will wake automatically on the next request.".to_string(),
+            None,
+            None,
         )
     } else if http_status > 0 && http_status < 500 {
         (
@@ -2378,28 +2828,44 @@ pub(crate) fn compute_desktop_settings_checks(
     (total.min(100), checks)
 }
 
+fn desktop_health_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(1200))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
 pub(crate) async fn site_health_summary_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<RefreshQuery>,
 ) -> Response {
     let Some(site) = state.get_site(&id) else {
         return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
 
-    let site_active = site.status == "active" && site.enabled;
-    let clean_domain = site.domain.trim().to_lowercase();
-    let cert_exists = state.certs_dir().join(&clean_domain).join("cert.pem").is_file();
-    let ssl_ready = site.ssl_enabled && cert_exists && state.get_ssl_port().is_some();
+    let force_refresh = q.is_refresh();
+    let (cache_gen, cached_opt) = state.get_cached_health_summary_or_gen(&site.id);
+    if !force_refresh {
+        if let Some(cached) = cached_opt {
+            return Json(cached).into_response();
+        }
+    }
 
-    // 1. Live local HTTP reachability probe (fast 1.2s timeout)
-    let (http_status, response_time_ms) = if site_active {
+    let site_active = site.status == "active" && site.enabled;
+    let worker_running = site.runtime == "static" || state.is_site_worker_running(&site.domain);
+    let sleeping_standby = site_active && !worker_running && state.is_on_demand_mode();
+    let clean_domain = site.domain.trim().to_lowercase();
+
+    // 1. Live local HTTP reachability probe ONLY when the worker is already running
+    //    (or site is static) so sleeping on-demand PHP/Node pools are never woken.
+    let (http_status, response_time_ms) = if site_active && worker_running {
         let port = state.get_router_config().active_port;
         let start = std::time::Instant::now();
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(1200))
-            .build()
-            .unwrap_or_default();
-        let res = client
+        let res = desktop_health_http_client()
             .get(format!("http://127.0.0.1:{}/", port))
             .header("Host", &site.domain)
             .send()
@@ -2413,21 +2879,36 @@ pub(crate) async fn site_health_summary_handler(
         (0, 0)
     };
 
-    // 2. Real backup freshness from disk
-    let sites_dir = state.get_default_sites_dir();
+    // 2. Real backup freshness, SSL cert expiry, and PHP log scan offloaded to blocking pool
+    let st_bg = state.clone();
     let sid = site.id.clone();
     let dom = site.domain.clone();
-    let backups = tokio::task::spawn_blocking(move || backups::list_site_backups_for(&sites_dir, &sid, &dom))
-        .await
-        .unwrap_or_default();
+    let clean_dom_bg = clean_domain.clone();
+    let ssl_enabled_flag = site.ssl_enabled;
+    let ssl_port_present = state.get_ssl_port().is_some();
+    let (ssl_ready, days_until_expiry, backups, log_lines) = tokio::task::spawn_blocking(move || {
+        let cert_path = st_bg.certs_dir().join(&clean_dom_bg).join("cert.pem");
+        let cert_exists = cert_path.is_file();
+        let ssl_ready = ssl_enabled_flag && cert_exists && ssl_port_present;
+        let days = if ssl_ready {
+            ssl::cert_days_until_expiry(&cert_path)
+        } else {
+            None
+        };
+        let sites_dir = st_bg.get_default_sites_dir();
+        let backups = backups::list_site_backups_for(&sites_dir, &sid, &dom);
+        let log_lines = read_desktop_log_lines(&st_bg, "php", 80, None, Some(&dom));
+        (ssl_ready, days, backups, log_lines)
+    })
+    .await
+    .unwrap_or((false, None, Vec::new(), Vec::new()));
+
     let newest_backup = backups.first().map(|b| b.created_at.clone());
     let backup_hours_since = newest_backup
         .as_deref()
         .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
         .map(|dt| (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_hours().max(0));
 
-    // 3. Recent PHP errors in site log
-    let log_lines = read_desktop_log_lines(&state, "php", 80, None, Some(&site.domain));
     let mut fatal_count = 0usize;
     let mut warn_count = 0usize;
     for line in &log_lines {
@@ -2439,8 +2920,9 @@ pub(crate) async fn site_health_summary_handler(
         }
     }
 
-    let (score, checks) = compute_desktop_health_checks(
+    let (score, checks) = compute_desktop_health_checks_with_standby(
         site_active,
+        sleeping_standby,
         http_status,
         response_time_ms,
         ssl_ready,
@@ -2449,22 +2931,37 @@ pub(crate) async fn site_health_summary_handler(
         warn_count,
     );
 
-    let uptime_status = if !site_active {
-        "stopped"
+    let uptime_json = if sleeping_standby {
+        serde_json::json!({
+            "status": "sleeping",
+            "http_status": serde_json::Value::Null,
+            "response_time_ms": serde_json::Value::Null,
+            "monitor_enabled": true
+        })
+    } else if !site_active {
+        serde_json::json!({
+            "status": "stopped",
+            "http_status": 0,
+            "response_time_ms": 0,
+            "monitor_enabled": true
+        })
     } else if http_status > 0 && http_status < 500 {
-        "up"
+        serde_json::json!({
+            "status": "up",
+            "http_status": http_status,
+            "response_time_ms": response_time_ms,
+            "monitor_enabled": true
+        })
     } else {
-        "degraded"
+        serde_json::json!({
+            "status": "degraded",
+            "http_status": http_status,
+            "response_time_ms": response_time_ms,
+            "monitor_enabled": true
+        })
     };
 
-    let cert_path = state.certs_dir().join(&clean_domain).join("cert.pem");
-    let days_until_expiry = if ssl_ready {
-        ssl::cert_days_until_expiry(&cert_path)
-    } else {
-        None
-    };
-
-    Json(serde_json::json!({
+    let body = serde_json::json!({
         "ssl_status": {
             "enabled": ssl_ready,
             "days_until_expiry": days_until_expiry
@@ -2473,17 +2970,14 @@ pub(crate) async fn site_health_summary_handler(
             "last_backup": newest_backup,
             "hours_since": backup_hours_since
         },
-        "uptime": {
-            "status": uptime_status,
-            "http_status": http_status,
-            "response_time_ms": response_time_ms,
-            "monitor_enabled": true
-        },
+        "uptime": uptime_json,
         "php_errors_recent": fatal_count,
         "score": score,
         "checks": checks
-    }))
-    .into_response()
+    });
+
+    state.insert_cached_health_summary(&site.id, cache_gen, body.clone());
+    Json(body).into_response()
 }
 
 pub(crate) async fn site_settings_score_handler(
@@ -2609,6 +3103,7 @@ pub(crate) async fn site_settings_score_fix_handler(
     }
 
     if !applied.is_empty() {
+        state.invalidate_health_summary_cache(&site.id);
         state.record_event(
             "settings_score_fix",
             "site",
@@ -4275,6 +4770,563 @@ mod app_lifecycle_tests {
         assert_eq!(status_body["sub_state"], "stopped");
         assert_eq!(status_body["runtime"], "node");
         assert_eq!(status_body["app_command"], "node server.js");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod task4_perf_tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn test_thumbnail_svg_fallback_is_cached_to_disk() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_t4_svg_cache_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = tmp.join("cfg");
+        let sites_dir = tmp.join("sites");
+        let state = Arc::new(AppState::new_with_dirs(config_dir.clone(), sites_dir));
+        let site = state
+            .create_site_with_options("svgcache.test", Some("php"), None, None, None, None)
+            .expect("create site");
+        let site_dir = state.site_dir(&site);
+        let router = build_api_router(state.clone());
+
+        // 1. Cold request generates fallback SVG and persists it to .bin/.ct
+        let r1 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/thumbnail?domain=svgcache.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(
+            r1.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("image/svg+xml")
+        );
+        let body1 = String::from_utf8(to_bytes(r1.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert!(body1.contains("svgcache.test"));
+        assert!(!state.is_site_worker_running("svgcache.test"));
+
+        let bin_path = config_dir.join("thumbnails").join("svgcache.test.bin");
+        let ct_path = config_dir.join("thumbnails").join("svgcache.test.ct");
+        assert!(bin_path.is_file(), "fallback SVG must be persisted to .bin");
+        assert_eq!(
+            std::fs::read_to_string(&ct_path).unwrap(),
+            "image/svg+xml"
+        );
+        assert_eq!(std::fs::read(&bin_path).unwrap(), body1.as_bytes());
+
+        // 2. Write a marker <title> in index.html; non-refresh request within 24h must still serve disk cache
+        std::fs::write(
+            site_dir.join("index.html"),
+            "<html><head><title>Refreshed After Cache</title></head></html>",
+        )
+        .unwrap();
+        let r2 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/thumbnail?domain=svgcache.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        let body2 = String::from_utf8(to_bytes(r2.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert_eq!(body2, body1, "must serve persisted SVG cache within 24h TTL");
+        assert!(!body2.contains("Refreshed After Cache"));
+
+        // 3. Backdate .bin mtime > 24h so TTL expires and auto-refreshes
+        let expired_time = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&bin_path)
+            .unwrap()
+            .set_modified(expired_time)
+            .unwrap();
+        let r3 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/thumbnail?domain=svgcache.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r3.status(), StatusCode::OK);
+        let body3 = String::from_utf8(to_bytes(r3.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert!(
+            body3.contains("Refreshed After Cache"),
+            "expired >24h SVG cache must auto-refresh"
+        );
+
+        // 4. Write new <title> and verify ?refresh=1 bypasses fresh disk cache
+        std::fs::write(
+            site_dir.join("index.html"),
+            "<html><head><title>Forced Refresh Title</title></head></html>",
+        )
+        .unwrap();
+        let r4 = router
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/thumbnail?domain=svgcache.test&refresh=1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r4.status(), StatusCode::OK);
+        let body4 = String::from_utf8(to_bytes(r4.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert!(body4.contains("Forced Refresh Title"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_metrics_overview_cache_returns_fresh_and_invalidates() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_t4_metrics_cache_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites")));
+        let site = state
+            .create_site_with_options("metricscache.test", Some("php"), None, None, None, None)
+            .expect("create site");
+        let site_dir = state.site_dir(&site);
+        let router = build_api_router(state.clone());
+
+        // 1. Cold miss -> computes initial disk size and populates cache
+        let r1 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/metrics-overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let m1: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r1.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let base_bytes = m1[&site.id]["disk_usage_bytes"]
+            .as_u64()
+            .expect("disk_usage_bytes");
+
+        // 2. Write 4096 bytes on disk; fresh (<180s) hit must still return cached base_bytes
+        std::fs::write(site_dir.join("blob.bin"), vec![b'x'; 4096]).unwrap();
+        let r2 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/metrics-overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let m2: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r2.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(m2[&site.id]["disk_usage_bytes"], base_bytes);
+
+        // 3. ?refresh=1 forces recomputation
+        let r3 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/metrics-overview?refresh=1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let m3: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r3.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(m3[&site.id]["disk_usage_bytes"], base_bytes + 4096);
+
+        // 4. Write more bytes, verify cached, then invalidate_metrics_overview_cache() -> +6144
+        std::fs::write(site_dir.join("blob2.bin"), vec![b'y'; 2048]).unwrap();
+        state.invalidate_metrics_overview_cache();
+        let r4 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/metrics-overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let m4: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r4.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(m4[&site.id]["disk_usage_bytes"], base_bytes + 6144);
+
+        // 5. Creating another site automatically invalidates cache
+        let site2 = state
+            .create_site_with_options("metricscache2.test", Some("static"), None, None, None, None)
+            .expect("create site2");
+        let r5 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/metrics-overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let m5: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r5.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert!(m5.get(&site2.id).is_some(), "new site must invalidate metrics overview cache");
+        let base_s2 = m5[&site2.id]["disk_usage_bytes"]
+            .as_u64()
+            .expect("site2 disk_usage_bytes");
+
+        // 6. Stale (>=180s) returns stale value immediately and refreshes in background
+        std::fs::write(state.site_dir(&site2).join("s2.bin"), vec![b'z'; 1024]).unwrap();
+        {
+            let mut cache = state
+                .metrics_overview_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((ref mut ts, _)) = cache.data {
+                *ts = std::time::Instant::now() - std::time::Duration::from_secs(200);
+            }
+        }
+        let r6 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/metrics-overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let m6: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r6.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(m6[&site2.id]["disk_usage_bytes"], base_s2, "stale SWR hit must return stale payload immediately");
+
+        let mut refreshed = false;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            let r7 = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/sites/metrics-overview")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let m7: serde_json::Value =
+                serde_json::from_slice(&to_bytes(r7.into_body(), usize::MAX).await.unwrap()).unwrap();
+            if m7[&site2.id]["disk_usage_bytes"] == base_s2 + 1024 {
+                refreshed = true;
+                break;
+            }
+        }
+        assert!(refreshed, "background SWR refresh must update cached metrics overview");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_php_extensions_cache_keys_by_path_and_mtime() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_t4_php_ext_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites")));
+
+        let log1 = tmp.join("calls1.txt");
+        let log2 = tmp.join("calls2.txt");
+
+        #[cfg(windows)]
+        let (php1, php2) = {
+            let p1 = tmp.join("php1.cmd");
+            let p2 = tmp.join("php2.cmd");
+            std::fs::write(
+                &p1,
+                format!(
+                    "@echo off\r\necho hit>>\"{}\"\r\necho [PHP Modules]\r\necho curl\r\necho mbstring\r\n",
+                    log1.display()
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                &p2,
+                format!(
+                    "@echo off\r\necho hit>>\"{}\"\r\necho [PHP Modules]\r\necho gd\r\necho zip\r\n",
+                    log2.display()
+                ),
+            )
+            .unwrap();
+            (p1, p2)
+        };
+        #[cfg(not(windows))]
+        let (php1, php2) = {
+            use std::os::unix::fs::PermissionsExt;
+            let p1 = tmp.join("php1.sh");
+            let p2 = tmp.join("php2.sh");
+            std::fs::write(
+                &p1,
+                format!("#!/bin/sh\necho hit >> '{}'\necho '[PHP Modules]'\necho curl\necho mbstring\n", log1.display()),
+            ).unwrap();
+            std::fs::write(
+                &p2,
+                format!("#!/bin/sh\necho hit >> '{}'\necho '[PHP Modules]'\necho gd\necho zip\n", log2.display()),
+            ).unwrap();
+            std::fs::set_permissions(&p1, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&p2, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (p1, p2)
+        };
+
+        // 1. First load executes php1
+        let exts1 = load_php_installed_extensions(&state, &php1).await;
+        assert_eq!(exts1, vec!["curl", "mbstring"]);
+        assert_eq!(std::fs::read_to_string(&log1).unwrap().lines().count(), 1);
+
+        // 2. Second load with same path + same mtime hits cache (does NOT execute php1 again)
+        let exts1_cached = load_php_installed_extensions(&state, &php1).await;
+        assert_eq!(exts1_cached, vec!["curl", "mbstring"]);
+        assert_eq!(std::fs::read_to_string(&log1).unwrap().lines().count(), 1);
+
+        // 3. Different path php2 gets its own cache entry
+        let exts2 = load_php_installed_extensions(&state, &php2).await;
+        assert_eq!(exts2, vec!["gd", "zip"]);
+        assert_eq!(std::fs::read_to_string(&log2).unwrap().lines().count(), 1);
+
+        // 4. Updating php1 and bumping mtime invalidates old (path, mtime) key and reloads
+        #[cfg(windows)]
+        std::fs::write(
+            &php1,
+            format!(
+                "@echo off\r\necho hit>>\"{}\"\r\necho [PHP Modules]\r\necho curl\r\necho mbstring\r\necho opcache\r\n",
+                log1.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(not(windows))]
+        std::fs::write(
+            &php1,
+            format!("#!/bin/sh\necho hit >> '{}'\necho '[PHP Modules]'\necho curl\necho mbstring\necho opcache\n", log1.display()),
+        ).unwrap();
+        let bumped = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&php1)
+            .unwrap()
+            .set_modified(bumped)
+            .unwrap();
+
+        let exts1_new = load_php_installed_extensions(&state, &php1).await;
+        assert_eq!(exts1_new, vec!["curl", "mbstring", "opcache"]);
+        assert_eq!(std::fs::read_to_string(&log1).unwrap().lines().count(), 2);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_local_favicon_disk_lookup() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_t4_local_fav_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let doc_root = tmp.join("site").join("public");
+        let base_root = tmp.join("site");
+        std::fs::create_dir_all(&doc_root).unwrap();
+
+        // 1. favicon.ico fallback
+        let ico_bytes = b"\x00\x00\x01\x00FAVICON_ICO".to_vec();
+        std::fs::write(doc_root.join("favicon.ico"), &ico_bytes).unwrap();
+        let (found1, _) = lookup_local_site_thumbnail_on_disk(&doc_root, &base_root);
+        assert_eq!(found1, Some((ico_bytes.clone(), "image/x-icon")));
+
+        // 2. favicon.png takes precedence over favicon.ico
+        let png_bytes = b"\x89PNG\r\n\x1a\nFAVICON_PNG".to_vec();
+        std::fs::write(doc_root.join("favicon.png"), &png_bytes).unwrap();
+        let (found2, _) = lookup_local_site_thumbnail_on_disk(&doc_root, &base_root);
+        assert_eq!(found2, Some((png_bytes.clone(), "image/png")));
+
+        // 3. apple-touch-icon.png takes highest precedence among standard icons
+        let apple_bytes = b"\x89PNG\r\n\x1a\nAPPLE_TOUCH".to_vec();
+        std::fs::write(doc_root.join("apple-touch-icon.png"), &apple_bytes).unwrap();
+        let (found3, _) = lookup_local_site_thumbnail_on_disk(&doc_root, &base_root);
+        assert_eq!(found3, Some((apple_bytes.clone(), "image/png")));
+
+        // 4. Static index.html icon + <title> extraction when no root icon files exist
+        std::fs::remove_file(doc_root.join("apple-touch-icon.png")).unwrap();
+        std::fs::remove_file(doc_root.join("favicon.png")).unwrap();
+        std::fs::remove_file(doc_root.join("favicon.ico")).unwrap();
+        std::fs::create_dir_all(doc_root.join("assets")).unwrap();
+        let webp_bytes = b"RIFF0000WEBP_ICON".to_vec();
+        std::fs::write(doc_root.join("assets").join("logo.webp"), &webp_bytes).unwrap();
+        std::fs::write(
+            doc_root.join("index.html"),
+            r#"<html><head><title>Disk Static Site</title><link rel="icon" href="/assets/logo.webp"></head></html>"#,
+        )
+        .unwrap();
+        let (found4, title4) = lookup_local_site_thumbnail_on_disk(&doc_root, &base_root);
+        assert_eq!(title4.as_deref(), Some("Disk Static Site"));
+        assert_eq!(found4, Some((webp_bytes, "image/webp")));
+
+        // 5. Rejects path traversal in index.html icon href
+        std::fs::write(tmp.join("secret.png"), b"\x89PNG_SECRET").unwrap();
+        std::fs::write(
+            doc_root.join("index.html"),
+            r#"<html><head><title>Safe</title><link rel="icon" href="../../secret.png"></head></html>"#,
+        )
+        .unwrap();
+        let (found5, title5) = lookup_local_site_thumbnail_on_disk(&doc_root, &base_root);
+        assert_eq!(title5.as_deref(), Some("Safe"));
+        assert_eq!(found5, None);
+
+        // 6. Thumbnail endpoint serves local favicon from disk WITHOUT waking sleeping PHP worker
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites")));
+        let site = state
+            .create_site_with_options("favdisk.test", Some("php"), None, None, None, None)
+            .expect("create site");
+        std::fs::write(state.site_dir(&site).join("favicon.png"), &png_bytes).unwrap();
+        assert!(!state.is_site_worker_running("favdisk.test"));
+
+        let router = build_api_router(state.clone());
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .uri("/sites/thumbnail?domain=favdisk.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_eq!(
+            to_bytes(resp.into_body(), usize::MAX).await.unwrap().as_ref(),
+            png_bytes.as_slice()
+        );
+        assert!(!state.is_site_worker_running("favdisk.test"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_health_summary_sleeping_standby_and_cache() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_t4_health_sleep_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites")));
+        let _ = state.update_settings(std::collections::HashMap::from([(
+            "site_startup_mode".to_string(),
+            "on_demand".to_string(),
+        )]));
+        let site = state
+            .create_site_with_options("sleeping.test", Some("php"), None, None, None, None)
+            .expect("create site");
+        assert!(state.is_on_demand_mode());
+        assert!(!state.is_site_worker_running("sleeping.test"));
+
+        let router = build_api_router(state.clone());
+
+        // 1. Sleeping on-demand PHP site reports "sleeping" (healthy standby) without waking worker
+        let r1 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/health-summary", site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let h1: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r1.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(h1["uptime"]["status"], "sleeping");
+        assert!(h1["uptime"]["response_time_ms"].is_null());
+        assert!(!state.is_site_worker_running("sleeping.test"));
+        let reach_chk = h1["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "reachability")
+            .unwrap();
+        assert_eq!(reach_chk["passed"], true);
+        assert_eq!(reach_chk["points"], 35);
+
+        // 2. Cached hit (20s TTL) returns same "sleeping" status even if site status mutates directly without invalidation
+        {
+            let mut data = state.data.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = data.sites.iter_mut().find(|s| s.id == site.id) {
+                s.status = "stopped".to_string();
+            }
+        }
+        let r2 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/health-summary", site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let h2: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r2.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(h2["uptime"]["status"], "sleeping");
+
+        // 3. ?refresh=1 bypasses 20s cache
+        let r3 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/health-summary?refresh=1", site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let h3: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r3.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(h3["uptime"]["status"], "stopped");
+
+        // 4. Setting backup schedule invalidates health_summary cache
+        let _ = state.update_site_status(&site.id, "active");
+        let r4 = router
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/health-summary", site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let h4: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r4.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(h4["uptime"]["status"], "sleeping");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

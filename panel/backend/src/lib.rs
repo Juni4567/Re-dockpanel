@@ -15,6 +15,17 @@ use tokio::sync::RwLock;
 use config::Config;
 use services::agent::{AgentClient, AgentRegistry};
 
+#[derive(Default)]
+pub struct DiskUsageCache {
+    pub entries: HashMap<uuid::Uuid, (Instant, HashMap<String, u64>)>,
+    pub in_flight: HashSet<uuid::Uuid>,
+}
+
+#[derive(Default)]
+pub struct WpDetectCache {
+    pub entries: HashMap<(uuid::Uuid, String), (Instant, bool)>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::PgPool,
@@ -58,4 +69,8 @@ pub struct AppState {
     /// only — DB rows in `panel_snapshots` are the durable cross-restart
     /// signal (the api process dies mid-binary-swap).
     pub panel_update_state: services::panel_update::UpdateStateHandle,
+    /// 180s SWR cache of per-server disk usage maps from `GET /sites/disk-usages`.
+    pub disk_usage_cache: Arc<Mutex<DiskUsageCache>>,
+    /// 60s cache of `(server_id, lower_domain) -> is_wordpress` from `POST /wordpress/sites/batch`.
+    pub wp_detect_cache: Arc<Mutex<WpDetectCache>>,
 }

@@ -265,6 +265,8 @@ async fn main() {
         shutdown_tx: shutdown_tx.clone(),
         passkey_challenges: routes::passkeys::new_challenge_store(),
         panel_update_state: services::panel_update::new_state_handle(),
+        disk_usage_cache: Arc::new(Mutex::new(Default::default())),
+        wp_detect_cache: Arc::new(Mutex::new(Default::default())),
     };
 
     // Phase 4 W4: close out any in-flight panel-update rows from a previous

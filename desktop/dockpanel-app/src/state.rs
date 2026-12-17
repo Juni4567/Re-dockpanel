@@ -249,6 +249,19 @@ pub struct SiteTrafficStats {
     pub unique_ips: std::collections::HashSet<String>,
 }
 
+#[derive(Default)]
+pub struct MetricsOverviewCache {
+    pub data: Option<(std::time::Instant, serde_json::Value)>,
+    pub in_flight: bool,
+    pub generation: u64,
+}
+
+#[derive(Default)]
+pub struct HealthSummaryCache {
+    pub entries: HashMap<String, (std::time::Instant, serde_json::Value)>,
+    pub generation: u64,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub data: Arc<Mutex<AppData>>,
@@ -280,6 +293,9 @@ pub struct AppState {
     pub site_security_cache: Arc<Mutex<HashMap<String, Option<(String, String)>>>>,
     pub wp_site_cache: Arc<Mutex<HashMap<String, (std::time::Instant, crate::wordpress::WpSiteSnapshot)>>>,
     pub wp_snapshot_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    pub metrics_overview_cache: Arc<Mutex<MetricsOverviewCache>>,
+    pub health_summary_cache: Arc<Mutex<HealthSummaryCache>>,
+    pub php_ext_cache: Arc<Mutex<HashMap<(PathBuf, u64), Vec<String>>>>,
     pub agent_sync_gen: Arc<std::sync::atomic::AtomicU64>,
     pub approved_db_scan_dirs: Arc<Mutex<Vec<PathBuf>>>,
     pub db_session_passwords: Arc<Mutex<HashMap<String, String>>>,
@@ -1018,6 +1034,9 @@ impl AppState {
             site_security_cache: Arc::new(Mutex::new(HashMap::new())),
             wp_site_cache: Arc::new(Mutex::new(HashMap::new())),
             wp_snapshot_locks: Arc::new(Mutex::new(HashMap::new())),
+            metrics_overview_cache: Arc::new(Mutex::new(MetricsOverviewCache::default())),
+            health_summary_cache: Arc::new(Mutex::new(HealthSummaryCache::default())),
+            php_ext_cache: Arc::new(Mutex::new(HashMap::new())),
             agent_sync_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             approved_db_scan_dirs: Arc::new(Mutex::new(Vec::new())),
             db_session_passwords: Arc::new(Mutex::new(HashMap::new())),
@@ -1318,10 +1337,12 @@ impl AppState {
         let clean = id_or_domain.trim().to_lowercase();
         let mut data = self.data.lock().unwrap();
         if let Some(s) = data.sites.iter_mut().find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean) {
+            let sid = s.id.clone();
             s.status = status.to_string();
             s.updated_at = chrono::Utc::now().to_rfc3339();
             drop(data);
             self.save_data();
+            self.invalidate_health_summary_cache(&sid);
             true
         } else {
             false
@@ -1335,11 +1356,13 @@ impl AppState {
             Err(_) => return false,
         };
         if let Some(s) = data.sites.iter_mut().find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean) {
+            let sid = s.id.clone();
             s.php_preset = Some(preset.to_string());
             s.runtime = "php".to_string();
             s.updated_at = chrono::Utc::now().to_rfc3339();
             drop(data);
             self.save_data();
+            self.invalidate_health_summary_cache(&sid);
             true
         } else {
             false
@@ -1364,6 +1387,7 @@ impl AppState {
         if site.status == "active" {
             self.spawn_site_worker(&site);
         }
+        self.invalidate_health_summary_cache(&site.id);
         Ok(site)
     }
 
@@ -1392,6 +1416,7 @@ impl AppState {
         if site.status == "active" {
             self.spawn_site_worker(&site);
         }
+        self.invalidate_health_summary_cache(&site.id);
         Ok(site)
     }
 
@@ -1588,6 +1613,7 @@ impl AppState {
         for alias in aliases {
             self.cert_resolver.insert_key(&alias, ck.clone());
         }
+        self.invalidate_health_summary_cache(&clean);
         Ok(())
     }
 
@@ -1609,6 +1635,7 @@ impl AppState {
         for alias in aliases {
             self.cert_resolver.insert_key(alias, ck.clone());
         }
+        self.invalidate_health_summary_cache(&clean);
         Ok(())
     }
 
@@ -1797,6 +1824,124 @@ impl AppState {
             .clone()
     }
 
+    pub const METRICS_OVERVIEW_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(180);
+    const HEALTH_SUMMARY_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(20);
+    const HEALTH_SUMMARY_CACHE_MAX_ENTRIES: usize = 64;
+
+    /// Invalidates the Desktop metrics-overview SWR cache and bumps generation so
+    /// in-flight filesystem walks cannot repopulate stale data.
+    pub fn invalidate_metrics_overview_cache(&self) {
+        let mut cache = self
+            .metrics_overview_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.data = None;
+        cache.generation = cache.generation.wrapping_add(1);
+    }
+
+    /// Returns `(current_generation, Some(cached))` if a fresh (<20s) health summary exists
+    /// for `site_id`, or `(current_generation, None)` otherwise.
+    pub fn get_cached_health_summary_or_gen(
+        &self,
+        site_id: &str,
+    ) -> (u64, Option<serde_json::Value>) {
+        let mut cache = self
+            .health_summary_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let gen = cache.generation;
+        if let Some((ts, val)) = cache.entries.get(site_id) {
+            if ts.elapsed() < Self::HEALTH_SUMMARY_CACHE_TTL {
+                return (gen, Some(val.clone()));
+            }
+            cache.entries.remove(site_id);
+        }
+        (gen, None)
+    }
+
+    /// Stores a bounded (max 64 entries) 20s health summary snapshot if no invalidation
+    /// happened since `expected_gen` was observed.
+    pub fn insert_cached_health_summary(
+        &self,
+        site_id: &str,
+        expected_gen: u64,
+        summary: serde_json::Value,
+    ) {
+        let mut cache = self
+            .health_summary_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.generation != expected_gen {
+            return;
+        }
+        cache
+            .entries
+            .retain(|_, (ts, _)| ts.elapsed() < Self::HEALTH_SUMMARY_CACHE_TTL);
+        if !cache.entries.contains_key(site_id)
+            && cache.entries.len() >= Self::HEALTH_SUMMARY_CACHE_MAX_ENTRIES
+        {
+            if let Some(oldest) = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                cache.entries.remove(&oldest);
+            }
+        }
+        cache
+            .entries
+            .insert(site_id.to_string(), (std::time::Instant::now(), summary));
+    }
+
+    /// Invalidates cached health summary entries matching `id_or_domain` and bumps generation.
+    pub fn invalidate_health_summary_cache(&self, id_or_domain: &str) {
+        let clean = id_or_domain.trim().to_lowercase();
+        let matched_id = {
+            let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            data.sites
+                .iter()
+                .find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean)
+                .map(|s| s.id.clone())
+        };
+        let mut cache = self
+            .health_summary_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.entries.remove(id_or_domain);
+        if let Some(sid) = matched_id {
+            cache.entries.remove(&sid);
+        }
+    }
+
+    /// Clears cached `php -m` extension lists (called after php.ini edits).
+    pub fn invalidate_php_ext_cache(&self) {
+        self.php_ext_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    /// Returns `true` if a worker port is currently registered for `domain_or_id`.
+    /// Uses the same `worker_ports` map that `router.rs` checks before waking on-demand workers.
+    pub fn is_site_worker_running(&self, domain_or_id: &str) -> bool {
+        let clean_input = domain_or_id.trim().to_lowercase();
+        if clean_input.is_empty() {
+            return false;
+        }
+        let clean_domain = {
+            let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            data.sites
+                .iter()
+                .find(|s| s.id == domain_or_id || s.domain.to_lowercase() == clean_input)
+                .map(|s| s.domain.trim().to_lowercase())
+                .unwrap_or(clean_input)
+        };
+        let ports = self.worker_ports.lock().unwrap_or_else(|e| e.into_inner());
+        ports.get(&clean_domain).is_some_and(|list| !list.is_empty())
+    }
+
     pub fn toggle_site_enabled(&self, id_or_domain: &str, enabled: bool) -> Result<LocalSite, String> {
         let clean = id_or_domain.trim().to_lowercase();
         {
@@ -1859,6 +2004,8 @@ impl AppState {
             }
         }
         self.save_data();
+        self.invalidate_metrics_overview_cache();
+        self.invalidate_health_summary_cache(&site_id);
 
         if was_active {
             self.start_site(&site_id)
@@ -2766,6 +2913,7 @@ impl AppState {
             self.stop_domain_workers(&site.domain);
             self.spawn_site_worker(&site);
         }
+        self.invalidate_health_summary_cache(&site.id);
         Ok(site)
     }
 
@@ -2838,6 +2986,7 @@ impl AppState {
             .and_then(|mut procs| procs.remove(&clean))
             .unwrap_or_default();
         self.remove_site_worker_port(&clean);
+        self.invalidate_health_summary_cache(&clean);
         for mut child in children {
             let _ = child.kill();
             let _ = child.wait();
@@ -3055,6 +3204,7 @@ server.listen(port, '127.0.0.1', () => {{
             data.sites.push(site.clone());
         }
         self.save_data();
+        self.invalidate_metrics_overview_cache();
 
         // Provision local mkcert TLS certificate + register in Windows hosts (best-effort)
         #[cfg(not(test))]
@@ -3120,6 +3270,8 @@ server.listen(port, '127.0.0.1', () => {{
                 let _ = fs::remove_file(sec_file);
             }
             self.prune_site_runtime_maps(&clean);
+            self.invalidate_metrics_overview_cache();
+            self.invalidate_health_summary_cache(&site.id);
             true
         } else {
             false
@@ -3168,6 +3320,8 @@ server.listen(port, '127.0.0.1', () => {{
                 let _ = fs::remove_file(sec_file);
             }
             self.prune_site_runtime_maps(&clean);
+            self.invalidate_metrics_overview_cache();
+            self.invalidate_health_summary_cache(&site.id);
             true
         } else {
             false
@@ -3861,6 +4015,7 @@ return false;
 
         // Sync domain in Windows hosts file (best-effort; never fail site startup on permission errors)
         let _ = crate::hosts_manager::sync_domain_to_hosts(&site.domain);
+        self.invalidate_health_summary_cache(&site.id);
 
         self.get_site(&site.id)
             .ok_or_else(|| "Failed to retrieve updated site".to_string())
@@ -3894,6 +4049,7 @@ return false;
             }
         }
         self.save_data();
+        self.invalidate_health_summary_cache(&site.id);
 
         self.get_site(&site.id)
             .ok_or_else(|| "Failed to retrieve updated site".to_string())
@@ -4348,6 +4504,7 @@ return false;
             self.stop_domain_workers(&updated.domain);
             let _ = self.start_site(&updated.id);
         }
+        self.invalidate_health_summary_cache(&updated.id);
         Ok(updated)
     }
 
@@ -4526,11 +4683,12 @@ return false;
             s.clone()
         };
         self.save_data();
+        self.invalidate_health_summary_cache(&updated.id);
         Ok(updated)
     }
 
     pub fn mark_site_scheduled_backup_now(&self, id_or_domain: &str) -> Result<(), String> {
-        {
+        let site_id = {
             let mut data = self.data.lock().unwrap();
             let Some(s) = data
                 .sites
@@ -4540,8 +4698,10 @@ return false;
                 return Err("Site not found".to_string());
             };
             s.last_scheduled_backup_at = Some(chrono::Utc::now().to_rfc3339());
-        }
+            s.id.clone()
+        };
         self.save_data();
+        self.invalidate_health_summary_cache(&site_id);
         Ok(())
     }
 

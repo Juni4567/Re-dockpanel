@@ -318,11 +318,114 @@ pub async fn list_for_admin(
     Ok(Json(sites))
 }
 
+const DISK_USAGE_CACHE_TTL: Duration = Duration::from_secs(180);
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct MetricsOverviewQuery {
+    #[serde(default)]
+    pub refresh: Option<String>,
+}
+
+impl MetricsOverviewQuery {
+    pub fn is_refresh(&self) -> bool {
+        matches!(
+            self.refresh
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1") | Some("true") | Some("yes")
+        )
+    }
+}
+
+struct DiskUsageInFlightGuard {
+    cache: Arc<Mutex<crate::DiskUsageCache>>,
+    server_id: Uuid,
+}
+
+impl Drop for DiskUsageInFlightGuard {
+    fn drop(&mut self) {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.in_flight.remove(&self.server_id);
+    }
+}
+
+/// Returns per-domain disk usage bytes for `server_id` using a 180s SWR cache.
+/// Fresh hits return immediately; stale hits return cached data and trigger at most
+/// one background refresh per `server_id`; cold misses or `force_refresh` fetch directly.
+pub(crate) async fn get_cached_disk_usages(
+    cache: &Arc<Mutex<crate::DiskUsageCache>>,
+    server_id: Uuid,
+    agent: &crate::services::agent::AgentHandle,
+    force_refresh: bool,
+) -> HashMap<String, u64> {
+    if !force_refresh {
+        let (stale_map, spawn_bg) = {
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((ts, map)) = guard.entries.get(&server_id) {
+                if ts.elapsed() < DISK_USAGE_CACHE_TTL {
+                    return map.clone();
+                }
+                let cloned = map.clone();
+                let should_spawn = guard.in_flight.insert(server_id);
+                (Some(cloned), should_spawn)
+            } else {
+                (None, false)
+            }
+        };
+
+        if let Some(map) = stale_map {
+            if spawn_bg {
+                let guard = DiskUsageInFlightGuard {
+                    cache: cache.clone(),
+                    server_id,
+                };
+                let cache_bg = cache.clone();
+                let agent_bg = agent.clone();
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    if let Ok(val) = agent_bg.get("/sites/disk-usages").await {
+                        if let Ok(parsed) = serde_json::from_value::<HashMap<String, u64>>(val) {
+                            let mut c = cache_bg.lock().unwrap_or_else(|e| e.into_inner());
+                            if c.entries.len() > 256 {
+                                c.entries.retain(|_, (ts, _)| ts.elapsed() < DISK_USAGE_CACHE_TTL);
+                            }
+                            c.entries.insert(server_id, (Instant::now(), parsed));
+                        }
+                    }
+                });
+            }
+            return map;
+        }
+    }
+
+    match agent.get("/sites/disk-usages").await {
+        Ok(val) => {
+            if let Ok(parsed) = serde_json::from_value::<HashMap<String, u64>>(val) {
+                let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.entries.len() > 256 {
+                    guard
+                        .entries
+                        .retain(|_, (ts, _)| ts.elapsed() < DISK_USAGE_CACHE_TTL);
+                }
+                guard
+                    .entries
+                    .insert(server_id, (Instant::now(), parsed.clone()));
+                parsed
+            } else {
+                HashMap::new()
+            }
+        }
+        Err(_) => HashMap::new(),
+    }
+}
+
 /// GET /api/sites/metrics-overview — Returns disk usage, monthly traffic, server path, and DB/mail indicators for sites.
 pub async fn metrics_overview(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     ServerScope(server_id, agent): ServerScope,
+    Query(q): Query<MetricsOverviewQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let sites: Vec<(Uuid, String, Option<String>)> = if claims.role == "admin" {
         sqlx::query_as("SELECT id, domain, root_path FROM sites WHERE server_id = $1 LIMIT 1000")
@@ -346,9 +449,10 @@ pub async fn metrics_overview(
     let site_ids: Vec<Uuid> = sites.iter().map(|(id, _, _)| *id).collect();
     let lower_domains: Vec<String> = sites.iter().map(|(_, d, _)| d.trim().to_lowercase()).collect();
     let year_month = chrono::Utc::now().format("%Y-%m").to_string();
+    let force_refresh = q.is_refresh();
 
-    // Execute all 3 scoped DB reads and the agent disk-usage call concurrently
-    let (traffic_rows, db_sites, mail_domains, disk_usages) = tokio::join!(
+    // Execute all 3 scoped DB reads and the SWR-cached agent disk-usage call concurrently
+    let (traffic_rows, db_sites, mail_domains, disk_map) = tokio::join!(
         sqlx::query_as::<_, (Uuid, i64)>(
             "SELECT site_id, bytes_used FROM site_traffic_usage WHERE year_month = $1 AND site_id = ANY($2)",
         )
@@ -365,16 +469,12 @@ pub async fn metrics_overview(
         )
         .bind(&lower_domains)
         .fetch_all(&state.db),
-        agent.get("/sites/disk-usages"),
+        get_cached_disk_usages(&state.disk_usage_cache, server_id, &agent, force_refresh),
     );
 
     let traffic_map: HashMap<Uuid, i64> = traffic_rows.unwrap_or_default().into_iter().collect();
     let db_site_set: HashSet<Uuid> = db_sites.unwrap_or_default().into_iter().filter_map(|(s,)| s).collect();
     let mail_domain_set: HashSet<String> = mail_domains.unwrap_or_default().into_iter().map(|(d,)| d).collect();
-    let disk_map: HashMap<String, u64> = disk_usages
-        .ok()
-        .and_then(|v| serde_json::from_value::<HashMap<String, u64>>(v).ok())
-        .unwrap_or_default();
 
     let mut result = serde_json::Map::new();
 
@@ -1595,12 +1695,101 @@ pub async fn provision_log(
     ))
 }
 
+#[derive(serde::Serialize)]
+pub struct SiteWithWordPress {
+    #[serde(flatten)]
+    pub site: Site,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_wordpress: Option<bool>,
+}
+
+const WP_DETECT_CACHE_TTL: Duration = Duration::from_secs(60);
+
+fn check_preset_or_cached_wp(
+    cache: &Arc<Mutex<crate::WpDetectCache>>,
+    site: &Site,
+) -> Option<Option<bool>> {
+    if site.php_preset.as_deref() == Some("wordpress") {
+        return Some(Some(true));
+    }
+    if site.runtime != "php" {
+        return Some(Some(false));
+    }
+    let server_id = site.server_id?;
+    let clean_domain = site.domain.trim().to_ascii_lowercase();
+    if clean_domain.is_empty() {
+        return Some(None);
+    }
+    let cache_key = (server_id, clean_domain);
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((ts, cached)) = guard.entries.get(&cache_key) {
+        if ts.elapsed() < WP_DETECT_CACHE_TTL {
+            return Some(Some(*cached));
+        }
+        guard.entries.remove(&cache_key);
+    }
+    None
+}
+
+async fn resolve_site_is_wordpress_with_agent(
+    cache: &Arc<Mutex<crate::WpDetectCache>>,
+    site: &Site,
+    agent: Option<crate::services::agent::AgentHandle>,
+) -> Option<bool> {
+    if let Some(resolved) = check_preset_or_cached_wp(cache, site) {
+        return resolved;
+    }
+    let server_id = site.server_id?;
+    let clean_domain = site.domain.trim().to_ascii_lowercase();
+    let cache_key = (server_id, clean_domain.clone());
+
+    let agent = agent?;
+    let resp = tokio::time::timeout(
+        Duration::from_secs(3),
+        agent.post(
+            "/wordpress/sites/batch",
+            Some(serde_json::json!({ "domains": [&site.domain] })),
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+
+    let items = resp
+        .as_array()
+        .or_else(|| resp.get("sites").and_then(|v| v.as_array()))?;
+
+    let installed = items
+        .iter()
+        .find(|entry| {
+            entry
+                .get("domain")
+                .and_then(|v| v.as_str())
+                .is_some_and(|d| d.trim().eq_ignore_ascii_case(&clean_domain))
+        })
+        .and_then(|entry| entry.get("installed").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.entries.len() >= 512 {
+            guard
+                .entries
+                .retain(|_, (ts, _)| ts.elapsed() < WP_DETECT_CACHE_TTL);
+        }
+        guard
+            .entries
+            .insert(cache_key, (Instant::now(), installed));
+    }
+    Some(installed)
+}
+
 /// GET /api/sites/{id} — Get site details.
 pub async fn get_one(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     Path(id): Path<Uuid>,
-) -> Result<Json<Site>, ApiError> {
+) -> Result<Json<SiteWithWordPress>, ApiError> {
     // The two arms of [`crate::helpers::site_domain_for_caller`], for the whole
     // row rather than the domain. This is the read the site's own page makes, so
     // it is what decides whether an administrator can open a site at all — and
@@ -1615,7 +1804,18 @@ pub async fn get_one(
     .map_err(|e| internal_error("get_one sites", e))?
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Site not found"))?;
 
-    Ok(Json(site))
+    let is_wordpress = match check_preset_or_cached_wp(&state.wp_detect_cache, &site) {
+        Some(resolved) => resolved,
+        None => {
+            let agent_opt = match site.server_id {
+                Some(sid) => state.agents.for_server(sid).await.ok(),
+                None => None,
+            };
+            resolve_site_is_wordpress_with_agent(&state.wp_detect_cache, &site, agent_opt).await
+        }
+    };
+
+    Ok(Json(SiteWithWordPress { site, is_wordpress }))
 }
 
 /// PHP versions this panel will accept from a client.
@@ -3849,6 +4049,143 @@ fn thumbnail_cache_dir() -> std::path::PathBuf {
     fallback
 }
 
+const MAX_CLOUD_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+const CLOUD_THUMBNAIL_RASTER_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const CLOUD_THUMBNAIL_SVG_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Returns `true` only for public DNS hostnames suitable for external thumbnail probes.
+/// Rejects `localhost`, local/internal suffixes (`.local`, `.test`, `.internal`, `.lan`,
+/// `.home.arpa`, `.localdomain`, `.arpa`), single-label names, and all IP literals.
+pub(crate) fn is_public_thumbnail_domain(domain: &str) -> bool {
+    let trimmed = domain.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host_part = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else if authority.matches(':').count() > 1 {
+        // Bare IPv6 literal such as ::1
+        authority
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let lower = host_part.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() || !lower.contains('.') {
+        return false;
+    }
+    if lower.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".test")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".home.arpa")
+        || lower.ends_with(".localdomain")
+        || lower.ends_with(".arpa")
+    {
+        return false;
+    }
+    is_valid_domain(&lower)
+}
+
+fn has_inline_svg_event_handler(lower_svg: &str) -> bool {
+    for tag in lower_svg.split('<').skip(1) {
+        let header = tag.split('>').next().unwrap_or("");
+        let bytes = header.as_bytes();
+        let mut i = 0;
+        while i + 3 < bytes.len() {
+            let prev_is_sep = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'/';
+            if prev_is_sep && bytes[i] == b'o' && bytes[i + 1] == b'n' && bytes[i + 2].is_ascii_alphabetic() {
+                let mut j = i + 2;
+                while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'=' {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_safe_cached_fallback_svg(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 32 * 1024 {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let trimmed = text.trim();
+    if !trimmed.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="320" viewBox="0 0 600 320">"#)
+        || !trimmed.ends_with("</svg>")
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    !(lower.contains("<script")
+        || lower.contains("javascript:")
+        || lower.contains("<foreignobject")
+        || lower.contains("<iframe")
+        || lower.contains("<object")
+        || lower.contains("<embed")
+        || lower.contains("data:text/html")
+        || has_inline_svg_event_handler(&lower))
+}
+
+fn is_thumb_meta_within_ttl(meta: &std::fs::Metadata, ttl: Duration) -> bool {
+    meta.modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .is_some_and(|age| age < ttl)
+}
+
+async fn read_cached_cloud_thumbnail(
+    bin_path: &std::path::Path,
+    ct_path: &std::path::Path,
+) -> Option<(Vec<u8>, &'static str, &'static str)> {
+    let (Ok(meta), Ok(bytes), Ok(raw_ct)) = (
+        tokio::fs::metadata(bin_path).await,
+        tokio::fs::read(bin_path).await,
+        tokio::fs::read_to_string(ct_path).await,
+    ) else {
+        return None;
+    };
+    if bytes.is_empty() || bytes.len() > MAX_CLOUD_THUMBNAIL_BYTES {
+        return None;
+    }
+    if let Some(ct) = allowed_thumbnail_raster_ct(&raw_ct) {
+        if is_thumb_meta_within_ttl(&meta, CLOUD_THUMBNAIL_RASTER_TTL) {
+            return Some((bytes, ct, "public, max-age=604800"));
+        }
+    } else if raw_ct.trim().eq_ignore_ascii_case("image/svg+xml")
+        && is_safe_cached_fallback_svg(&bytes)
+        && is_thumb_meta_within_ttl(&meta, CLOUD_THUMBNAIL_SVG_TTL)
+    {
+        return Some((bytes, "image/svg+xml", "public, max-age=86400"));
+    }
+    None
+}
+
 /// GET /api/sites/thumbnail?domain=...&refresh=0|1 — Fetch once & persistently cache a website thumbnail.
 pub async fn thumbnail(
     AuthUser(_claims): AuthUser,
@@ -3856,7 +4193,6 @@ pub async fn thumbnail(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
     const THUMB_CSP: &str = "default-src 'none'; sandbox";
 
     let raw_domain = params.get("domain").map(String::as_str).unwrap_or("").trim();
@@ -3875,7 +4211,10 @@ pub async fn thumbnail(
         .collect();
     let force_refresh = params
         .get("refresh")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .map(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
+        })
         .unwrap_or(false);
 
     let thumb_dir = thumbnail_cache_dir();
@@ -3883,74 +4222,75 @@ pub async fn thumbnail(
     let ct_path = thumb_dir.join(format!("{clean_key}.ct"));
 
     if !force_refresh {
-        if let Ok(bytes) = tokio::fs::read(&bin_path).await {
-            if !bytes.is_empty() && bytes.len() <= MAX_THUMBNAIL_BYTES {
-                if let Some(ct) = tokio::fs::read_to_string(&ct_path)
-                    .await
-                    .ok()
-                    .and_then(|s| allowed_thumbnail_raster_ct(&s))
-                {
-                    return (
-                        [
-                            (axum::http::header::CONTENT_TYPE, ct.to_string()),
-                            (axum::http::header::CACHE_CONTROL, "public, max-age=604800".to_string()),
-                            (axum::http::header::CONTENT_SECURITY_POLICY, THUMB_CSP.to_string()),
-                            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                        ],
-                        bytes,
-                    )
-                        .into_response();
-                }
-            }
+        if let Some((bytes, ct, max_age)) = read_cached_cloud_thumbnail(&bin_path, &ct_path).await {
+            return (
+                [
+                    (axum::http::header::CONTENT_TYPE, ct.to_string()),
+                    (axum::http::header::CACHE_CONTROL, max_age.to_string()),
+                    (axum::http::header::CONTENT_SECURITY_POLICY, THUMB_CSP.to_string()),
+                    (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                ],
+                bytes,
+            )
+                .into_response();
         }
     }
 
     let c = crate::helpers::http_client();
     let mut fetched: Option<(Vec<u8>, &'static str)> = None;
-    {
+    if is_public_thumbnail_domain(raw_domain) && is_public_thumbnail_domain(&clean_key) {
         let candidates = [
             format!("https://api.microlink.io?url=https%3A%2F%2F{clean_key}&screenshot=true&meta=false&embed=screenshot.url"),
             format!("https://image.thum.io/get/width/600/crop/400/noanimate/https://{clean_key}"),
             format!("https://unavatar.io/{clean_key}?fallback=false"),
             format!("https://www.google.com/s2/favicons?domain={clean_key}&sz=128"),
         ];
+        let mut set = tokio::task::JoinSet::new();
         for url in candidates {
-            if let Ok(resp) = c
-                .get(&url)
-                .header(reqwest::header::USER_AGENT, "DockPanel-ThumbnailFetcher/1.0")
-                .timeout(Duration::from_secs(6))
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if resp
-                        .content_length()
-                        .is_some_and(|len| len as usize > MAX_THUMBNAIL_BYTES)
-                    {
-                        continue;
-                    }
-                    let ct_opt = resp
-                        .headers()
-                        .get(reqwest::header::CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(allowed_thumbnail_raster_ct);
-                    if let Some(ct) = ct_opt {
-                        if let Ok(b) = resp.bytes().await {
-                            if b.len() > 256 && b.len() <= MAX_THUMBNAIL_BYTES {
-                                fetched = Some((b.to_vec(), ct));
-                                break;
-                            }
-                        }
-                    }
+            let client = c.clone();
+            set.spawn(async move {
+                let resp = client
+                    .get(&url)
+                    .header(reqwest::header::USER_AGENT, "DockPanel-ThumbnailFetcher/1.0")
+                    .timeout(Duration::from_millis(2500))
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
                 }
+                if resp
+                    .content_length()
+                    .is_some_and(|len| len as usize > MAX_CLOUD_THUMBNAIL_BYTES)
+                {
+                    return None;
+                }
+                let ct = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(allowed_thumbnail_raster_ct)?;
+                let b = resp.bytes().await.ok()?;
+                if b.len() > 256 && b.len() <= MAX_CLOUD_THUMBNAIL_BYTES {
+                    Some((b.to_vec(), ct))
+                } else {
+                    None
+                }
+            });
+        }
+        while let Some(res) = set.join_next().await {
+            if let Ok(Some(hit)) = res {
+                fetched = Some(hit);
+                set.abort_all();
+                break;
             }
         }
     }
 
-    let (bytes, ct) = if let Some((b, ct)) = fetched {
+    let (bytes, ct, max_age) = if let Some((b, ct)) = fetched {
         let _ = tokio::fs::write(&bin_path, &b).await;
         let _ = tokio::fs::write(&ct_path, ct).await;
-        (b, ct)
+        (b, ct, "public, max-age=604800")
     } else {
         let esc = |s: &str| {
             s.replace('&', "&amp;")
@@ -3964,13 +4304,16 @@ pub async fn thumbnail(
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="320" viewBox="0 0 600 320"><rect width="600" height="320" fill="#0f172a"/><rect x="34" y="64" width="62" height="62" rx="14" fill="#ea580c"/><text x="65" y="106" text-anchor="middle" font-family="sans-serif" font-size="30" font-weight="700" fill="#ffffff">{initial}</text><text x="114" y="102" font-family="sans-serif" font-size="22" font-weight="700" fill="#f8fafc">{dom_esc}</text></svg>"##
         );
-        (svg.into_bytes(), "image/svg+xml")
+        let svg_bytes = svg.into_bytes();
+        let _ = tokio::fs::write(&bin_path, &svg_bytes).await;
+        let _ = tokio::fs::write(&ct_path, "image/svg+xml").await;
+        (svg_bytes, "image/svg+xml", "public, max-age=86400")
     };
 
     (
         [
             (axum::http::header::CONTENT_TYPE, ct.to_string()),
-            (axum::http::header::CACHE_CONTROL, "public, max-age=604800".to_string()),
+            (axum::http::header::CACHE_CONTROL, max_age.to_string()),
             (axum::http::header::CONTENT_SECURITY_POLICY, THUMB_CSP.to_string()),
             (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         ],
@@ -5589,5 +5932,284 @@ mod tests {
         assert_eq!(parsed["max_upload_mb"], 64);
         assert_eq!(parsed["waf_enabled"], true);
         assert_eq!(parsed["php_preset"], "wordpress");
+    }
+
+    #[test]
+    fn test_is_public_thumbnail_domain_rejects_local_and_private() {
+        assert!(is_public_thumbnail_domain("example.com"));
+        assert!(is_public_thumbnail_domain("sub.dockpanel.dev"));
+        assert!(!is_public_thumbnail_domain(""));
+        assert!(!is_public_thumbnail_domain("localhost"));
+        assert!(!is_public_thumbnail_domain("app.localhost"));
+        assert!(!is_public_thumbnail_domain("mysite.test"));
+        assert!(!is_public_thumbnail_domain("dev.local"));
+        assert!(!is_public_thumbnail_domain("api.internal"));
+        assert!(!is_public_thumbnail_domain("nas.lan"));
+        assert!(!is_public_thumbnail_domain("intranet"));
+        assert!(!is_public_thumbnail_domain("127.0.0.1"));
+        assert!(!is_public_thumbnail_domain("10.0.0.1"));
+        assert!(!is_public_thumbnail_domain("192.168.1.50"));
+        assert!(!is_public_thumbnail_domain("172.16.5.4"));
+        assert!(!is_public_thumbnail_domain("169.254.169.254"));
+        assert!(!is_public_thumbnail_domain("::1"));
+        assert!(!is_public_thumbnail_domain("[::1]"));
+        assert!(!is_public_thumbnail_domain("8.8.8.8"));
+    }
+
+    #[tokio::test]
+    async fn test_disk_usage_cache_swr_fresh_and_stale() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hit_count_srv = hit_count.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let hc = hit_count_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let n = hc.fetch_add(1, Ordering::SeqCst) + 1;
+                    let body = if n == 1 {
+                        r#"{"a.com":1000}"#
+                    } else if n == 2 {
+                        r#"{"a.com":2500}"#
+                    } else {
+                        r#"{"a.com":3000}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let agent = crate::services::agent::AgentHandle::Remote(
+            crate::services::agent::RemoteAgentClient::new_with_pin(
+                format!("http://127.0.0.1:{port}"),
+                "tok".to_string(),
+                None,
+            ),
+        );
+        let cache = Arc::new(Mutex::new(crate::DiskUsageCache::default()));
+        let server_id = Uuid::new_v4();
+
+        // 1. Cold miss -> fetches from agent (hit 1)
+        let d1 = get_cached_disk_usages(&cache, server_id, &agent, false).await;
+        assert_eq!(d1.get("a.com").copied(), Some(1000));
+        assert_eq!(hit_count.load(Ordering::SeqCst), 1);
+
+        // 2. Fresh hit (<180s) -> returns cached 1000 without calling agent
+        let d2 = get_cached_disk_usages(&cache, server_id, &agent, false).await;
+        assert_eq!(d2.get("a.com").copied(), Some(1000));
+        assert_eq!(hit_count.load(Ordering::SeqCst), 1);
+
+        // 3. Stale hit (>=180s) -> returns stale 1000 immediately and triggers 1 background refresh
+        {
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((ts, _)) = guard.entries.get_mut(&server_id) {
+                *ts = Instant::now() - Duration::from_secs(200);
+            }
+        }
+        let d3 = get_cached_disk_usages(&cache, server_id, &agent, false).await;
+        assert_eq!(d3.get("a.com").copied(), Some(1000));
+
+        let mut updated = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if hit_count.load(Ordering::SeqCst) >= 2 {
+                let d4 = get_cached_disk_usages(&cache, server_id, &agent, false).await;
+                if d4.get("a.com").copied() == Some(2500) {
+                    updated = true;
+                    break;
+                }
+            }
+        }
+        assert!(updated, "stale SWR background refresh must update cache to 2500");
+        assert_eq!(hit_count.load(Ordering::SeqCst), 2);
+
+        // 4. force_refresh=true bypasses fresh cache
+        let d5 = get_cached_disk_usages(&cache, server_id, &agent, true).await;
+        assert_eq!(d5.get("a.com").copied(), Some(3000));
+        assert_eq!(hit_count.load(Ordering::SeqCst), 3);
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_cloud_thumbnail_svg_ttl_and_poison_guard() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_cloud_thumb_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let bin_path = tmp.join("site.test.bin");
+        let ct_path = tmp.join("site.test.ct");
+
+        // 1. Poisoned SVG must be rejected
+        std::fs::write(&bin_path, b"<svg onload=alert(1)>POISON</svg>").unwrap();
+        std::fs::write(&ct_path, "image/svg+xml").unwrap();
+        assert!(read_cached_cloud_thumbnail(&bin_path, &ct_path).await.is_none());
+
+        // 2. Valid locally-generated SVG within 24h TTL is served
+        let safe_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="320" viewBox="0 0 600 320"><rect width="600" height="320" fill="#0f172a"/></svg>"##;
+        std::fs::write(&bin_path, safe_svg).unwrap();
+        let hit = read_cached_cloud_thumbnail(&bin_path, &ct_path).await;
+        assert!(hit.is_some());
+        let (bytes, ct, _) = hit.unwrap();
+        assert_eq!(ct, "image/svg+xml");
+        assert_eq!(bytes.as_slice(), safe_svg.as_slice());
+
+        // 3. Expired (>24h) SVG is rejected so caller refreshes
+        let expired = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&bin_path)
+            .unwrap()
+            .set_modified(expired)
+            .unwrap();
+        assert!(read_cached_cloud_thumbnail(&bin_path, &ct_path).await.is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_site_is_wordpress_presets_and_batch_fallback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let now = chrono::Utc::now();
+        let base_site = Site {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            server_id: Some(Uuid::new_v4()),
+            domain: "wpcheck.example.com".to_string(),
+            runtime: "php".to_string(),
+            status: "active".to_string(),
+            proxy_port: None,
+            php_version: Some("8.4".to_string()),
+            root_path: None,
+            ssl_enabled: true,
+            ssl_cert_path: None,
+            ssl_key_path: None,
+            ssl_expiry: None,
+            ssl_profile: None,
+            ssl_renewal_at: None,
+            ssl_renewal_checked_at: None,
+            ssl_challenge: None,
+            ssl_cert_subject: None,
+            ssl_wildcard: None,
+            ssl_dns_zone_id: None,
+            rate_limit: None,
+            max_upload_mb: 64,
+            php_memory_mb: 256,
+            php_max_workers: 4,
+            custom_nginx: None,
+            php_preset: None,
+            app_command: None,
+            parent_site_id: None,
+            synced_at: None,
+            enabled: true,
+            fastcgi_cache: false,
+            redis_cache: false,
+            redis_db: 0,
+            waf_enabled: false,
+            waf_mode: "off".to_string(),
+            csp_policy: None,
+            permissions_policy: None,
+            bot_protection: "off".to_string(),
+            bandwidth_quota_mb: None,
+            bandwidth_suspended_at: None,
+            sftp_enabled: false,
+            sftp_uid: None,
+            sftp_gid: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let cache = Arc::new(Mutex::new(crate::WpDetectCache::default()));
+
+        // 1. php_preset == wordpress -> Some(true) without agent call
+        let mut preset_wp = base_site.clone();
+        preset_wp.php_preset = Some("wordpress".to_string());
+        assert_eq!(resolve_site_is_wordpress_with_agent(&cache, &preset_wp, None).await, Some(true));
+
+        // 2. runtime != php -> Some(false) without agent call
+        let mut node_site = base_site.clone();
+        node_site.runtime = "node".to_string();
+        assert_eq!(resolve_site_is_wordpress_with_agent(&cache, &node_site, None).await, Some(false));
+
+        // 3. PHP non-preset calls POST /wordpress/sites/batch and caches for 60s
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break; };
+                let hc = hits_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let n = hc.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    let (status, body) = if n == 1 {
+                        (
+                            "200 OK",
+                            r#"[{"domain":"wpcheck.example.com","installed":true,"version":"6.7.1","update_available":null}]"#,
+                        )
+                    } else if n == 2 {
+                        ("200 OK", r#"[]"#)
+                    } else {
+                        ("404 Not Found", r#"{"error":"not found"}"#)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let agent = crate::services::agent::AgentHandle::Remote(
+            crate::services::agent::RemoteAgentClient::new_with_pin(
+                format!("http://127.0.0.1:{port}"),
+                "tok".to_string(),
+                None,
+            ),
+        );
+        assert_eq!(
+            resolve_site_is_wordpress_with_agent(&cache, &base_site, Some(agent.clone())).await,
+            Some(true)
+        );
+        // Second call hits 60s cache (agent hit count remains 1)
+        assert_eq!(
+            resolve_site_is_wordpress_with_agent(&cache, &base_site, Some(agent.clone())).await,
+            Some(true)
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 4. Empty [] response for non-WP PHP domain -> returns Some(false) and caches it
+        let mut non_wp = base_site.clone();
+        non_wp.domain = "laravel.example.com".to_string();
+        assert_eq!(
+            resolve_site_is_wordpress_with_agent(&cache, &non_wp, Some(agent.clone())).await,
+            Some(false)
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // 5. Different domain when agent returns 404 -> omits is_wordpress (None) so frontend falls back
+        let mut site_other = base_site.clone();
+        site_other.domain = "older-agent.example.com".to_string();
+        assert_eq!(
+            resolve_site_is_wordpress_with_agent(&cache, &site_other, Some(agent)).await,
+            None
+        );
+
+        srv.abort();
     }
 }
