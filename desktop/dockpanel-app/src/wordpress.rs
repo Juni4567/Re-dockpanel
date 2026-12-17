@@ -96,6 +96,285 @@ fn cache_dir() -> PathBuf {
     primary_cache_dir()
 }
 
+#[cfg(not(test))]
+fn wporg_http_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                .user_agent(concat!("DockPanel-Desktop/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+#[cfg(not(test))]
+fn write_file_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("cache");
+    let tmp = path.with_file_name(format!(".{}.{}.tmp", file_name, uuid::Uuid::new_v4()));
+    fs::write(&tmp, contents).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+/// Materializes a persistent content-hashed Direct-DB PHP helper script inside `dir`
+/// via atomic temp+rename and keeps it cached across calls to avoid antivirus re-scans.
+pub fn ensure_direct_db_helper_script(dir: &Path, script: &str) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    let full_hex = hex::encode(Sha256::digest(script.as_bytes()));
+    let short_hash = &full_hex[..16];
+    let target = dir.join(format!("dockpanel_wp_db_{short_hash}.php"));
+    let expected_len = script.len() as u64;
+    if let Ok(meta) = fs::metadata(&target) {
+        if meta.is_file() && meta.len() == expected_len {
+            return Ok(target);
+        }
+    }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!(".dockpanel_wp_db_{short_hash}.{}.tmp", uuid::Uuid::new_v4()));
+    fs::write(&tmp, script.as_bytes()).map_err(|e| e.to_string())?;
+    match fs::rename(&tmp, &target) {
+        Ok(()) => Ok(target),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            if let Ok(meta) = fs::metadata(&target) {
+                if meta.is_file() && meta.len() == expected_len {
+                    return Ok(target);
+                }
+            }
+            Err(e.to_string())
+        }
+    }
+}
+
+/// Counts installed WordPress plugins and themes purely from directory entries
+/// without invoking `php.exe` or parsing plugin/theme headers.
+pub fn count_wp_plugins_and_themes(site_dir: &Path) -> (usize, usize) {
+    let mut plugins_count = 0usize;
+    let plugins_dir = site_dir.join("wp-content").join("plugins");
+    if let Ok(entries) = fs::read_dir(plugins_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with('.') || name_str.eq_ignore_ascii_case("index.php") {
+                continue;
+            }
+            if let Ok(ft) = entry.file_type() {
+                if ft.is_dir() || (ft.is_file() && name_str.to_ascii_lowercase().ends_with(".php")) {
+                    plugins_count += 1;
+                }
+            }
+        }
+    }
+
+    let mut themes_count = 0usize;
+    let themes_dir = site_dir.join("wp-content").join("themes");
+    if let Ok(entries) = fs::read_dir(themes_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with('.') {
+                continue;
+            }
+            if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+                themes_count += 1;
+            }
+        }
+    }
+
+    (plugins_count, themes_count)
+}
+
+fn parse_wp_semver(s: &str) -> Option<(Vec<u64>, bool)> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let no_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core, is_pre) = match no_build.split_once('-') {
+        Some((c, rest)) => (c, !rest.is_empty()),
+        None => (no_build, false),
+    };
+    if core.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for p in core.split('.') {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        parts.push(p.parse::<u64>().ok()?);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some((parts, is_pre))
+    }
+}
+
+/// Returns `true` iff both `current` and `latest` parse as numeric versions and `current < latest`.
+/// Empty or unknown versions always return `false`.
+pub fn is_wp_version_outdated(current: &str, latest: &str) -> bool {
+    let (Some((va, a_pre)), Some((vb, b_pre))) = (parse_wp_semver(current), parse_wp_semver(latest))
+    else {
+        return false;
+    };
+    for i in 0..va.len().max(vb.len()) {
+        let x = va.get(i).copied().unwrap_or(0);
+        let y = vb.get(i).copied().unwrap_or(0);
+        if x < y {
+            return true;
+        }
+        if x > y {
+            return false;
+        }
+    }
+    a_pre && !b_pre
+}
+
+const WPORG_CORE_CACHE_TTL_SECS: u64 = 6 * 3600;
+
+fn read_cached_wp_core_version_from(cache_file: &Path, now_secs: u64) -> (Option<String>, bool) {
+    let Ok(raw) = fs::read_to_string(cache_file) else {
+        return (None, true);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (None, true);
+    };
+    let version = val
+        .get("version")
+        .or_else(|| val.get("latest"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| parse_wp_semver(v).is_some())
+        .map(String::from);
+    let fetched_at = val
+        .get("fetched_at")
+        .or_else(|| val.get("checked_at"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let needs_refresh = version.is_none() || now_secs.saturating_sub(fetched_at) >= WPORG_CORE_CACHE_TTL_SECS;
+    (version, needs_refresh)
+}
+
+#[cfg(not(test))]
+fn trigger_wp_core_latest_refresh() {
+    use std::sync::{Mutex, OnceLock};
+    static REFRESH_GATE: OnceLock<Mutex<(bool, Option<std::time::Instant>)>> = OnceLock::new();
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let gate = REFRESH_GATE.get_or_init(|| Mutex::new((false, None)));
+    {
+        let mut guard = gate.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.0 {
+            return;
+        }
+        if let Some(last) = guard.1 {
+            if last.elapsed() < std::time::Duration::from_secs(120) {
+                return;
+            }
+        }
+        guard.0 = true;
+        guard.1 = Some(std::time::Instant::now());
+    }
+    handle.spawn(async move {
+        struct ResetGate(&'static Mutex<(bool, Option<std::time::Instant>)>);
+        impl Drop for ResetGate {
+            fn drop(&mut self) {
+                let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.0 = false;
+            }
+        }
+        let _reset = ResetGate(gate);
+        let Some(client) = wporg_http_client() else {
+            return;
+        };
+        let Ok(resp) = client
+            .get("https://api.wordpress.org/core/version-check/1.7/")
+            .send()
+            .await
+        else {
+            return;
+        };
+        if !resp.status().is_success() {
+            return;
+        }
+        let Ok(body) = resp.json::<serde_json::Value>().await else {
+            return;
+        };
+        let latest = body
+            .get("offers")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|o| o.get("response").and_then(|r| r.as_str()) == Some("upgrade"))
+                    .or_else(|| arr.first())
+            })
+            .and_then(|o| {
+                o.get("version")
+                    .or_else(|| o.get("current"))
+                    .and_then(|v| v.as_str())
+            })
+            .map(str::trim)
+            .filter(|v| parse_wp_semver(v).is_some())
+            .map(String::from);
+        if let Some(ver) = latest {
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let payload = json!({ "fetched_at": now_secs, "version": ver });
+            if let Ok(bytes) = serde_json::to_vec(&payload) {
+                let _ = write_file_atomic(&cache_dir().join("wporg-core-latest.json"), &bytes);
+            }
+        }
+    });
+}
+
+/// Non-blocking read of the cached latest WordPress core version (6h disk TTL, SWR refresh).
+pub fn get_cached_latest_wp_core_version() -> Option<String> {
+    #[cfg(test)]
+    {
+        let _ = read_cached_wp_core_version_from;
+        None
+    }
+    #[cfg(not(test))]
+    {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cache_file = cache_dir().join("wporg-core-latest.json");
+        let (cached, needs_refresh) = read_cached_wp_core_version_from(&cache_file, now_secs);
+        if needs_refresh {
+            trigger_wp_core_latest_refresh();
+        }
+        cached
+    }
+}
+
+/// Combined WordPress site snapshot populated in a single Direct-DB PHP `"summary"` spawn
+/// and cached in `AppState` for `/plugins`, `/themes`, `/db-info`, and `/features-status`.
+#[derive(Debug, Clone)]
+pub struct WpSiteSnapshot {
+    pub plugins: Vec<serde_json::Value>,
+    pub themes: Vec<serde_json::Value>,
+    pub features_status: serde_json::Value,
+    pub db_info: serde_json::Value,
+}
+
 fn is_valid_zip_archive(path: &Path, min_bytes: u64) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
@@ -2046,6 +2325,68 @@ function dp_hash_password($siteDir, $plain) {
     return password_hash($plain, PASSWORD_BCRYPT);
 }
 
+function dp_build_plugins_list($siteDir, $activeRaw, $autoRaw, $updRaw) {
+    $all = dp_scan_plugins($siteDir);
+    $activeUn = dp_maybe_unserialize($activeRaw);
+    $active = is_array($activeUn) ? array_values(array_map('strval', $activeUn)) : [];
+    $autoUn = dp_maybe_unserialize($autoRaw);
+    $auto = is_array($autoUn) ? array_values(array_map('strval', $autoUn)) : [];
+    $updUn = dp_maybe_unserialize($updRaw);
+    $resp = (is_object($updUn) && isset($updUn->response) && is_array($updUn->response))
+        ? $updUn->response
+        : ((is_array($updUn) && isset($updUn['response']) && is_array($updUn['response'])) ? $updUn['response'] : []);
+    $out = [];
+    foreach ($all as $file => $data) {
+        $hasUpdate = isset($resp[$file]) ? 'available' : 'none';
+        $out[] = [
+            'name' => $file,
+            'title' => $data['Name'] ?? $file,
+            'version' => $data['Version'] ?? '1.0.0',
+            'status' => in_array($file, $active, true) ? 'active' : 'inactive',
+            'update' => $hasUpdate,
+            'auto_update' => in_array($file, $auto, true) ? 'on' : 'off',
+        ];
+    }
+    return $out;
+}
+
+function dp_build_themes_list($siteDir, $active, $autoRaw, $updRaw) {
+    $all = dp_scan_themes($siteDir);
+    $active = trim((string)$active);
+    $autoUn = dp_maybe_unserialize($autoRaw);
+    $auto = is_array($autoUn) ? array_values(array_map('strval', $autoUn)) : [];
+    $updUn = dp_maybe_unserialize($updRaw);
+    $resp = (is_object($updUn) && isset($updUn->response) && is_array($updUn->response))
+        ? $updUn->response
+        : ((is_array($updUn) && isset($updUn['response']) && is_array($updUn['response'])) ? $updUn['response'] : []);
+    $out = [];
+    foreach ($all as $slug => $data) {
+        $hasUpdate = isset($resp[$slug]) ? 'available' : 'none';
+        $out[] = [
+            'name' => $slug,
+            'title' => $data['Name'] ?? $slug,
+            'version' => $data['Version'] ?? '1.0',
+            'status' => ($slug === $active) ? 'active' : 'inactive',
+            'update' => $hasUpdate,
+            'auto_update' => in_array($slug, $auto, true) ? 'on' : 'off',
+        ];
+    }
+    return [$out, $active];
+}
+
+function dp_get_admin_user(PDO $pdo, $isSqlite, $prefix) {
+    $usersTbl = dp_ident($prefix . 'users', $isSqlite);
+    $metaTbl  = dp_ident($prefix . 'usermeta', $isSqlite);
+    $capKey   = $prefix . 'capabilities';
+    try {
+        $st = $pdo->prepare("SELECT u.user_login, u.user_email FROM {$usersTbl} u INNER JOIN {$metaTbl} m ON m.user_id = u.ID WHERE m.meta_key = ? AND m.meta_value LIKE '%administrator%' ORDER BY u.ID ASC LIMIT 1");
+        $st->execute([$capKey]);
+        return $st->fetch(PDO::FETCH_ASSOC) ?: [];
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
 try {
     [$pdo, $isSqlite] = dp_connect($dbType, $sqlitePath, $dbName, $dbUser, $dbPass, $dbHost, $dbPort);
     $prefix = dp_resolve_prefix($pdo, $isSqlite, $prefPfx);
@@ -2053,53 +2394,76 @@ try {
         dp_fail('NO_WP_TABLES');
     }
 
-    if ($action === 'list_plugins') {
-        $all = dp_scan_plugins($siteDir);
-        $activeRaw = dp_maybe_unserialize(dp_get_option($pdo, $isSqlite, $prefix, 'active_plugins', 'a:0:{}'));
-        $active = is_array($activeRaw) ? array_values(array_map('strval', $activeRaw)) : [];
-        $autoRaw = dp_maybe_unserialize(dp_get_option($pdo, $isSqlite, $prefix, 'auto_update_plugins', 'a:0:{}'));
-        $auto = is_array($autoRaw) ? array_values(array_map('strval', $autoRaw)) : [];
-        $updRaw = dp_maybe_unserialize(dp_get_option($pdo, $isSqlite, $prefix, '_site_transient_update_plugins', ''));
-        $resp = (is_object($updRaw) && isset($updRaw->response) && is_array($updRaw->response))
-            ? $updRaw->response
-            : ((is_array($updRaw) && isset($updRaw['response']) && is_array($updRaw['response'])) ? $updRaw['response'] : []);
-        $out = [];
-        foreach ($all as $file => $data) {
-            $hasUpdate = isset($resp[$file]) ? 'available' : 'none';
-            $out[] = [
-                'name' => $file,
-                'title' => $data['Name'] ?? $file,
-                'version' => $data['Version'] ?? '1.0.0',
-                'status' => in_array($file, $active, true) ? 'active' : 'inactive',
-                'update' => $hasUpdate,
-                'auto_update' => in_array($file, $auto, true) ? 'on' : 'off',
-            ];
+    if ($action === 'summary') {
+        $optTbl = dp_ident($prefix . 'options', $isSqlite);
+        $wanted = [
+            'active_plugins', 'auto_update_plugins', '_site_transient_update_plugins',
+            'stylesheet', 'template', 'auto_update_themes', '_site_transient_update_themes',
+            'blog_public', 'blogname', 'admin_email', 'siteurl', 'home', 'users_can_register',
+        ];
+        $ph = implode(',', array_fill(0, count($wanted), '?'));
+        $st = $pdo->prepare("SELECT option_name, option_value FROM {$optTbl} WHERE option_name IN ({$ph})");
+        $st->execute($wanted);
+        $opts = [];
+        while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
+            $opts[$row['option_name']] = $row['option_value'];
         }
+        $pluginsOut = dp_build_plugins_list(
+            $siteDir,
+            $opts['active_plugins'] ?? 'a:0:{}',
+            $opts['auto_update_plugins'] ?? 'a:0:{}',
+            $opts['_site_transient_update_plugins'] ?? ''
+        );
+        [$themesOut, $activeSheet] = dp_build_themes_list(
+            $siteDir,
+            $opts['stylesheet'] ?? '',
+            $opts['auto_update_themes'] ?? 'a:0:{}',
+            $opts['_site_transient_update_themes'] ?? ''
+        );
+        $adm = dp_get_admin_user($pdo, $isSqlite, $prefix);
+        $adminEmail = (string)($opts['admin_email'] ?? '');
+        $adminUser = (string)($adm['user_login'] ?? '');
+        if ($adminEmail === '' && !empty($adm['user_email'])) {
+            $adminEmail = (string)$adm['user_email'];
+        }
+        echo json_encode([
+            'ok' => true,
+            'prefix' => $prefix,
+            'plugins' => $pluginsOut,
+            'themes' => $themesOut,
+            'active_stylesheet' => $activeSheet,
+            'template' => trim((string)($opts['template'] ?? '')),
+            'features' => [
+                'blog_public' => (string)($opts['blog_public'] ?? '1'),
+                'blogname' => (string)($opts['blogname'] ?? ''),
+                'admin_email' => $adminEmail,
+                'admin_user' => $adminUser,
+                'siteurl' => (string)($opts['siteurl'] ?? ''),
+                'home' => (string)($opts['home'] ?? ''),
+                'users_can_register' => (string)($opts['users_can_register'] ?? '0'),
+            ],
+        ]);
+        exit;
+    }
+
+    if ($action === 'list_plugins') {
+        $out = dp_build_plugins_list(
+            $siteDir,
+            dp_get_option($pdo, $isSqlite, $prefix, 'active_plugins', 'a:0:{}'),
+            dp_get_option($pdo, $isSqlite, $prefix, 'auto_update_plugins', 'a:0:{}'),
+            dp_get_option($pdo, $isSqlite, $prefix, '_site_transient_update_plugins', '')
+        );
         echo json_encode(['ok' => true, 'items' => $out, 'prefix' => $prefix]);
         exit;
     }
 
     if ($action === 'list_themes') {
-        $all = dp_scan_themes($siteDir);
-        $active = trim((string)dp_get_option($pdo, $isSqlite, $prefix, 'stylesheet', ''));
-        $autoRaw = dp_maybe_unserialize(dp_get_option($pdo, $isSqlite, $prefix, 'auto_update_themes', 'a:0:{}'));
-        $auto = is_array($autoRaw) ? array_values(array_map('strval', $autoRaw)) : [];
-        $updRaw = dp_maybe_unserialize(dp_get_option($pdo, $isSqlite, $prefix, '_site_transient_update_themes', ''));
-        $resp = (is_object($updRaw) && isset($updRaw->response) && is_array($updRaw->response))
-            ? $updRaw->response
-            : ((is_array($updRaw) && isset($updRaw['response']) && is_array($updRaw['response'])) ? $updRaw['response'] : []);
-        $out = [];
-        foreach ($all as $slug => $data) {
-            $hasUpdate = isset($resp[$slug]) ? 'available' : 'none';
-            $out[] = [
-                'name' => $slug,
-                'title' => $data['Name'] ?? $slug,
-                'version' => $data['Version'] ?? '1.0',
-                'status' => ($slug === $active) ? 'active' : 'inactive',
-                'update' => $hasUpdate,
-                'auto_update' => in_array($slug, $auto, true) ? 'on' : 'off',
-            ];
-        }
+        [$out, $active] = dp_build_themes_list(
+            $siteDir,
+            dp_get_option($pdo, $isSqlite, $prefix, 'stylesheet', ''),
+            dp_get_option($pdo, $isSqlite, $prefix, 'auto_update_themes', 'a:0:{}'),
+            dp_get_option($pdo, $isSqlite, $prefix, '_site_transient_update_themes', '')
+        );
         echo json_encode(['ok' => true, 'items' => $out, 'active_stylesheet' => $active, 'prefix' => $prefix]);
         exit;
     }
@@ -2251,12 +2615,7 @@ try {
         $blogPublic = (string)dp_get_option($pdo, $isSqlite, $prefix, 'blog_public', '1');
         $blogName   = (string)dp_get_option($pdo, $isSqlite, $prefix, 'blogname', '');
         $adminEmail = (string)dp_get_option($pdo, $isSqlite, $prefix, 'admin_email', '');
-        $usersTbl = dp_ident($prefix . 'users', $isSqlite);
-        $metaTbl  = dp_ident($prefix . 'usermeta', $isSqlite);
-        $capKey   = $prefix . 'capabilities';
-        $st = $pdo->prepare("SELECT u.user_login, u.user_email FROM {$usersTbl} u INNER JOIN {$metaTbl} m ON m.user_id = u.ID WHERE m.meta_key = ? AND m.meta_value LIKE '%administrator%' ORDER BY u.ID ASC LIMIT 1");
-        $st->execute([$capKey]);
-        $adm = $st->fetch(PDO::FETCH_ASSOC);
+        $adm = dp_get_admin_user($pdo, $isSqlite, $prefix);
         $adminUser = $adm['user_login'] ?? '';
         if ($adminEmail === '' && !empty($adm['user_email'])) $adminEmail = (string)$adm['user_email'];
         echo json_encode([
@@ -2597,11 +2956,10 @@ try {
 }
 "#;
 
-    let temp_script = std::env::temp_dir().join(format!("dockpanel_wp_db_{}.php", uuid::Uuid::new_v4()));
-    fs::write(&temp_script, script).map_err(|e| e.to_string())?;
+    let helper_script = ensure_direct_db_helper_script(&cache_dir(), script)?;
 
     let mut cmd = std::process::Command::new(&php_exe);
-    cmd.arg(&temp_script)
+    cmd.arg(&helper_script)
         .current_dir(site_dir)
         .env("DOCKPANEL_SITE_DIR", site_dir.to_string_lossy().as_ref())
         .env("DOCKPANEL_DB_TYPE", if creds.is_sqlite { "sqlite" } else { "mysql" })
@@ -2621,7 +2979,6 @@ try {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let out = cmd.output();
-    let _ = fs::remove_file(&temp_script);
 
     let output = out.map_err(|e| format!("Failed invoking Direct-DB PHP: {}", e))?;
     let raw = String::from_utf8_lossy(&output.stdout).to_string();
@@ -2681,7 +3038,7 @@ pub fn read_wp_version(site_dir: &Path) -> String {
     "6.7.1".to_string()
 }
 
-/// Generates WordPress status and information for a site.
+/// Generates WordPress status and information for a site without spawning PHP.
 pub fn get_site_wp_info(site_dir: &Path, domain: &str, php_version: &str) -> serde_json::Value {
     let installed = is_wp_installed(site_dir);
     let mut admin_email = format!("admin@{}", domain);
@@ -2695,18 +3052,31 @@ pub fn get_site_wp_info(site_dir: &Path, domain: &str, php_version: &str) -> ser
         }
     }
 
-    let plugins = if installed { list_plugins(site_dir, domain) } else { vec![] };
-    let themes = if installed { list_themes(site_dir, domain) } else { vec![] };
+    let (plugins_count, themes_count) = if installed {
+        count_wp_plugins_and_themes(site_dir)
+    } else {
+        (0, 0)
+    };
+    let latest_core = if installed {
+        get_cached_latest_wp_core_version()
+    } else {
+        None
+    };
+    let update_available = installed
+        && latest_core
+            .as_deref()
+            .is_some_and(|latest| is_wp_version_outdated(&version, latest));
 
     json!({
         "installed": installed,
         "version": version,
         "admin_email": if installed { admin_email } else { String::new() },
         "url": format!("http://{}", domain),
-        "plugins_count": plugins.len(),
-        "themes_count": themes.len(),
+        "plugins_count": plugins_count,
+        "themes_count": themes_count,
         "php_version": php_version,
-        "auto_update": false
+        "auto_update": false,
+        "update_available": update_available
     })
 }
 
@@ -3541,93 +3911,183 @@ pub fn get_wp_db_info(site_dir: &Path, site_id: &str, domain: &str, mariadb_port
     })
 }
 
-/// Fetches latest versions from WordPress.org API with a 30-minute disk cache
-/// under `cache_dir()/wporg-versions-{kind}.json` (skipped during unit tests).
+/// Applies cached WordPress.org versions from `cache_root/wporg-versions-{kind}.json`
+/// immediately (SWR: even stale entries are applied) and returns deduplicated valid slugs
+/// that are missing or older than 1800s.
+pub(crate) fn apply_wporg_cache_to_items(
+    kind: &str,
+    items: &mut [serde_json::Value],
+    cache_root: &Path,
+    now_secs: u64,
+) -> Vec<String> {
+    let cache_file = cache_root.join(format!("wporg-versions-{kind}.json"));
+    let cache: HashMap<String, (u64, String)> = fs::read_to_string(&cache_file)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let mut stale_or_missing = Vec::new();
+    let mut seen_stale = std::collections::HashSet::new();
+
+    for item in items.iter_mut() {
+        let raw_name = item["name"].as_str().unwrap_or("").to_string();
+        let slug = raw_name
+            .split('/')
+            .next()
+            .unwrap_or(&raw_name)
+            .trim_end_matches(".php")
+            .to_string();
+        item["slug"] = json!(slug);
+        let installed_ver = item["version"].as_str().unwrap_or("0.0.0").to_string();
+
+        let mut update_avail = item["update"].as_str() == Some("available");
+        let is_fresh = match cache.get(&slug) {
+            Some((ts, latest_ver)) => {
+                item["latest_version"] = json!(latest_ver);
+                if is_wp_version_outdated(&installed_ver, latest_ver) {
+                    update_avail = true;
+                    item["update"] = json!("available");
+                }
+                now_secs.saturating_sub(*ts) < 1800
+            }
+            None => false,
+        };
+        item["update_available"] = json!(update_avail);
+
+        if !is_fresh
+            && !slug.is_empty()
+            && slug.len() <= 128
+            && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && seen_stale.insert(slug.clone())
+        {
+            stale_or_missing.push(slug);
+        }
+    }
+
+    stale_or_missing
+}
+
+/// Applies cached WordPress.org version metadata immediately (SWR) and refreshes stale/missing
+/// slugs in a single bounded-concurrency (cap 6) background Tokio task without blocking callers.
 fn enrich_items_with_wporg_updates(kind: &str, items: &mut [serde_json::Value]) {
     #[cfg(not(test))]
     {
-        let cache_file = cache_dir().join(format!("wporg-versions-{kind}.json"));
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        static IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        static RECENT_ATTEMPTS: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+        static CACHE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
         let now_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let mut cache: HashMap<String, (u64, String)> = fs::read_to_string(&cache_file)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        let mut cache_dirty = false;
-        let mut fetches = 0usize;
+        let stale_slugs = apply_wporg_cache_to_items(kind, items, &cache_dir(), now_secs);
+        if stale_slugs.is_empty() {
+            return;
+        }
 
-        for item in items.iter_mut() {
-            let raw_name = item["name"].as_str().unwrap_or("").to_string();
-            let slug = raw_name
-                .split('/')
-                .next()
-                .unwrap_or(&raw_name)
-                .trim_end_matches(".php")
-                .to_string();
-            item["slug"] = json!(slug);
-            let installed_ver = item["version"].as_str().unwrap_or("0.0.0").to_string();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
 
-            let mut latest_ver: Option<String> = cache
-                .get(&slug)
-                .filter(|(ts, _)| now_secs.saturating_sub(*ts) < 1800)
-                .map(|(_, v)| v.clone());
+        let inflight = IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()));
+        let recent = RECENT_ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut to_fetch = Vec::new();
+        {
+            let mut inf_guard = inflight.lock().unwrap_or_else(|e| e.into_inner());
+            let mut rec_guard = recent.lock().unwrap_or_else(|e| e.into_inner());
+            rec_guard.retain(|_, ts| ts.elapsed() < std::time::Duration::from_secs(300));
+            for slug in stale_slugs {
+                let key = format!("{kind}:{slug}");
+                if !inf_guard.contains(&key) && !rec_guard.contains_key(&key) {
+                    inf_guard.insert(key.clone());
+                    rec_guard.insert(key, std::time::Instant::now());
+                    to_fetch.push(slug);
+                }
+            }
+        }
+        if to_fetch.is_empty() {
+            return;
+        }
 
-            if latest_ver.is_none()
-                && fetches < 12
-                && !slug.is_empty()
-                && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
-                fetches += 1;
-                let url = if kind == "theme" {
-                    format!(
-                        "https://api.wordpress.org/themes/info/1.2/?action=theme_information&request[slug]={slug}"
-                    )
-                } else {
-                    format!(
-                        "https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]={slug}"
-                    )
-                };
-                if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                    let fetched = rt.block_on(async {
-                        let client = reqwest::Client::builder()
-                            .timeout(std::time::Duration::from_secs(3))
-                            .user_agent("DockPanel-Desktop/2.260")
-                            .build()
-                            .ok()?;
-                        let resp = client.get(&url).send().await.ok()?;
-                        if !resp.status().is_success() {
-                            return None;
-                        }
-                        let j: serde_json::Value = resp.json().await.ok()?;
-                        j.get("version").and_then(|v| v.as_str()).map(String::from)
-                    });
-                    if let Some(v) = fetched {
-                        cache.insert(slug.clone(), (now_secs, v.clone()));
-                        cache_dirty = true;
-                        latest_ver = Some(v);
+        let kind_owned = kind.to_string();
+        let cache_file = cache_dir().join(format!("wporg-versions-{kind_owned}.json"));
+        let write_lock = CACHE_WRITE_LOCK.get_or_init(|| Mutex::new(()));
+        handle.spawn(async move {
+            struct ClearInFlight {
+                inflight: &'static Mutex<HashSet<String>>,
+                keys: Vec<String>,
+            }
+            impl Drop for ClearInFlight {
+                fn drop(&mut self) {
+                    let mut guard = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                    for k in &self.keys {
+                        guard.remove(k);
                     }
                 }
             }
 
-            let mut update_avail = item["update"].as_str() == Some("available");
-            if let Some(ref lv) = latest_ver {
-                item["latest_version"] = json!(lv);
-                if wp_version_lt(&installed_ver, lv) {
-                    update_avail = true;
-                    item["update"] = json!("available");
+            let keys: Vec<String> = to_fetch.iter().map(|s| format!("{kind_owned}:{s}")).collect();
+            let _cleanup = ClearInFlight { inflight, keys };
+
+            let Some(client) = wporg_http_client() else {
+                return;
+            };
+            let sem = Arc::new(tokio::sync::Semaphore::new(6));
+            let mut join_set = tokio::task::JoinSet::new();
+
+            for slug in to_fetch {
+                let permit_sem = sem.clone();
+                let is_theme = kind_owned == "theme";
+                join_set.spawn(async move {
+                    let Ok(_permit) = permit_sem.acquire_owned().await else {
+                        return None;
+                    };
+                    let url = if is_theme {
+                        format!(
+                            "https://api.wordpress.org/themes/info/1.2/?action=theme_information&request[slug]={slug}"
+                        )
+                    } else {
+                        format!(
+                            "https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]={slug}"
+                        )
+                    };
+                    let resp = client.get(&url).send().await.ok()?;
+                    if !resp.status().is_success() {
+                        return None;
+                    }
+                    let j: serde_json::Value = resp.json().await.ok()?;
+                    let ver = j.get("version").and_then(|v| v.as_str()).map(String::from)?;
+                    Some((slug, ver))
+                });
+            }
+
+            let mut fetched = Vec::new();
+            while let Some(res) = join_set.join_next().await {
+                if let Ok(Some(pair)) = res {
+                    fetched.push(pair);
                 }
             }
-            item["update_available"] = json!(update_avail);
-        }
 
-        if cache_dirty {
-            let _ = fs::create_dir_all(cache_dir());
-            if let Ok(s) = serde_json::to_string(&cache) {
-                let _ = fs::write(&cache_file, s);
+            if !fetched.is_empty() {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let _guard = write_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut map: HashMap<String, (u64, String)> = fs::read_to_string(&cache_file)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default();
+                for (slug, ver) in fetched {
+                    map.insert(slug, (ts, ver));
+                }
+                if let Ok(bytes) = serde_json::to_vec(&map) {
+                    let _ = write_file_atomic(&cache_file, &bytes);
+                }
             }
-        }
+        });
     }
     #[cfg(test)]
     {
@@ -3647,18 +4107,7 @@ fn enrich_items_with_wporg_updates(kind: &str, items: &mut [serde_json::Value]) 
     }
 }
 
-/// Lists WordPress plugins directly from database options and plugin file headers,
-/// immune to fatal PHP errors in broken themes or plugins.
-pub fn list_plugins(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
-    if let Ok(val) = run_wp_direct_db_php(site_dir, "list_plugins", &json!({})) {
-        if let Some(arr) = val["items"].as_array() {
-            let mut items = arr.clone();
-            enrich_items_with_wporg_updates("plugin", &mut items);
-            return items;
-        }
-    }
-
-    // Filesystem header scan + metadata fallback when database is not yet initialized or PHP absent
+fn list_plugins_fs_fallback(site_dir: &Path) -> Vec<serde_json::Value> {
     let meta = read_wp_meta(site_dir);
     let active_list: Vec<String> = meta["active_plugins"]
         .as_array()
@@ -3670,7 +4119,7 @@ pub fn list_plugins(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
         for entry in entries.flatten() {
             if let Ok(ft) = entry.file_type() {
                 let raw = entry.file_name().to_string_lossy().to_string();
-                if raw == "index.php" {
+                if raw == "index.php" || raw.starts_with('.') {
                     continue;
                 }
                 let mut item_name = raw.clone();
@@ -3737,22 +4186,26 @@ pub fn list_plugins(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
         }
     }
     plugins.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    enrich_items_with_wporg_updates("plugin", &mut plugins);
     plugins
 }
 
-/// Lists WordPress themes directly from database `stylesheet`/`template` options and `style.css` headers,
+/// Lists WordPress plugins directly from database options and plugin file headers,
 /// immune to fatal PHP errors in broken themes or plugins.
-pub fn list_themes(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
-    if let Ok(val) = run_wp_direct_db_php(site_dir, "list_themes", &json!({})) {
+pub fn list_plugins(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
+    let mut items = if let Ok(val) = run_wp_direct_db_php(site_dir, "list_plugins", &json!({})) {
         if let Some(arr) = val["items"].as_array() {
-            let mut items = arr.clone();
-            enrich_items_with_wporg_updates("theme", &mut items);
-            return items;
+            arr.clone()
+        } else {
+            list_plugins_fs_fallback(site_dir)
         }
-    }
+    } else {
+        list_plugins_fs_fallback(site_dir)
+    };
+    enrich_items_with_wporg_updates("plugin", &mut items);
+    items
+}
 
-    // Filesystem fallback: parse style.css headers, mark only ONE theme active
+fn list_themes_fs_fallback(site_dir: &Path) -> Vec<serde_json::Value> {
     let meta = read_wp_meta(site_dir);
     let chosen_active = meta["active_theme"].as_str().map(String::from);
     let themes_dir = site_dir.join("wp-content").join("themes");
@@ -3761,6 +4214,9 @@ pub fn list_themes(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
         for entry in entries.flatten() {
             if entry.path().is_dir() {
                 let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    continue;
+                }
                 let style = fs::read_to_string(entry.path().join("style.css")).unwrap_or_default();
                 let title = parse_wp_header_field(&style, "Theme Name")
                     .unwrap_or_else(|| name.clone());
@@ -3776,8 +4232,7 @@ pub fn list_themes(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
         .filter(|c| dirs.iter().any(|(n, _, _)| n == c))
         .or_else(|| dirs.first().map(|(n, _, _)| n.clone()));
 
-    let mut items: Vec<serde_json::Value> = dirs
-        .into_iter()
+    dirs.into_iter()
         .map(|(name, title, version)| {
             let is_active = active_slug.as_deref() == Some(name.as_str());
             json!({
@@ -3791,15 +4246,30 @@ pub fn list_themes(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
                 "auto_update": "off",
             })
         })
-        .collect();
+        .collect()
+}
+
+/// Lists WordPress themes directly from database `stylesheet`/`template` options and `style.css` headers,
+/// immune to fatal PHP errors in broken themes or plugins.
+pub fn list_themes(site_dir: &Path, _domain: &str) -> Vec<serde_json::Value> {
+    let mut items = if let Ok(val) = run_wp_direct_db_php(site_dir, "list_themes", &json!({})) {
+        if let Some(arr) = val["items"].as_array() {
+            arr.clone()
+        } else {
+            list_themes_fs_fallback(site_dir)
+        }
+    } else {
+        list_themes_fs_fallback(site_dir)
+    };
     enrich_items_with_wporg_updates("theme", &mut items);
     items
 }
 
-pub fn get_wp_features_status(
+fn build_wp_features_status(
     site_dir: &Path,
     domain: &str,
     pass_protect_enabled: bool,
+    db_val: Option<&serde_json::Value>,
 ) -> serde_json::Value {
     let installed = is_wp_installed(site_dir);
     let mut title = domain.to_string();
@@ -3810,6 +4280,7 @@ pub fn get_wp_features_status(
     let mut debug_display = false;
     let mut caching = false;
     let mut config_disable_cron: Option<bool> = None;
+    let mut config_disallow_edit: Option<bool> = None;
 
     if installed {
         if let Ok(cfg) = fs::read_to_string(site_dir.join("wp-config.php")) {
@@ -3818,6 +4289,7 @@ pub fn get_wp_features_status(
             debug_display = read_wp_config_bool(&cfg, "WP_DEBUG_DISPLAY").unwrap_or(false);
             caching = read_wp_config_bool(&cfg, "WP_CACHE").unwrap_or(false);
             config_disable_cron = read_wp_config_bool(&cfg, "DISABLE_WP_CRON");
+            config_disallow_edit = read_wp_config_bool(&cfg, "DISALLOW_FILE_EDIT");
             if let Some(t) = read_wp_config_string(&cfg, "WP_TITLE") {
                 title = t;
             }
@@ -3834,28 +4306,21 @@ pub fn get_wp_features_status(
     let mut search_indexing = meta["search_indexing"].as_bool().unwrap_or(true);
     let takeover_cron = config_disable_cron.unwrap_or_else(|| meta["takeover_cron"].as_bool().unwrap_or(false));
     let hotlink_protect = meta["hotlink_protect"].as_bool().unwrap_or(false);
-    let config_disallow_edit = fs::read_to_string(site_dir.join("wp-config.php"))
-        .ok()
-        .and_then(|c| read_wp_config_bool(&c, "DISALLOW_FILE_EDIT"));
     let vuln_protect = config_disallow_edit
         .unwrap_or_else(|| meta["vuln_protect"].as_bool().unwrap_or(false));
 
-    // Query WordPress DB directly for authoritative blog_public / blogname / admin_email / admin_user
-    // without loading wp-load.php, themes, or plugins.
-    if installed {
-        if let Ok(val) = run_wp_direct_db_php(site_dir, "features_status", &json!({})) {
-            if let Some(bp) = val["blog_public"].as_str() {
-                search_indexing = bp != "0";
-            }
-            if let Some(bn) = val["blogname"].as_str().filter(|s| !s.is_empty()) {
-                title = bn.to_string();
-            }
-            if let Some(ae) = val["admin_email"].as_str().filter(|s| !s.is_empty()) {
-                email = ae.to_string();
-            }
-            if let Some(au) = val["admin_user"].as_str().filter(|s| !s.is_empty()) {
-                user = au.to_string();
-            }
+    if let Some(val) = db_val {
+        if let Some(bp) = val["blog_public"].as_str() {
+            search_indexing = bp != "0";
+        }
+        if let Some(bn) = val["blogname"].as_str().filter(|s| !s.is_empty()) {
+            title = bn.to_string();
+        }
+        if let Some(ae) = val["admin_email"].as_str().filter(|s| !s.is_empty()) {
+            email = ae.to_string();
+        }
+        if let Some(au) = val["admin_user"].as_str().filter(|s| !s.is_empty()) {
+            user = au.to_string();
         }
     }
 
@@ -3874,6 +4339,62 @@ pub fn get_wp_features_status(
         "admin_user": user,
         "admin_email": email
     })
+}
+
+pub fn get_wp_features_status(
+    site_dir: &Path,
+    domain: &str,
+    pass_protect_enabled: bool,
+) -> serde_json::Value {
+    let db_val = if is_wp_installed(site_dir) {
+        run_wp_direct_db_php(site_dir, "features_status", &json!({})).ok()
+    } else {
+        None
+    };
+    build_wp_features_status(site_dir, domain, pass_protect_enabled, db_val.as_ref())
+}
+
+/// Fetches plugins, themes, features status, and DB info for a site in a single
+/// Direct-DB PHP `"summary"` spawn (falling back cleanly to filesystem reads if unavailable).
+pub fn get_wp_site_snapshot(
+    site_dir: &Path,
+    site_id: &str,
+    domain: &str,
+    mariadb_port: Option<u16>,
+    pass_protect_enabled: bool,
+) -> WpSiteSnapshot {
+    let summary = if is_wp_installed(site_dir) {
+        run_wp_direct_db_php(site_dir, "summary", &json!({})).ok()
+    } else {
+        None
+    };
+
+    let mut plugins = summary
+        .as_ref()
+        .and_then(|v| v["plugins"].as_array().cloned())
+        .unwrap_or_else(|| list_plugins_fs_fallback(site_dir));
+    enrich_items_with_wporg_updates("plugin", &mut plugins);
+
+    let mut themes = summary
+        .as_ref()
+        .and_then(|v| v["themes"].as_array().cloned())
+        .unwrap_or_else(|| list_themes_fs_fallback(site_dir));
+    enrich_items_with_wporg_updates("theme", &mut themes);
+
+    let features_status = build_wp_features_status(
+        site_dir,
+        domain,
+        pass_protect_enabled,
+        summary.as_ref().and_then(|v| v.get("features")),
+    );
+    let db_info = get_wp_db_info(site_dir, site_id, domain, mariadb_port);
+
+    WpSiteSnapshot {
+        plugins,
+        themes,
+        features_status,
+        db_info,
+    }
 }
 
 fn render_dockpanel_maintenance_php(domain: &str) -> String {
@@ -3963,7 +4484,7 @@ pub fn toggle_feature(
     enabled: bool,
     params: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    match feature {
+    let res = match feature {
         "maintenance_mode" => set_maintenance(site_dir, enabled),
         "wp_debug" | "debug" => {
             let cfg_path = site_dir.join("wp-config.php");
@@ -4053,7 +4574,11 @@ pub fn toggle_feature(
             Ok(json!({ "ok": true, "feature": feature, "enabled": enabled }))
         }
         _ => Ok(json!({ "ok": true, "feature": feature, "enabled": enabled })),
+    };
+    if res.is_ok() {
+        state.invalidate_wp_cache(domain);
     }
+    res
 }
 
 pub fn clear_wp_cache(site_dir: &Path, _domain: &str) -> Result<serde_json::Value, String> {
@@ -4528,116 +5053,174 @@ pub fn is_php_blocked_in_uploads(site_dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn check_known_plugin_vulns(slug: &str, version: &str) -> Vec<serde_json::Value> {
-    #[cfg(not(test))]
-    {
-        if !slug.is_empty()
-            && slug.len() <= 128
-            && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            let vcache_dir = cache_dir().join("wp-vuln-cache");
-            let cache_file = vcache_dir.join(format!("{slug}.json"));
-            let fresh = fs::metadata(&cache_file)
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age.as_secs() < 6 * 3600);
+#[cfg(not(test))]
+fn prefetch_plugin_vuln_feeds(slugs: &[String]) -> HashMap<String, serde_json::Value> {
+    use std::sync::{Arc, OnceLock};
 
-            let live_json: Option<serde_json::Value> = if fresh {
-                fs::read_to_string(&cache_file)
-                    .ok()
-                    .and_then(|s| serde_json::from_str(&s).ok())
-            } else {
-                let url = format!("https://www.wpvulnerability.net/plugin/{slug}/");
-                let fetched = tokio::runtime::Builder::new_current_thread()
+    let vcache_dir = cache_dir().join("wp-vuln-cache");
+    let mut results: HashMap<String, serde_json::Value> = HashMap::new();
+    let mut to_fetch = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for slug in slugs {
+        if slug.is_empty()
+            || slug.len() > 128
+            || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            || !seen.insert(slug.clone())
+        {
+            continue;
+        }
+        let cache_file = vcache_dir.join(format!("{slug}.json"));
+        let fresh = fs::metadata(&cache_file)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() < 6 * 3600);
+        if fresh {
+            if let Some(val) = fs::read_to_string(&cache_file)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            {
+                results.insert(slug.clone(), val);
+                continue;
+            }
+        }
+        to_fetch.push(slug.clone());
+    }
+
+    if !to_fetch.is_empty() {
+        let fetch_fut = async {
+            let Some(client) = wporg_http_client() else {
+                return Vec::new();
+            };
+            let sem = Arc::new(tokio::sync::Semaphore::new(6));
+            let mut join_set = tokio::task::JoinSet::new();
+            for slug in to_fetch.iter().cloned() {
+                let permit_sem = sem.clone();
+                join_set.spawn(async move {
+                    let Ok(_permit) = permit_sem.acquire_owned().await else {
+                        return (slug, None);
+                    };
+                    let url = format!("https://www.wpvulnerability.net/plugin/{slug}/");
+                    let fetched = match client
+                        .get(&url)
+                        .timeout(std::time::Duration::from_secs(4))
+                        .send()
+                        .await
+                    {
+                        Ok(resp) if resp.status().is_success() => {
+                            resp.json::<serde_json::Value>().await.ok()
+                        }
+                        _ => None,
+                    };
+                    (slug, fetched)
+                });
+            }
+            let mut out = Vec::new();
+            while let Some(res) = join_set.join_next().await {
+                if let Ok(pair) = res {
+                    out.push(pair);
+                }
+            }
+            out
+        };
+
+        let fetched_pairs = if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.block_on(fetch_fut)
+        } else {
+            static FALLBACK_RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+            match FALLBACK_RT.get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
                     .enable_all()
                     .build()
                     .ok()
-                    .and_then(|rt| {
-                        rt.block_on(async {
-                            let client = reqwest::Client::builder()
-                                .timeout(std::time::Duration::from_secs(4))
-                                .user_agent("DockPanel-Desktop/2.260")
-                                .build()
-                                .ok()?;
-                            let resp = client.get(&url).send().await.ok()?;
-                            if !resp.status().is_success() {
-                                return None;
-                            }
-                            resp.json::<serde_json::Value>().await.ok()
-                        })
-                    });
-                if let Some(ref val) = fetched {
-                    let _ = fs::create_dir_all(&vcache_dir);
-                    if let Ok(text) = serde_json::to_string(val) {
-                        let _ = fs::write(&cache_file, text);
-                    }
+            }) {
+                Some(rt) => rt.block_on(fetch_fut),
+                None => Vec::new(),
+            }
+        };
+
+        for (slug, fetched) in fetched_pairs {
+            let cache_file = vcache_dir.join(format!("{slug}.json"));
+            if let Some(val) = fetched {
+                if let Ok(bytes) = serde_json::to_vec(&val) {
+                    let _ = write_file_atomic(&cache_file, &bytes);
                 }
-                fetched.or_else(|| {
-                    fs::read_to_string(&cache_file)
-                        .ok()
-                        .and_then(|s| serde_json::from_str(&s).ok())
-                })
-            };
+                results.insert(slug, val);
+            } else if let Some(stale) = fs::read_to_string(&cache_file)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            {
+                results.insert(slug, stale);
+            }
+        }
+    }
 
-            if let Some(data) = live_json {
-                if let Some(entries) = data.pointer("/data/vulnerability").and_then(|v| v.as_array()) {
-                    let mut live_out = Vec::new();
-                    for item in entries {
-                        let op = item.get("operator");
-                        let max_ver = op.and_then(|o| o.get("max_version")).and_then(|v| v.as_str());
-                        let max_op = op.and_then(|o| o.get("max_operator")).and_then(|v| v.as_str()).unwrap_or("lt");
-                        let min_ver = op.and_then(|o| o.get("min_version")).and_then(|v| v.as_str());
-                        let unfixed = op.and_then(|o| o.get("unfixed")).and_then(|v| v.as_str()) == Some("1");
+    results
+}
 
-                        let in_min = match min_ver {
-                            Some(min_v) if !min_v.is_empty() => !wp_version_lt(version, min_v),
-                            _ => true,
-                        };
-                        let in_max = if unfixed {
-                            true
-                        } else if let Some(max_v) = max_ver.filter(|s| !s.is_empty()) {
-                            if max_op == "le" {
-                                wp_version_lt(version, max_v) || version == max_v
-                            } else {
-                                wp_version_lt(version, max_v)
-                            }
-                        } else {
-                            false
-                        };
-                        if in_min && in_max {
-                            let title = item
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Known WordPress plugin vulnerability");
-                            let cvss = item
-                                .pointer("/impact/cvss/score")
-                                .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))
-                                .unwrap_or(5.0);
-                            let severity = if cvss >= 9.0 {
-                                "critical"
-                            } else if cvss >= 7.0 {
-                                "high"
-                            } else if cvss >= 4.0 {
-                                "medium"
-                            } else {
-                                "low"
-                            };
-                            let vtype = item
-                                .pointer("/impact/cwe/0/name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Vulnerability");
-                            live_out.push(json!({
-                                "title": title,
-                                "severity": severity,
-                                "fixed_in": if unfixed { serde_json::Value::Null } else { json!(max_ver) },
-                                "vuln_type": vtype,
-                            }));
-                        }
+fn eval_plugin_vulns(
+    slug: &str,
+    version: &str,
+    live_json: Option<&serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    if let Some(data) = live_json {
+        if let Some(entries) = data.pointer("/data/vulnerability").and_then(|v| v.as_array()) {
+            let mut live_out = Vec::new();
+            for item in entries {
+                let op = item.get("operator");
+                let max_ver = op.and_then(|o| o.get("max_version")).and_then(|v| v.as_str());
+                let max_op = op.and_then(|o| o.get("max_operator")).and_then(|v| v.as_str()).unwrap_or("lt");
+                let min_ver = op.and_then(|o| o.get("min_version")).and_then(|v| v.as_str());
+                let unfixed = op.and_then(|o| o.get("unfixed")).and_then(|v| v.as_str()) == Some("1");
+
+                let in_min = match min_ver {
+                    Some(min_v) if !min_v.is_empty() => !wp_version_lt(version, min_v),
+                    _ => true,
+                };
+                let in_max = if unfixed {
+                    true
+                } else if let Some(max_v) = max_ver.filter(|s| !s.is_empty()) {
+                    if max_op == "le" {
+                        wp_version_lt(version, max_v) || version == max_v
+                    } else {
+                        wp_version_lt(version, max_v)
                     }
-                    return live_out;
+                } else {
+                    false
+                };
+                if in_min && in_max {
+                    let title = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Known WordPress plugin vulnerability");
+                    let cvss = item
+                        .pointer("/impact/cvss/score")
+                        .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))
+                        .unwrap_or(5.0);
+                    let severity = if cvss >= 9.0 {
+                        "critical"
+                    } else if cvss >= 7.0 {
+                        "high"
+                    } else if cvss >= 4.0 {
+                        "medium"
+                    } else {
+                        "low"
+                    };
+                    let vtype = item
+                        .pointer("/impact/cwe/0/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Vulnerability");
+                    live_out.push(json!({
+                        "title": title,
+                        "severity": severity,
+                        "fixed_in": if unfixed { serde_json::Value::Null } else { json!(max_ver) },
+                        "vuln_type": vtype,
+                    }));
                 }
             }
+            return live_out;
         }
     }
 
@@ -4677,11 +5260,8 @@ pub fn scan_wp_vulnerabilities(site_dir: &Path, domain: &str) -> Result<serde_js
         return Err("WordPress is not installed on this site".to_string());
     }
     let plugins = list_plugins(site_dir, domain);
-    let mut plugin_vulns = Vec::new();
-    let mut total_vulns = 0usize;
-    let mut critical_count = 0usize;
-    let mut high_count = 0usize;
-
+    let mut parsed_plugins = Vec::with_capacity(plugins.len());
+    let mut slugs = Vec::with_capacity(plugins.len());
     for p in plugins {
         let raw_name = p["name"].as_str().unwrap_or("");
         let slug = raw_name
@@ -4697,7 +5277,25 @@ pub fn scan_wp_vulnerabilities(site_dir: &Path, domain: &str) -> Result<serde_js
             .get("latest_version")
             .and_then(|v| v.as_str())
             .map(String::from);
-        let vulns = check_known_plugin_vulns(&slug, &version);
+        slugs.push(slug.clone());
+        parsed_plugins.push((slug, name, version, outdated, latest));
+    }
+
+    #[cfg(not(test))]
+    let live_feeds = prefetch_plugin_vuln_feeds(&slugs);
+    #[cfg(test)]
+    let live_feeds: HashMap<String, serde_json::Value> = {
+        let _ = &slugs;
+        HashMap::new()
+    };
+
+    let mut plugin_vulns = Vec::new();
+    let mut total_vulns = 0usize;
+    let mut critical_count = 0usize;
+    let mut high_count = 0usize;
+
+    for (slug, name, version, outdated, latest) in parsed_plugins {
+        let vulns = eval_plugin_vulns(&slug, &version, live_feeds.get(&slug));
         total_vulns += vulns.len();
         for v in &vulns {
             match v["severity"].as_str().unwrap_or("") {
@@ -4740,6 +5338,19 @@ pub fn get_cached_vuln_counts(site_dir: &Path) -> (usize, usize) {
     let vulns = meta["vuln_count"].as_u64().unwrap_or(0) as usize;
     let critical = meta["critical_vulns"].as_u64().unwrap_or(0) as usize;
     (vulns, critical)
+}
+
+/// Reads cached vulnerability counts and hardening history from `.dockpanel-wp.json` in one pass.
+pub fn get_site_toolkit_meta(site_dir: &Path) -> (usize, usize, Vec<serde_json::Value>) {
+    let meta = read_wp_meta(site_dir);
+    let vulns = meta["vuln_count"].as_u64().unwrap_or(0) as usize;
+    let critical = meta["critical_vulns"].as_u64().unwrap_or(0) as usize;
+    let history = meta
+        .get("hardening_history")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    (vulns, critical, history)
 }
 
 pub fn check_wp_security(site_dir: &Path) -> Result<serde_json::Value, String> {
@@ -4952,6 +5563,7 @@ pub fn apply_wp_hardening(
         m["hardening_history"] = json!(existing);
     });
 
+    state.invalidate_wp_cache(domain);
     Ok(results)
 }
 
@@ -5188,6 +5800,11 @@ pub fn change_wp_db_password(
 
     let db_id = format!("mariadb:{db_name}");
     state.set_db_user_and_session_password(&db_id, &username, clean_pw);
+    for site in state.list_sites() {
+        if state.site_dir(&site) == site_dir {
+            state.invalidate_wp_cache(&site.id);
+        }
+    }
 
     Ok(json!({
         "ok": true,
@@ -5982,6 +6599,216 @@ echo json_encode(['valid' => is_array($data), 'url' => $data['url'] ?? null, 'ho
         let ms = inspect_wp_multisite(&site_dir, None);
         assert_eq!(ms["detected"], true);
         assert_eq!(ms["detected_mode"], "subdomain");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_count_wp_plugins_and_themes_skips_index_and_dotfiles() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_wp_cnt_{}", uuid::Uuid::new_v4()));
+        let plugins_dir = tmp.join("wp-content").join("plugins");
+        let themes_dir = tmp.join("wp-content").join("themes");
+        fs::create_dir_all(plugins_dir.join("akismet")).unwrap();
+        fs::create_dir_all(plugins_dir.join(".git")).unwrap();
+        fs::write(plugins_dir.join("hello.php"), "<?php // hello").unwrap();
+        fs::write(plugins_dir.join("index.php"), "<?php // silence").unwrap();
+        fs::write(plugins_dir.join(".hidden.php"), "<?php // hidden").unwrap();
+        fs::write(plugins_dir.join("readme.txt"), "text").unwrap();
+
+        fs::create_dir_all(themes_dir.join("twentytwentyfive")).unwrap();
+        fs::create_dir_all(themes_dir.join("astra")).unwrap();
+        fs::create_dir_all(themes_dir.join(".hidden-theme")).unwrap();
+        fs::write(themes_dir.join("index.php"), "<?php // silence").unwrap();
+
+        assert_eq!(count_wp_plugins_and_themes(&tmp), (2, 2));
+
+        fs::write(tmp.join("wp-config.php"), "<?php define('DB_NAME', 'test');").unwrap();
+        let info = get_site_wp_info(&tmp, "count.test", "8.3");
+        assert_eq!(info["installed"], true);
+        assert_eq!(info["plugins_count"], 2);
+        assert_eq!(info["themes_count"], 2);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ensure_direct_db_helper_script_is_deterministic_and_reused() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_wp_script_{}", uuid::Uuid::new_v4()));
+        let script_a = "<?php echo 'a';\n";
+        let script_b = "<?php echo 'b';\n";
+
+        let path1 = ensure_direct_db_helper_script(&tmp, script_a).unwrap();
+        let fname = path1.file_name().unwrap().to_str().unwrap();
+        assert!(fname.starts_with("dockpanel_wp_db_"));
+        assert!(fname.ends_with(".php"));
+        // dockpanel_wp_db_ (16) + 16 hex chars + .php (4) = 36 chars
+        assert_eq!(fname.len(), 36);
+        assert_eq!(fs::read_to_string(&path1).unwrap(), script_a);
+        let mtime1 = fs::metadata(&path1).unwrap().modified().unwrap();
+
+        // Wait briefly and call again: should return exact same path and reuse existing file without rewrite
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let path2 = ensure_direct_db_helper_script(&tmp, script_a).unwrap();
+        assert_eq!(path1, path2);
+        let mtime2 = fs::metadata(&path2).unwrap().modified().unwrap();
+        assert_eq!(mtime1, mtime2);
+
+        // Different script content gets a distinct hashed filename
+        let path_b = ensure_direct_db_helper_script(&tmp, script_b).unwrap();
+        assert_ne!(path1, path_b);
+        assert_eq!(fs::read_to_string(&path_b).unwrap(), script_b);
+
+        // No leftover .tmp files in cache directory
+        let entries: Vec<_> = fs::read_dir(&tmp)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries.len(), 2);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_wp_site_cache_hit_and_invalidation() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_wp_cache_{}", uuid::Uuid::new_v4()));
+        let state = crate::state::AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites"));
+
+        let snap = WpSiteSnapshot {
+            plugins: vec![json!({ "name": "akismet/akismet.php", "status": "active" })],
+            themes: vec![json!({ "name": "twentytwentyfive", "status": "active" })],
+            features_status: json!({ "wp_debug": false }),
+            db_info: json!({ "db_engine": "sqlite" }),
+        };
+
+        assert!(state.get_cached_wp_snapshot("site-1").is_none());
+        state.insert_cached_wp_snapshot("site-1", snap.clone());
+
+        let hit = state.get_cached_wp_snapshot("site-1").expect("cache hit expected");
+        assert_eq!(hit.plugins.len(), 1);
+        assert_eq!(hit.themes[0]["name"], "twentytwentyfive");
+        assert_eq!(hit.features_status["wp_debug"], false);
+        assert_eq!(hit.db_info["db_engine"], "sqlite");
+
+        state.invalidate_wp_cache("site-1");
+        assert!(state.get_cached_wp_snapshot("site-1").is_none());
+
+        // Verify bounded capacity (max 64 entries)
+        for i in 0..70 {
+            state.insert_cached_wp_snapshot(&format!("site-{i}"), snap.clone());
+        }
+        {
+            let guard = state.wp_site_cache.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(guard.len() <= 64, "cache must stay bounded <= 64 entries");
+        }
+        assert!(state.get_cached_wp_snapshot("site-69").is_some());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_is_wp_version_outdated_semver() {
+        assert!(is_wp_version_outdated("6.7.1", "6.8.0"));
+        assert!(is_wp_version_outdated("6.8", "6.8.1"));
+        assert!(!is_wp_version_outdated("6.8.1", "6.8.1"));
+        assert!(!is_wp_version_outdated("6.10.0", "6.9.0"));
+        assert!(!is_wp_version_outdated("", "6.8.1"));
+        assert!(!is_wp_version_outdated("6.8.1", ""));
+        assert!(!is_wp_version_outdated("unknown", "6.8.1"));
+        assert!(!is_wp_version_outdated("6.8.1", "unknown"));
+        assert!(!is_wp_version_outdated("", ""));
+        assert!(is_wp_version_outdated("6.8-beta1", "6.8"));
+    }
+
+    #[test]
+    fn test_apply_wporg_cache_to_items_is_cache_first_and_collects_stale() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_wporg_cache_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let now_secs = 1_700_000_000u64;
+        let cache_payload = json!({
+            "akismet": [now_secs - 100, "5.3.2"],
+            "jetpack": [now_secs - 3600, "13.9"],
+        });
+        fs::write(tmp.join("wporg-versions-plugin.json"), cache_payload.to_string()).unwrap();
+
+        let mut items = vec![
+            json!({ "name": "akismet/akismet.php", "version": "5.3.0", "update": "none" }),
+            json!({ "name": "jetpack/jetpack.php", "version": "13.8", "update": "none" }),
+            json!({ "name": "custom-plugin/custom.php", "version": "1.0.0", "update": "none" }),
+        ];
+        let stale = apply_wporg_cache_to_items("plugin", &mut items, &tmp, now_secs);
+
+        assert_eq!(items[0]["slug"], "akismet");
+        assert_eq!(items[0]["latest_version"], "5.3.2");
+        assert_eq!(items[0]["update_available"], true);
+        assert_eq!(items[0]["update"], "available");
+
+        // Stale entry is still applied immediately (SWR)
+        assert_eq!(items[1]["slug"], "jetpack");
+        assert_eq!(items[1]["latest_version"], "13.9");
+        assert_eq!(items[1]["update_available"], true);
+
+        // Missing entry defaults cleanly
+        assert_eq!(items[2]["slug"], "custom-plugin");
+        assert_eq!(items[2]["update_available"], false);
+
+        assert_eq!(stale, vec!["jetpack".to_string(), "custom-plugin".to_string()]);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_wp_core_cache_reader_and_snapshot_summary() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_wp_snap_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let now_secs = 1_700_000_000u64;
+        let core_file = tmp.join("wporg-core-latest.json");
+
+        assert_eq!(read_cached_wp_core_version_from(&core_file, now_secs), (None, true));
+        fs::write(
+            &core_file,
+            json!({ "fetched_at": now_secs - 60, "version": "6.8.1" }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            read_cached_wp_core_version_from(&core_file, now_secs),
+            (Some("6.8.1".to_string()), false)
+        );
+        fs::write(
+            &core_file,
+            json!({ "fetched_at": now_secs - (7 * 3600), "version": "6.8.1" }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            read_cached_wp_core_version_from(&core_file, now_secs),
+            (Some("6.8.1".to_string()), true)
+        );
+
+        let site_dir = tmp.join("snap.local");
+        let req = InstallWpRequest {
+            admin_user: Some("snapadmin".to_string()),
+            admin_pass: Some("SuperStrong123!".to_string()),
+            admin_email: Some("admin@snap.local".to_string()),
+            title: Some("Snap Site".to_string()),
+            url: Some("http://snap.local".to_string()),
+            db_engine: Some("sqlite".to_string()),
+            db_port: None,
+            php_version: None,
+        };
+        install_site_wordpress(&site_dir, "snap.local", &req).unwrap();
+        fs::create_dir_all(site_dir.join("wp-content").join("plugins").join("akismet")).unwrap();
+        fs::write(
+            site_dir.join("wp-content").join("plugins").join("akismet").join("akismet.php"),
+            "<?php\n/*\nPlugin Name: Akismet\nVersion: 5.3\n*/\n",
+        )
+        .unwrap();
+
+        let snap = get_wp_site_snapshot(&site_dir, "s-snap", "snap.local", None, true);
+        assert!(snap.plugins.iter().any(|p| p["name"] == "akismet/akismet.php"));
+        assert!(!snap.themes.is_empty());
+        assert_eq!(snap.features_status["site_title"], "Snap Site");
+        assert_eq!(snap.features_status["pass_protect"], true);
+        assert_eq!(snap.db_info["db_id"], "wp:s-snap");
 
         let _ = fs::remove_dir_all(&tmp);
     }

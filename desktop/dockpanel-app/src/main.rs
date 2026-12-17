@@ -1056,16 +1056,36 @@ mod tests {
         assert_eq!(re_resp.status(), StatusCode::OK);
 
         // 5. DB & Features & Plugins & Themes
-        let db_resp = wordpress_db_info_handler(State(state.clone()), Path(site.id.clone())).await;
+        let db_resp = wordpress_db_info_handler(
+            State(state.clone()),
+            Path(site.id.clone()),
+            axum::extract::Query(routes::WpRefreshQuery::default()),
+        )
+        .await;
         assert_eq!(db_resp.status(), StatusCode::OK);
 
-        let feat_resp = wordpress_features_status_handler(State(state.clone()), Path(site.id.clone())).await;
+        let feat_resp = wordpress_features_status_handler(
+            State(state.clone()),
+            Path(site.id.clone()),
+            axum::extract::Query(routes::WpRefreshQuery::default()),
+        )
+        .await;
         assert_eq!(feat_resp.status(), StatusCode::OK);
 
-        let pl_resp = wordpress_plugins_handler(State(state.clone()), Path(site.id.clone())).await;
+        let pl_resp = wordpress_plugins_handler(
+            State(state.clone()),
+            Path(site.id.clone()),
+            axum::extract::Query(routes::WpRefreshQuery::default()),
+        )
+        .await;
         assert_eq!(pl_resp.status(), StatusCode::OK);
 
-        let th_resp = wordpress_themes_handler(State(state.clone()), Path(site.id.clone())).await;
+        let th_resp = wordpress_themes_handler(
+            State(state.clone()),
+            Path(site.id.clone()),
+            axum::extract::Query(routes::WpRefreshQuery::default()),
+        )
+        .await;
         assert_eq!(th_resp.status(), StatusCode::OK);
 
         let _ = state.stop_site(&site.id);

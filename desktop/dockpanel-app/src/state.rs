@@ -278,6 +278,8 @@ pub struct AppState {
     pub update_cache: Arc<Mutex<Option<(std::time::Instant, serde_json::Value)>>>,
     pub settings_cache: Arc<Mutex<Option<HashMap<String, String>>>>,
     pub site_security_cache: Arc<Mutex<HashMap<String, Option<(String, String)>>>>,
+    pub wp_site_cache: Arc<Mutex<HashMap<String, (std::time::Instant, crate::wordpress::WpSiteSnapshot)>>>,
+    pub wp_snapshot_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     pub agent_sync_gen: Arc<std::sync::atomic::AtomicU64>,
     pub approved_db_scan_dirs: Arc<Mutex<Vec<PathBuf>>>,
     pub db_session_passwords: Arc<Mutex<HashMap<String, String>>>,
@@ -1014,6 +1016,8 @@ impl AppState {
             update_cache: Arc::new(Mutex::new(None)),
             settings_cache: Arc::new(Mutex::new(None)),
             site_security_cache: Arc::new(Mutex::new(HashMap::new())),
+            wp_site_cache: Arc::new(Mutex::new(HashMap::new())),
+            wp_snapshot_locks: Arc::new(Mutex::new(HashMap::new())),
             agent_sync_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             approved_db_scan_dirs: Arc::new(Mutex::new(Vec::new())),
             db_session_passwords: Arc::new(Mutex::new(HashMap::new())),
@@ -1724,9 +1728,73 @@ impl AppState {
             None
         };
         if let Ok(mut cache) = self.site_security_cache.lock() {
-            cache.insert(clean, cached_val);
+            cache.insert(clean.clone(), cached_val);
         }
+        self.invalidate_wp_cache(&clean);
         Ok(())
+    }
+
+    const WP_SITE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+    const WP_SITE_CACHE_MAX_ENTRIES: usize = 64;
+
+    /// Returns a fresh (<30s) cached WordPress site snapshot for `key` if present.
+    pub fn get_cached_wp_snapshot(&self, key: &str) -> Option<crate::wordpress::WpSiteSnapshot> {
+        let mut cache = self.wp_site_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ts, snap)) = cache.get(key) {
+            if ts.elapsed() < Self::WP_SITE_CACHE_TTL {
+                return Some(snap.clone());
+            }
+            cache.remove(key);
+        }
+        None
+    }
+
+    /// Stores a bounded (max 64 entries) 30s WordPress site snapshot in memory.
+    pub fn insert_cached_wp_snapshot(&self, key: &str, snapshot: crate::wordpress::WpSiteSnapshot) {
+        let mut cache = self.wp_site_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|_, (ts, _)| ts.elapsed() < Self::WP_SITE_CACHE_TTL);
+        if !cache.contains_key(key) && cache.len() >= Self::WP_SITE_CACHE_MAX_ENTRIES {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(key.to_string(), (std::time::Instant::now(), snapshot));
+    }
+
+    /// Invalidates cached WordPress site snapshot entries matching `key` (site id or domain).
+    pub fn invalidate_wp_cache(&self, key: &str) {
+        let clean = key.trim().to_lowercase();
+        let matched = {
+            let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            data.sites
+                .iter()
+                .find(|s| s.id == key || s.domain.to_lowercase() == clean)
+                .map(|s| (s.id.clone(), s.domain.clone()))
+        };
+        let mut cache = self.wp_site_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.remove(key);
+        cache.remove(&clean);
+        if let Some((sid, dom)) = matched {
+            cache.remove(&sid);
+            cache.remove(&dom);
+            cache.remove(&dom.to_lowercase());
+        }
+    }
+
+    /// Returns a per-site async mutex used to coalesce concurrent cold snapshot loads.
+    pub fn wp_snapshot_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.wp_snapshot_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if locks.len() > 128 {
+            locks.retain(|_, v| Arc::strong_count(v) > 1);
+        }
+        locks
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     pub fn toggle_site_enabled(&self, id_or_domain: &str, enabled: bool) -> Result<LocalSite, String> {

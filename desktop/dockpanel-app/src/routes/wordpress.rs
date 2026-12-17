@@ -221,6 +221,7 @@ pub(crate) async fn install_wordpress_handler(
 
                 match res {
                     Ok(Ok(_)) => {
+                        state_bg.invalidate_wp_cache(&site_id);
                         state_bg.update_site_preset(&site_id, "wordpress");
                         let _ = state_bg.ensure_site_ssl(&domain);
                         let _ = state_bg.start_site(&site_id);
@@ -296,6 +297,7 @@ pub(crate) async fn install_wordpress_handler(
             wordpress::install_site_wordpress(&site_dir, &site.domain, &sync_payload)
         }) {
             Ok(res) => {
+                state.invalidate_wp_cache(&site.id);
                 state.update_site_preset(&site.id, "wordpress");
                 let _ = state.start_site(&site.id);
                 state.record_event(
@@ -330,6 +332,7 @@ pub(crate) async fn reinstall_wordpress_core_handler(
             let install_id = format!("wp-reinstall-{}", uuid::Uuid::new_v4());
             let iid_bg = install_id.clone();
             let state_bg = state.clone();
+            let site_id = site.id.clone();
             let domain = site.domain.clone();
             state.push_install_progress(
                 &install_id,
@@ -385,6 +388,7 @@ pub(crate) async fn reinstall_wordpress_core_handler(
                 .await
                 {
                     Ok(Ok(val)) => {
+                        state_bg.invalidate_wp_cache(&site_id);
                         let msg = val["message"]
                             .as_str()
                             .unwrap_or("WordPress core files re-installed successfully!");
@@ -441,6 +445,7 @@ pub(crate) async fn reinstall_wordpress_core_handler(
         let res = tokio::task::spawn_blocking(move || wordpress::reinstall_core(&site_dir)).await;
         match res {
             Ok(Ok(val)) => {
+                state.invalidate_wp_cache(&site.id);
                 state.record_event(
                     "wp_reinstall_core",
                     "site",
@@ -459,18 +464,64 @@ pub(crate) async fn reinstall_wordpress_core_handler(
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct WpRefreshQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+impl WpRefreshQuery {
+    fn is_refresh(&self) -> bool {
+        matches!(
+            self.refresh.as_deref().map(str::trim),
+            Some("1") | Some("true") | Some("yes")
+        )
+    }
+}
+
+async fn get_or_load_wp_snapshot(
+    state: &Arc<AppState>,
+    site: &state::LocalSite,
+    refresh: bool,
+) -> Result<wordpress::WpSiteSnapshot, String> {
+    if !refresh {
+        if let Some(cached) = state.get_cached_wp_snapshot(&site.id) {
+            return Ok(cached);
+        }
+    }
+    let site_lock = state.wp_snapshot_lock(&site.id);
+    let _guard = site_lock.lock().await;
+    if !refresh {
+        if let Some(cached) = state.get_cached_wp_snapshot(&site.id) {
+            return Ok(cached);
+        }
+    }
+    let site_dir = state.site_dir(site);
+    let site_id = site.id.clone();
+    let dom = site.domain.clone();
+    let php_ver = site.php_version.clone();
+    let mariadb_port = state.get_mariadb_port();
+    let pass_protect = state.get_site_pass_protect(&site.domain).is_some();
+    let snap = tokio::task::spawn_blocking(move || {
+        wordpress::with_site_php_version(Some(&php_ver), || {
+            wordpress::get_wp_site_snapshot(&site_dir, &site_id, &dom, mariadb_port, pass_protect)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    state.insert_cached_wp_snapshot(&site.id, snap.clone());
+    Ok(snap)
+}
+
 pub(crate) async fn wordpress_plugins_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<WpRefreshQuery>,
 ) -> Response {
     if let Some(site) = state.get_site(&id) {
-        let site_dir = state.site_dir(&site);
-        let dom = site.domain.clone();
-        let php_ver = site.php_version.clone();
-        let plugins = tokio::task::spawn_blocking(move || {
-            wordpress::with_site_php_version(Some(&php_ver), || wordpress::list_plugins(&site_dir, &dom))
-        })
+        let plugins = get_or_load_wp_snapshot(&state, &site, q.is_refresh())
             .await
+            .map(|s| s.plugins)
             .unwrap_or_default();
         Json(serde_json::json!(plugins)).into_response()
     } else {
@@ -481,15 +532,12 @@ pub(crate) async fn wordpress_plugins_handler(
 pub(crate) async fn wordpress_themes_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<WpRefreshQuery>,
 ) -> Response {
     if let Some(site) = state.get_site(&id) {
-        let site_dir = state.site_dir(&site);
-        let dom = site.domain.clone();
-        let php_ver = site.php_version.clone();
-        let themes = tokio::task::spawn_blocking(move || {
-            wordpress::with_site_php_version(Some(&php_ver), || wordpress::list_themes(&site_dir, &dom))
-        })
+        let themes = get_or_load_wp_snapshot(&state, &site, q.is_refresh())
             .await
+            .map(|s| s.themes)
             .unwrap_or_default();
         Json(serde_json::json!(themes)).into_response()
     } else {
@@ -500,16 +548,14 @@ pub(crate) async fn wordpress_themes_handler(
 pub(crate) async fn wordpress_db_info_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<WpRefreshQuery>,
 ) -> Response {
     if let Some(site) = state.get_site(&id) {
-        let site_dir = state.site_dir(&site);
-        Json(wordpress::get_wp_db_info(
-            &site_dir,
-            &site.id,
-            &site.domain,
-            state.get_mariadb_port(),
-        ))
-        .into_response()
+        let db_info = get_or_load_wp_snapshot(&state, &site, q.is_refresh())
+            .await
+            .map(|s| s.db_info)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        Json(db_info).into_response()
     } else {
         json_err(StatusCode::NOT_FOUND, "Site not found")
     }
@@ -518,19 +564,19 @@ pub(crate) async fn wordpress_db_info_handler(
 pub(crate) async fn wordpress_features_status_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<WpRefreshQuery>,
 ) -> Response {
     if let Some(site) = state.get_site(&id) {
-        let site_dir = state.site_dir(&site);
-        let dom = site.domain.clone();
-        let php_ver = site.php_version.clone();
-        let pass_protect = state.get_site_pass_protect(&site.domain).is_some();
-        let res = tokio::task::spawn_blocking(move || {
-            wordpress::with_site_php_version(Some(&php_ver), || {
-                wordpress::get_wp_features_status(&site_dir, &dom, pass_protect)
-            })
-        })
-        .await
-        .unwrap_or_else(|_| serde_json::json!({}));
+        let mut res = get_or_load_wp_snapshot(&state, &site, q.is_refresh())
+            .await
+            .map(|s| s.features_status)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = res.as_object_mut() {
+            obj.insert(
+                "pass_protect".to_string(),
+                serde_json::json!(state.get_site_pass_protect(&site.domain).is_some()),
+            );
+        }
         Json(res).into_response()
     } else {
         json_err(StatusCode::NOT_FOUND, "Site not found")
@@ -538,27 +584,47 @@ pub(crate) async fn wordpress_features_status_handler(
 }
 
 pub(crate) async fn wordpress_sites_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let mut rows = Vec::new();
-    for site in state.list_sites() {
-        let site_dir = state.site_dir(&site);
-        if wordpress::is_wp_installed(&site_dir) || site.php_preset.as_deref() == Some("wordpress") {
-            let ver = wordpress::read_wp_version(&site_dir);
-            let (vulns, critical_vulns) = wordpress::get_cached_vuln_counts(&site_dir);
-            rows.push(serde_json::json!({
-                "site_id": site.id,
-                "domain": site.domain,
-                "wp_version": ver,
-                "version": ver,
-                "status": site.status,
-                "ssl_enabled": site.ssl_enabled,
-                "auto_update": false,
-                "update_available": false,
-                "vulns": vulns,
-                "critical_vulns": critical_vulns,
-                "vuln_count": vulns
-            }));
+    let site_entries: Vec<(state::LocalSite, PathBuf)> = state
+        .list_sites()
+        .into_iter()
+        .map(|site| {
+            let dir = state.site_dir(&site);
+            (site, dir)
+        })
+        .collect();
+    let rows = tokio::task::spawn_blocking(move || {
+        let latest_core = wordpress::get_cached_latest_wp_core_version();
+        let mut rows = Vec::new();
+        for (site, site_dir) in site_entries {
+            let installed = wordpress::is_wp_installed(&site_dir);
+            if installed || site.php_preset.as_deref() == Some("wordpress") {
+                let ver = wordpress::read_wp_version(&site_dir);
+                let (vulns, critical_vulns, hardening_history) =
+                    wordpress::get_site_toolkit_meta(&site_dir);
+                let update_available = installed
+                    && latest_core
+                        .as_deref()
+                        .is_some_and(|latest| wordpress::is_wp_version_outdated(&ver, latest));
+                rows.push(serde_json::json!({
+                    "site_id": site.id,
+                    "domain": site.domain,
+                    "wp_version": ver,
+                    "version": ver,
+                    "status": site.status,
+                    "ssl_enabled": site.ssl_enabled,
+                    "auto_update": false,
+                    "update_available": update_available,
+                    "vulns": vulns,
+                    "critical_vulns": critical_vulns,
+                    "vuln_count": vulns,
+                    "hardening_history": hardening_history,
+                }));
+            }
         }
-    }
+        rows
+    })
+    .await
+    .unwrap_or_default();
     Json(serde_json::Value::Array(rows))
 }
 
@@ -591,6 +657,7 @@ pub(crate) async fn wordpress_toggle_feature_handler(
     .await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_toggle_feature",
                 "site",
@@ -618,6 +685,7 @@ pub(crate) async fn wordpress_maintenance_handler(
     let enabled = payload.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
     match wordpress::set_maintenance(&site_dir, enabled) {
         Ok(res) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_maintenance",
                 "site",
@@ -673,6 +741,7 @@ pub(crate) async fn wordpress_setup_handler(
 
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_setup",
                 "site",
@@ -705,6 +774,7 @@ pub(crate) async fn wordpress_clear_cache_handler(
     .await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_clear_cache",
                 "site",
@@ -1052,6 +1122,7 @@ pub(crate) async fn wordpress_import_database_handler(
                         )),
                         false,
                     );
+                    bg_state.invalidate_wp_cache(&bg_site_id);
                     bg_state.update_site_preset(&bg_site_id, "wordpress");
                     bg_state.touch_site_updated_at(&bg_site_id);
                     bg_state.record_event(
@@ -1183,6 +1254,7 @@ pub(crate) async fn wordpress_import_database_handler(
 
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.update_site_preset(&site.id, "wordpress");
             state.touch_site_updated_at(&site.id);
             let _ = state.start_site(&site.id);
@@ -1269,6 +1341,7 @@ pub(crate) async fn wordpress_reset_admin_password_handler(
     .await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_reset_password",
                 "site",
@@ -1297,6 +1370,7 @@ pub(crate) async fn wordpress_optimize_db_handler(
     let res = tokio::task::spawn_blocking(move || wordpress::optimize_wp_db(&site_dir, mdb_port)).await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_optimize_db",
                 "site",
@@ -1343,6 +1417,7 @@ pub(crate) async fn wordpress_plugin_action_handler(
     .await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_plugin_action",
                 "site",
@@ -1389,6 +1464,7 @@ pub(crate) async fn wordpress_theme_action_handler(
     .await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_theme_action",
                 "site",
@@ -1424,6 +1500,7 @@ pub(crate) async fn wordpress_harden_handler(
     let dom = site.domain.clone();
     match wordpress::apply_wp_hardening(&state, &site_dir, &dom, &fixes) {
         Ok(results) => {
+            state.invalidate_wp_cache(&site.id);
             let applied_cnt = results.iter().filter(|r| r["applied"] == true).count();
             state.record_event(
                 "wp_harden",
@@ -1516,6 +1593,7 @@ pub(crate) async fn wordpress_update_handler(
     .await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_update",
                 "site",
@@ -1555,6 +1633,7 @@ pub(crate) async fn wordpress_update_safe_handler(
     .await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_smart_update",
                 "site",
@@ -1610,13 +1689,16 @@ pub(crate) async fn wordpress_bulk_update_handler(
         })
         .await;
         match outcome {
-            Ok(Ok(val)) => results.push(serde_json::json!({
-                "site_id": site.id,
-                "domain": site.domain,
-                "ok": true,
-                "updated": val["updated"],
-                "message": val["message"],
-            })),
+            Ok(Ok(val)) => {
+                state.invalidate_wp_cache(&site.id);
+                results.push(serde_json::json!({
+                    "site_id": site.id,
+                    "domain": site.domain,
+                    "ok": true,
+                    "updated": val["updated"],
+                    "message": val["message"],
+                }));
+            }
             Ok(Err(e)) => results.push(serde_json::json!({
                 "site_id": site.id,
                 "domain": site.domain,
@@ -1674,6 +1756,7 @@ pub(crate) async fn wordpress_cli_handler(
         })
     })
     .await;
+    state.invalidate_wp_cache(&site.id);
     state.record_event(
         "wp_cli",
         "site",
@@ -1694,28 +1777,44 @@ pub(crate) fn desktop_site_base_url(state: &AppState, site: &state::LocalSite) -
 }
 
 pub(crate) async fn wordpress_scan_all_handler(State(state): State<Arc<AppState>>) -> Response {
+    let sites = state.list_sites();
+    let sem = Arc::new(tokio::sync::Semaphore::new(6));
+    let mut join_set = tokio::task::JoinSet::new();
+
+    for site in sites {
+        let site_dir = state.site_dir(&site);
+        let dom = site.domain.clone();
+        let php_ver = site.php_version.clone();
+        let sem_c = sem.clone();
+        join_set.spawn(async move {
+            let Ok(_permit) = sem_c.acquire_owned().await else {
+                return None;
+            };
+            tokio::task::spawn_blocking(move || {
+                if !wordpress::is_wp_installed(&site_dir) {
+                    return None;
+                }
+                wordpress::with_site_php_version(Some(&php_ver), || {
+                    wordpress::scan_wp_vulnerabilities(&site_dir, &dom).ok()
+                })
+            })
+            .await
+            .ok()
+            .flatten()
+        });
+    }
+
     let mut scanned = 0usize;
     let mut total_vulns = 0u64;
     let mut critical_count = 0u64;
-    for site in state.list_sites() {
-        let site_dir = state.site_dir(&site);
-        if !wordpress::is_wp_installed(&site_dir) {
-            continue;
-        }
-        let dom = site.domain.clone();
-        let php_ver = site.php_version.clone();
-        if let Ok(Ok(val)) = tokio::task::spawn_blocking(move || {
-            wordpress::with_site_php_version(Some(&php_ver), || {
-                wordpress::scan_wp_vulnerabilities(&site_dir, &dom)
-            })
-        })
-        .await
-        {
+    while let Some(res) = join_set.join_next().await {
+        if let Ok(Some(val)) = res {
             scanned += 1;
             total_vulns += val["total_vulns"].as_u64().unwrap_or(0);
             critical_count += val["critical_count"].as_u64().unwrap_or(0);
         }
     }
+
     Json(serde_json::json!({
         "scanned": scanned,
         "total_vulns": total_vulns,
@@ -1747,6 +1846,7 @@ pub(crate) async fn wordpress_search_replace_handler(
     match res {
         Ok(Ok(val)) => {
             if !dry_run {
+                state.invalidate_wp_cache(&site.id);
                 state.record_event(
                     "wp_search_replace",
                     "site",
@@ -1783,6 +1883,7 @@ pub(crate) async fn wordpress_mitigate_vulns_handler(
     .await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_mitigate_vulns",
                 "site",
@@ -1821,6 +1922,7 @@ pub(crate) async fn wordpress_change_db_password_handler(
     .await;
     match res {
         Ok(Ok(val)) => {
+            state.invalidate_wp_cache(&site.id);
             state.record_event(
                 "wp_change_db_password",
                 "site",
@@ -2076,5 +2178,157 @@ pub(crate) async fn wordpress_wporg_versions_handler(Query(query): Query<Desktop
         "versions": versions,
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn test_wp_snapshot_cache_refresh_invalidation_and_sites_inline_history() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_wp_routes_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites")));
+        let site = state.create_site("wpfast.test", Some("8.3")).unwrap();
+        let site_dir = state.site_dir(&site);
+
+        let req = wordpress::InstallWpRequest {
+            admin_user: Some("admin".to_string()),
+            admin_pass: Some("StrongPass123!".to_string()),
+            admin_email: Some("admin@wpfast.test".to_string()),
+            title: Some("WP Fast".to_string()),
+            url: Some("http://wpfast.test".to_string()),
+            db_engine: Some("sqlite".to_string()),
+            db_port: None,
+            php_version: None,
+        };
+        wordpress::install_site_wordpress(&site_dir, "wpfast.test", &req).unwrap();
+        state.update_site_preset(&site.id, "wordpress");
+        wordpress::apply_wp_hardening(
+            &state,
+            &site_dir,
+            "wpfast.test",
+            &["disable-file-editing".to_string()],
+        )
+        .unwrap();
+
+        let app = build_api_router(state.clone());
+
+        // 1. /wordpress/sites includes inline hardening_history matching /hardening-history
+        let sites_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/wordpress/sites")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sites_res.status(), StatusCode::OK);
+        let sites_json: Vec<serde_json::Value> =
+            serde_json::from_slice(&to_bytes(sites_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(sites_json.len(), 1);
+        assert_eq!(sites_json[0]["site_id"], site.id);
+        assert_eq!(sites_json[0]["update_available"], false);
+        let hist = sites_json[0]["hardening_history"].as_array().unwrap();
+        assert!(!hist.is_empty());
+        assert_eq!(hist[0]["check_name"], "disable-file-editing");
+
+        // 2. Concurrent cold snapshot requests populate cache once and return exact shapes
+        let (p_res, t_res, d_res, f_res) = tokio::join!(
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/wordpress/plugins", site.id))
+                    .body(Body::empty())
+                    .unwrap()
+            ),
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/wordpress/themes", site.id))
+                    .body(Body::empty())
+                    .unwrap()
+            ),
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/wordpress/db-info", site.id))
+                    .body(Body::empty())
+                    .unwrap()
+            ),
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/wordpress/features-status", site.id))
+                    .body(Body::empty())
+                    .unwrap()
+            ),
+        );
+        assert_eq!(p_res.unwrap().status(), StatusCode::OK);
+        assert_eq!(t_res.unwrap().status(), StatusCode::OK);
+        let db_body = to_bytes(d_res.unwrap().into_body(), usize::MAX).await.unwrap();
+        let db_json: serde_json::Value = serde_json::from_slice(&db_body).unwrap();
+        assert_eq!(db_json["db_engine"], "sqlite");
+        let feat_body = to_bytes(f_res.unwrap().into_body(), usize::MAX).await.unwrap();
+        let feat_json: serde_json::Value = serde_json::from_slice(&feat_body).unwrap();
+        assert_eq!(feat_json["site_title"], "WP Fast");
+        assert!(state.get_cached_wp_snapshot(&site.id).is_some());
+
+        // 3. Cached hit reflects sentinel until ?refresh=1 bypasses or mutating handler invalidates
+        let mut poisoned_snap = state.get_cached_wp_snapshot(&site.id).unwrap();
+        poisoned_snap.features_status["site_title"] = serde_json::json!("From Cache");
+        state.insert_cached_wp_snapshot(&site.id, poisoned_snap);
+
+        let cached_feat = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/wordpress/features-status", site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let cached_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(cached_feat.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(cached_json["site_title"], "From Cache");
+
+        let refreshed_feat = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/wordpress/features-status?refresh=1", site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let refreshed_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(refreshed_feat.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(refreshed_json["site_title"], "WP Fast");
+
+        // 4. Mutating endpoint invalidates snapshot cache
+        let maint_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sites/{}/wordpress/maintenance", site.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(maint_res.status(), StatusCode::OK);
+        assert!(state.get_cached_wp_snapshot(&site.id).is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
