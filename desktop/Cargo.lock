@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "dockpanel-app"
-version = "2.272.0"
+version = "2.273.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -741,7 +741,7 @@ dependencies = [
 
 [[package]]
 name = "dockpanel-cli"
-version = "2.272.0"
+version = "2.273.0"
 dependencies = [
  "dockpanel-runtime",
  "reqwest",
@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "dockpanel-host-helper"
-version = "2.272.0"
+version = "2.273.0"
 dependencies = [
  "dockpanel-runtime",
  "serde",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "dockpanel-runtime"
-version = "2.272.0"
+version = "2.273.0"
 dependencies = [
  "chrono",
  "serde",
