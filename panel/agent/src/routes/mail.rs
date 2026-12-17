@@ -2922,9 +2922,10 @@ fn build_sender_login_map(body: &SyncRequest) -> String {
 /// an smtpd restriction is opened when smtpd initialises: if the `.db` is
 /// missing or stale, smtpd exits fatal and master throttles it — a total outage
 /// on 25 and 587, not a per-message deferral. So the map is written and
-/// postmapped first, its exit status is CHECKED — the four other `postmap` call
-/// sites in this file discard theirs — and the keys are written only if that
-/// succeeded. A failure here leaves the box exactly as it was: unprotected, and
+/// postmapped first, its exit status is CHECKED — only the three remaining
+/// legacy `postmap` call sites (install x2 and relay `sasl_passwd`) discard
+/// theirs — and the keys are written only if that succeeded. A failure here
+/// leaves the box exactly as it was: unprotected, and
 /// still carrying mail. For a control being added underneath a running system
 /// that is the correct direction to fail, and it is the reason this is not
 /// simply two more lines in the config block.

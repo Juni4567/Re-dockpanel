@@ -253,19 +253,22 @@ else
   bad "the postmap result is not checked — the restriction can be armed against a map Postfix cannot open"
 fi
 
-# The four pre-existing postmap calls deliberately discard their status; the new
-# one must not be allowed to join them. Count the discarding form so a future
-# edit that relaxes this arm's subject is visible.
-# FIVE legacy call sites discard their status — install x2 (the two virtual
-# maps), sync x2 (the same pair), and the relay's sasl_passwd. The sender-login
-# map must never join them, so pin the number rather than the absence: a sixth
-# discarding call is either this map losing its check or a new map arriving
-# without one, and both deserve a red.
+# THREE remaining legacy call sites discard their status — install x2 (the two
+# virtual maps) and the relay's sasl_passwd (`sync_config`'s two virtual map
+# calls now check exit status via `run_checked_command` and fail sync with 500).
+# The sender-login map must never join the discarding sites, so pin the exact
+# count rather than absence: any increase is either this map losing its check
+# or a new map arriving without one, and both deserve a red.
 discarded=$(occurrences "$AGENT_PROD" 'let _ = safe_command("postmap")')
-if [ "$discarded" -eq 5 ]; then
-  ok "exactly the five legacy postmap calls discard their status ($discarded)"
+if [ "$discarded" -eq 3 ]; then
+  ok "exactly the three remaining legacy postmap calls discard their status ($discarded)"
 else
-  bad "expected 5 status-discarding postmap calls, found $discarded — the sender-login map may have become one of them"
+  bad "expected 3 status-discarding postmap calls, found $discarded — the sender-login map or sync_config may have lost its check"
+fi
+if [ -n "$_sync" ] && has "$_sync" 'run_checked_command("postmap"'; then
+  ok "sync_config checks postmap via run_checked_command"
+else
+  bad "sync_config no longer checks postmap via run_checked_command"
 fi
 
 # The early return is the fail-safe. Without it a failed hash still arms the key.
