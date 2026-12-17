@@ -48,6 +48,9 @@ struct DeployRequest {
     /// behavior). When Some(non-empty), only the listed indices are passed
     /// through via Docker's device_ids field. Ignored when gpu_enabled=false.
     gpu_indices: Option<Vec<u32>>,
+    /// Optional image tag override (`[A-Za-z0-9._-]{1,128}`).
+    #[serde(default)]
+    image_tag: Option<String>,
 }
 
 /// Reject the request unless `container_id` names a dockpanel-managed container. WRITE-scope parity
@@ -88,6 +91,16 @@ async fn deploy(
         }
     }
 
+    if let Some(ref tag) = body.image_tag {
+        let trimmed = tag.trim();
+        if !trimmed.is_empty() && !docker_apps::is_valid_image_tag(trimmed) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "Invalid image tag format" })),
+            ));
+        }
+    }
+
     // Decide the TLS shape BEFORE the container exists: a request that names a
     // mode it cannot honour is refused with nothing deployed, rather than
     // answered with a running container and a warning.
@@ -100,7 +113,19 @@ async fn deploy(
     .map_err(|e| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))))?;
 
     let result =
-        docker_apps::deploy_app(&body.template_id, &body.name, body.port, body.env, body.domain.as_deref(), body.memory_mb, body.cpu_percent, body.user_id.as_deref(), body.gpu_enabled, body.gpu_indices.clone())
+        docker_apps::deploy_app(
+            &body.template_id,
+            &body.name,
+            body.port,
+            body.env,
+            body.domain.as_deref(),
+            body.memory_mb,
+            body.cpu_percent,
+            body.user_id.as_deref(),
+            body.gpu_enabled,
+            body.gpu_indices.clone(),
+            body.image_tag.as_deref(),
+        )
             .await
             .map_err(|e| {
                 (

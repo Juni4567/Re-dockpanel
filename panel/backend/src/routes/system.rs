@@ -975,8 +975,37 @@ pub async fn install_nodejs(
     State(state): State<AppState>,
     AdminUser(claims): AdminUser,
     ServerScope(_server_id, agent): ServerScope,
+    body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    install_service_with_log(&state, agent, claims.sub, &claims.email, "Node.js", "/services/install/nodejs", None).await
+    let stream = if body.is_empty() {
+        "22".to_string()
+    } else {
+        let parsed: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|_| err(StatusCode::BAD_REQUEST, "Invalid JSON body"))?;
+        parsed
+            .get("version")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("22")
+            .to_string()
+    };
+    if !matches!(stream.as_str(), "20" | "22" | "24") {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid Node.js LTS stream (allowed: 20, 22, 24)",
+        ));
+    }
+    install_service_with_log(
+        &state,
+        agent,
+        claims.sub,
+        &claims.email,
+        &format!("Node.js {stream}.x LTS"),
+        "/services/install/nodejs",
+        Some(serde_json::json!({ "version": stream })),
+    )
+    .await
 }
 
 pub async fn install_composer(
@@ -1001,6 +1030,62 @@ pub async fn install_cloudflared(
     ServerScope(_server_id, agent): ServerScope,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     install_service_with_log(&state, agent, claims.sub, &claims.email, "Cloudflare Tunnel", "/services/install/cloudflared", None).await
+}
+
+pub async fn install_supervisor(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "Supervisor", "/services/install/supervisor", None).await
+}
+
+pub async fn install_ffmpeg(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "FFmpeg", "/services/install/ffmpeg", None).await
+}
+
+pub async fn install_postgresql(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "PostgreSQL", "/services/install/postgresql", None).await
+}
+
+pub async fn install_valkey(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "Valkey", "/services/install/valkey", None).await
+}
+
+pub async fn install_clamav(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "ClamAV", "/services/install/clamav", None).await
+}
+
+pub async fn install_lynis(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "Lynis", "/services/install/lynis", None).await
+}
+
+pub async fn install_crowdsec_bouncer(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "CrowdSec Firewall Bouncer", "/services/install/crowdsec-bouncer", None).await
 }
 
 // ── Service uninstallers (proxy to agent, async with SSE progress) ───────
@@ -1170,6 +1255,70 @@ pub async fn uninstall_cloudflared(
     ServerScope(_server_id, agent): ServerScope,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     install_service_with_log(&state, agent, claims.sub, &claims.email, "Cloudflare Tunnel (uninstall)", "/services/uninstall/cloudflared", None).await
+}
+
+pub async fn uninstall_sshpass(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "sshpass (uninstall)", "/services/uninstall/sshpass", None).await
+}
+
+pub async fn uninstall_supervisor(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "Supervisor (uninstall)", "/services/uninstall/supervisor", None).await
+}
+
+pub async fn uninstall_ffmpeg(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "FFmpeg (uninstall)", "/services/uninstall/ffmpeg", None).await
+}
+
+pub async fn uninstall_postgresql(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "PostgreSQL (uninstall)", "/services/uninstall/postgresql", None).await
+}
+
+pub async fn uninstall_valkey(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "Valkey (uninstall)", "/services/uninstall/valkey", None).await
+}
+
+pub async fn uninstall_clamav(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "ClamAV (uninstall)", "/services/uninstall/clamav", None).await
+}
+
+pub async fn uninstall_lynis(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "Lynis (uninstall)", "/services/uninstall/lynis", None).await
+}
+
+pub async fn uninstall_crowdsec_bouncer(
+    State(state): State<AppState>,
+    AdminUser(claims): AdminUser,
+    ServerScope(_server_id, agent): ServerScope,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    install_service_with_log(&state, agent, claims.sub, &claims.email, "CrowdSec Firewall Bouncer (uninstall)", "/services/uninstall/crowdsec-bouncer", None).await
 }
 
 /// POST /api/traefik/install — Install Traefik reverse proxy.

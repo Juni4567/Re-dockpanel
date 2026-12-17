@@ -54,6 +54,31 @@ pub struct DeployRequest {
     pub cpu_percent: Option<u64>,
     #[serde(default)]
     pub gpu_enabled: bool,
+    #[serde(default)]
+    pub image_tag: Option<String>,
+}
+
+fn is_valid_image_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn apply_image_tag(base_image: &str, tag: Option<&str>) -> String {
+    let Some(t) = tag.map(str::trim).filter(|t| !t.is_empty()) else {
+        return base_image.to_string();
+    };
+    let without_digest = base_image.split('@').next().unwrap_or(base_image);
+    let last_slash = without_digest.rfind('/');
+    let repo = match without_digest.rfind(':') {
+        Some(colon_idx) if last_slash.map_or(true, |slash_idx| colon_idx > slash_idx) => {
+            &without_digest[..colon_idx]
+        }
+        _ => without_digest,
+    };
+    format!("{repo}:{t}")
 }
 
 /// GET /api/apps/templates — List available app templates.
@@ -156,6 +181,17 @@ pub async fn deploy(
     if body.port == 0 {
         return Err(err(StatusCode::BAD_REQUEST, "Port must be between 1 and 65535"));
     }
+
+    let normalized_tag = match body.image_tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if is_valid_image_tag(t) => Some(t.to_string()),
+        Some(_) => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Invalid image_tag (expected 1-128 chars matching [A-Za-z0-9._-])",
+            ));
+        }
+        None => None,
+    };
 
     // Validate env vars: max 50 vars, max 4KB per value
     if let Some(ref env) = body.env {
@@ -266,7 +302,8 @@ pub async fn deploy(
                         &agent,
                         &body.template_id,
                     )
-                    .await;
+                    .await
+                    .map(|img| apply_image_tag(&img, normalized_tag.as_deref()));
                     match image {
                         Some(img) if image_allowed_by(allowed, &img) => {}
                         Some(img) => {
@@ -320,8 +357,17 @@ pub async fn deploy(
 
     // Image scan deploy gate (no-op unless admin opted in via Settings).
     // Scoped to the server being deployed TO — the scan that decides has to be
-    // a scan of the machine that will run the image.
-    crate::routes::image_scans::preflight_gate(&state.db, server_id, &agent, &body.template_id).await?;
+    // a scan of the machine that will run the image. When an explicit image_tag
+    // is given, gate on the exact effective image reference rather than the
+    // template default.
+    if let Some(ref tag) = normalized_tag {
+        if let Some(base_img) = crate::routes::image_scans::resolve_template_image(&agent, &body.template_id).await {
+            let effective_img = apply_image_tag(&base_img, Some(tag.as_str()));
+            crate::routes::image_scans::preflight_gate_image(&state.db, server_id, &agent, &effective_img).await?;
+        }
+    } else {
+        crate::routes::image_scans::preflight_gate(&state.db, server_id, &agent, &body.template_id).await?;
+    }
 
     // Pass user_id to agent for labeling
     let user_id_for_agent = claims.sub.to_string();
@@ -454,6 +500,9 @@ pub async fn deploy(
     }
     if use_traefik {
         agent_body["use_traefik"] = serde_json::json!(true);
+    }
+    if let Some(ref tag) = normalized_tag {
+        agent_body["image_tag"] = serde_json::json!(tag);
     }
 
     // Spawn background deploy task
@@ -609,7 +658,7 @@ pub async fn deploy(
         // Step 2: Pull image + deploy container (+ proxy + SSL handled by agent)
         emit("pull", "Pulling Docker image", "in_progress", None);
 
-        match agent.post("/apps/deploy", Some(agent_body)).await {
+        match agent.post_long("/apps/deploy", Some(agent_body), 300).await {
             Ok(result) => {
                 emit("pull", "Pulling Docker image", "done", None);
                 emit("start", "Starting container", "done", None);
@@ -874,21 +923,28 @@ async fn gather_app_facts(
     // check permanently inert — it was, until a fresh box showed a duplicate name
     // reported as available. Strip the prefix so both the comparison and the
     // "taken by" sentence speak the user's names.
-    if let Ok(apps) = agent.get("/apps").await {
-        if let Some(arr) = apps.as_array() {
-            for app in arr {
-                if let Some(raw) = app.get("name").and_then(|v| v.as_str()) {
-                    let name = raw.strip_prefix(CONTAINER_NAME_PREFIX).unwrap_or(raw);
-                    facts.taken_names.push(name.to_string());
-                    if let Some(p) = app.get("port").and_then(|v| v.as_u64()) {
-                        facts.used_ports.push(PortHolder {
-                            port: p as u16,
-                            description: format!("the app `{name}`"),
-                        });
+    match agent.get("/apps").await {
+        Ok(apps) => {
+            facts.docker_reachable = Some(true);
+            if let Some(arr) = apps.as_array() {
+                for app in arr {
+                    if let Some(raw) = app.get("name").and_then(|v| v.as_str()) {
+                        let name = raw.strip_prefix(CONTAINER_NAME_PREFIX).unwrap_or(raw);
+                        facts.taken_names.push(name.to_string());
+                        if let Some(p) = app.get("port").and_then(|v| v.as_u64()) {
+                            facts.used_ports.push(PortHolder {
+                                port: p as u16,
+                                description: format!("the app `{name}`"),
+                            });
+                        }
                     }
                 }
             }
         }
+        Err(crate::services::agent::AgentError::Status(_, _)) => {
+            facts.docker_reachable = Some(false);
+        }
+        Err(_) => {}
     }
 
     // Sites that proxy to a local port hold one too — but only on the host these
@@ -917,6 +973,7 @@ async fn gather_app_facts(
     if let Ok(info) = agent.get("/system/info").await {
         facts.mem_total_mb = info.get("mem_total_mb").and_then(|v| v.as_u64());
         facts.mem_used_mb = info.get("mem_used_mb").and_then(|v| v.as_u64());
+        facts.disk_free_mb = info.get("disk_free_mb").and_then(|v| v.as_u64());
     }
 
     // The host's own verdict on the port. An agent older than v2.29.0 has no

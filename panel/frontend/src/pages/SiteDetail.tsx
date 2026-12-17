@@ -3567,20 +3567,27 @@ export default function SiteDetail() {
                     return (
                       <span key={ext} className="inline-flex items-center gap-1 px-2 py-0.5 bg-rust-500/10 text-rust-400 rounded text-xs font-mono">
                         {ext}
-                        {desktop && !isCoreBuiltin && (
+                        {(desktop || user?.role === "admin") && !isCoreBuiltin && (
                           <button
                             type="button"
-                            title={`Disable ${ext}`}
-                            aria-label={`Disable ${ext}`}
+                            title={desktop ? `Disable ${ext}` : `Uninstall ${ext}`}
+                            aria-label={desktop ? `Disable ${ext}` : `Uninstall ${ext}`}
                             disabled={installingExt === ext}
                             onClick={async () => {
                               setInstallingExt(ext);
                               setExtMessage("");
                               try {
-                                await api.post("/php/extensions/disable", { version: site?.php_version, extension: ext });
+                                await api.post(
+                                  desktop ? "/php/extensions/disable" : "/php/extensions/uninstall",
+                                  { version: site?.php_version, extension: ext }
+                                );
                                 loadPhpExtensions();
                               } catch (e) {
-                                setExtMessage(e instanceof Error ? e.message : `Could not disable ${ext}`);
+                                setExtMessage(
+                                  e instanceof Error
+                                    ? e.message
+                                    : `Could not ${desktop ? "disable" : "uninstall"} ${ext}`
+                                );
                               } finally {
                                 setInstallingExt(null);
                               }

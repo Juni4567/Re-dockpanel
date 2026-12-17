@@ -121,6 +121,45 @@ A container whose limit exceeds what the box can supply does not fail at deploy 
 | Warns | **Less free memory than this app is allowed** — This app is allowed 1024 MB but only 700 MB of the server's 2048 MB is free right now. It will still start; if it actually uses its full limit, the kernel will have to reclaim memory from something else. | Usually nothing — over-committing memory is normal. Worth a second look if the box is already swapping. |
 | OK | **Enough memory** — 1100 MB free, 512 MB requested. | Nothing. |
 
+### Is the Docker daemon reachable on this server?
+
+`apps.docker_daemon`
+
+Every Docker app deploy pulls an image and starts a container on the host daemon. When the daemon is stopped or not installed, the form stays submittable until deploy fails with a daemon connection error.
+
+**When it blocks, and when it only warns.** Blocking when the daemon is known to be unreachable, because no container can start. Unknown — never a refusal — when this server could not be asked.
+
+**Where you see it**
+
+- The Docker app deploy dialog, above the Deploy button
+- `POST /api/apps/deploy`, which refuses with 412 by calling this same check
+
+| | What DockPanel says | What to do |
+|---|---|---|
+| Not checked | **Couldn't check Docker daemon** — DockPanel couldn't verify whether the Docker daemon is running on this server, so deployment will be attempted as-is. | Nothing — a check that cannot run must never turn into a refusal. If the deploy fails with a connection error, check that Docker is running. |
+| **Blocks** | **Docker daemon is not reachable** — The Docker daemon on this server did not respond when DockPanel checked running containers, so a new container cannot be pulled or started. | Install or start the Docker daemon on this server (`systemctl start docker`), then recheck. |
+| OK | **Docker daemon is running** — The Docker daemon on this server responded. | Nothing. |
+
+### Does this server have enough free disk space?
+
+`apps.disk_headroom`
+
+Pulling container images and storing writable layers can fill a tight root filesystem. Less than 2 GB is risky, and less than 512 MB leaves no room to unpack a base image cleanly.
+
+**When it blocks, and when it only warns.** Blocking below 512 MB free on `/`, warning between 512 MB and 2048 MB. Unknown when disk headroom could not be read.
+
+**Where you see it**
+
+- The Docker app deploy dialog, above the Deploy button
+- `POST /api/apps/deploy`, which refuses with 412 when free space is under 512 MB
+
+| | What DockPanel says | What to do |
+|---|---|---|
+| Not checked | **Disk space not checked** — Available disk space on this server couldn't be read. | Nothing. |
+| **Blocks** | **Less than 512 MB disk space free** — Only 320 MB is free on `/`. At least 512 MB of free space is required to pull an image and start a container without exhausting the root filesystem. | Free up disk space or prune unused Docker images (`Apps → Images → Prune`) before deploying. |
+| Warns | **Low disk space (1200 MB free)** — Only 1200 MB is free on `/`. Container images and logs can quickly exhaust less than 2 GB of free space. | Consider freeing disk space or pruning unused Docker images before deploying. |
+| OK | **Enough disk space** — 24500 MB free on `/`. | Nothing. |
+
 ## Mail
 
 ### Does this domain have a DKIM signing key?

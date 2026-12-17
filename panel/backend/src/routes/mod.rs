@@ -1564,6 +1564,7 @@ pub fn router() -> Router<AppState> {
         // PHP Extensions Manager
         .route("/api/php/extensions/{version}", get(sites::php_extensions))
         .route("/api/php/extensions/install", post(sites::install_php_extension))
+        .route("/api/php/extensions/uninstall", post(sites::uninstall_php_extension))
         // Agent endpoints — Bearer token from the servers table, never a cookie
         // or a user JWT. This comment used to say exactly that while
         // /api/agent/version demanded `AuthUser`, a credential an agent cannot
@@ -1740,6 +1741,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/services/install/sshpass", post(system::install_sshpass))
         .route("/api/services/install/waf", post(system::install_waf))
         .route("/api/services/install/cloudflared", post(system::install_cloudflared))
+        .route("/api/services/install/supervisor", post(system::install_supervisor))
+        .route("/api/services/install/ffmpeg", post(system::install_ffmpeg))
+        .route("/api/services/install/postgresql", post(system::install_postgresql))
+        .route("/api/services/install/valkey", post(system::install_valkey))
+        .route("/api/services/install/clamav", post(system::install_clamav))
+        .route("/api/services/install/lynis", post(system::install_lynis))
+        .route("/api/services/install/crowdsec-bouncer", post(system::install_crowdsec_bouncer))
         .route("/api/services/install/{install_id}/log", get(system::install_log))
         // Service uninstallers
         .route("/api/services/uninstall/php", post(system::uninstall_php))
@@ -1750,8 +1758,16 @@ pub fn router() -> Router<AppState> {
         .route("/api/services/uninstall/redis", post(system::uninstall_redis))
         .route("/api/services/uninstall/nodejs", post(system::uninstall_nodejs))
         .route("/api/services/uninstall/composer", post(system::uninstall_composer))
+        .route("/api/services/uninstall/sshpass", post(system::uninstall_sshpass))
         .route("/api/services/uninstall/waf", post(system::uninstall_waf))
         .route("/api/services/uninstall/cloudflared", post(system::uninstall_cloudflared))
+        .route("/api/services/uninstall/supervisor", post(system::uninstall_supervisor))
+        .route("/api/services/uninstall/ffmpeg", post(system::uninstall_ffmpeg))
+        .route("/api/services/uninstall/postgresql", post(system::uninstall_postgresql))
+        .route("/api/services/uninstall/valkey", post(system::uninstall_valkey))
+        .route("/api/services/uninstall/clamav", post(system::uninstall_clamav))
+        .route("/api/services/uninstall/lynis", post(system::uninstall_lynis))
+        .route("/api/services/uninstall/crowdsec-bouncer", post(system::uninstall_crowdsec_bouncer))
         // Mail
         .route("/api/mail/status", get(mail::mail_status))
         .route("/api/mail/install", post(mail::mail_install))

@@ -180,7 +180,7 @@ export default function Extensions({ embedded = false }: { embedded?: boolean })
         <div className="page-header">
           <div>
             <h1 className="page-header-title">Extensions</h1>
-            <p className="page-header-subtitle">Webhook-based integrations that receive DockPanel events</p>
+            <p className="page-header-subtitle">Outbound webhook & scoped API-key event integrations</p>
           </div>
           {addButton}
         </div>
@@ -190,7 +190,7 @@ export default function Extensions({ embedded = false }: { embedded?: boolean })
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-dark-50">Extensions</h2>
-              <p className="text-xs text-dark-300 mt-0.5">Webhook-based integrations that receive DockPanel events</p>
+              <p className="text-xs text-dark-300 mt-0.5">Outbound webhook & scoped API-key event integrations</p>
             </div>
             {addButton}
           </div>

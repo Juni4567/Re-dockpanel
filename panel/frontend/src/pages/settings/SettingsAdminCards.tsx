@@ -40,6 +40,7 @@ export function ServiceInstallers({ pdnsApiUrl, setPdnsApiUrl, pdnsApiKey, setPd
   useEffect(refreshStatus, []);
 
   const [pdnsBackend, setPdnsBackend] = useState<"sqlite" | "pgsql">("sqlite");
+  const [nodeStream, setNodeStream] = useState<"20" | "22" | "24">("22");
 
   const install = async (service: string, _label: string, body?: Record<string, unknown>) => {
     setInstalling(service);
@@ -96,6 +97,13 @@ export function ServiceInstallers({ pdnsApiUrl, setPdnsApiUrl, pdnsApiKey, setPd
     { id: "waf", label: "WAF (ModSecurity)", desc: "Web Application Firewall with OWASP CRS — blocks SQL injection, XSS, and OWASP Top 10", field: "waf", checkInstalled: (s: ServiceStatus) => s?.waf?.installed, checkRunning: () => null, extra: () => null },
     { id: "cloudflared", label: "Cloudflare Tunnel", desc: "Expose sites without port forwarding — zero-trust access via Cloudflare's network", field: "cloudflared", checkInstalled: (s: ServiceStatus) => s?.cloudflared?.installed, checkRunning: (s: ServiceStatus) => s?.cloudflared?.running, extra: () => null },
     { id: "sshpass", label: "sshpass", desc: "Required for password-authenticated SFTP backup destinations — not needed for SSH-key or S3 destinations", field: "sshpass", checkInstalled: (s: ServiceStatus) => s?.sshpass?.installed, checkRunning: () => null, extra: () => null },
+    { id: "supervisor", label: "Supervisor", desc: "Process control daemon for managing background queue workers and long-running scripts", field: "supervisor", checkInstalled: (s: ServiceStatus) => s?.supervisor?.installed, checkRunning: (s: ServiceStatus) => s?.supervisor?.running, extra: () => null },
+    { id: "ffmpeg", label: "FFmpeg", desc: "Audio and video transcoding toolkit for media pipelines and thumbnails", field: "ffmpeg", checkInstalled: (s: ServiceStatus) => s?.ffmpeg?.installed, checkRunning: () => null, extra: () => null },
+    { id: "postgresql", label: "PostgreSQL", desc: "Native host PostgreSQL database server and psql client", field: "postgresql", checkInstalled: (s: ServiceStatus) => s?.postgresql?.installed, checkRunning: (s: ServiceStatus) => s?.postgresql?.running, extra: () => null },
+    { id: "valkey", label: "Valkey", desc: "Open-source Redis-compatible in-memory key-value store", field: "valkey", checkInstalled: (s: ServiceStatus) => s?.valkey?.installed, checkRunning: (s: ServiceStatus) => s?.valkey?.running, extra: () => null },
+    { id: "clamav", label: "ClamAV", desc: "Open-source antivirus engine and signature scanner for host malware checks", field: "clamav", checkInstalled: (s: ServiceStatus) => s?.clamav?.installed, checkRunning: (s: ServiceStatus) => s?.clamav?.running, extra: () => null },
+    { id: "lynis", label: "Lynis", desc: "Host security auditing and compliance hardening scanner", field: "lynis", checkInstalled: (s: ServiceStatus) => s?.lynis?.installed, checkRunning: () => null, extra: () => null },
+    { id: "crowdsec-bouncer", label: "CrowdSec Bouncer", desc: "Firewall bouncer enforcing CrowdSec blocklists (requires CrowdSec installed)", field: "crowdsec_bouncer", checkInstalled: (s: ServiceStatus) => s?.crowdsec_bouncer?.installed, checkRunning: (s: ServiceStatus) => s?.crowdsec_bouncer?.running, extra: () => null },
   ];
 
   return (
@@ -195,6 +203,21 @@ export function ServiceInstallers({ pdnsApiUrl, setPdnsApiUrl, pdnsApiKey, setPd
                       </div>
                     </div>
                   )}
+                  {svc.id === "nodejs" && !installed && (
+                    <div className="flex items-center gap-1.5 mt-2">
+                      <label htmlFor="dp-nodejs-stream" className="text-[10px] text-dark-400 uppercase tracking-wider">Stream</label>
+                      <select
+                        id="dp-nodejs-stream"
+                        value={nodeStream}
+                        onChange={(e) => setNodeStream(e.target.value as "20" | "22" | "24")}
+                        className="bg-dark-800 border border-dark-600 rounded-lg px-2 py-0.5 text-[10px] font-medium text-dark-100 focus:outline-none focus:border-accent-500"
+                      >
+                        <option value="20">Node 20 LTS</option>
+                        <option value="22">Node 22 LTS</option>
+                        <option value="24">Node 24 LTS</option>
+                      </select>
+                    </div>
+                  )}
                 </div>
                 {installed ? (
                   <div className="flex items-center gap-2 shrink-0 ml-3">
@@ -211,7 +234,15 @@ export function ServiceInstallers({ pdnsApiUrl, setPdnsApiUrl, pdnsApiKey, setPd
                   </div>
                 ) : (
                   <button
-                    onClick={() => install(svc.id, svc.label, svc.id === "powerdns" ? { backend: pdnsBackend } : undefined)}
+                    onClick={() => install(
+                      svc.id,
+                      svc.label,
+                      svc.id === "powerdns"
+                        ? { backend: pdnsBackend }
+                        : svc.id === "nodejs"
+                          ? { version: nodeStream }
+                          : undefined
+                    )}
                     disabled={installing !== null}
                     className="px-3 py-1.5 bg-rust-500 text-white rounded-lg text-xs font-medium hover:bg-rust-600 disabled:opacity-50 shrink-0 ml-3"
                   >

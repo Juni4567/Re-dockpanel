@@ -5,34 +5,73 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 use crate::safe_cmd::{safe_command, safe_command_unsandboxed};
 
 use super::AppState;
+
+static ACTIVE_PHP_OPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+struct PhpOpGuard(String);
+
+impl Drop for PhpOpGuard {
+    fn drop(&mut self) {
+        let map = ACTIVE_PHP_OPS.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut set = map.lock().unwrap_or_else(|e| e.into_inner());
+        set.remove(&self.0);
+    }
+}
+
+fn acquire_php_lock(version: &str) -> Result<PhpOpGuard, String> {
+    let map = ACTIVE_PHP_OPS.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut set = map.lock().unwrap_or_else(|e| e.into_inner());
+    if set.contains(version) {
+        return Err(format!("PHP {version} operation already in progress"));
+    }
+    set.insert(version.to_string());
+    Ok(PhpOpGuard(version.to_string()))
+}
 
 /// Baseline PHP versions (unioned with live package-repo discovery so newer
 /// releases like 8.6 / 9.0 appear automatically once published by ondrej/sury/remi).
 const ALLOWED_VERSIONS: &[&str] = &["8.1", "8.2", "8.3", "8.4", "8.5"];
 
-fn is_valid_php_minor_version(v: &str) -> bool {
-    let mut parts = v.trim().split('.');
-    match (
-        parts.next().and_then(|s| s.parse::<u32>().ok()),
-        parts.next().and_then(|s| s.parse::<u32>().ok()),
-        parts.next(),
-    ) {
-        (Some(maj), Some(min), None) => (7..=10).contains(&maj) && min <= 20,
+/// Validate a canonical PHP `major.minor` version (`7..=99`, `0..=99`, no leading zeros).
+pub(crate) fn is_valid_php_minor_version(v: &str) -> bool {
+    let v = v.trim();
+    let Some((maj_s, min_s)) = v.split_once('.') else {
+        return false;
+    };
+    if maj_s.is_empty()
+        || min_s.is_empty()
+        || !maj_s.bytes().all(|b| b.is_ascii_digit())
+        || !min_s.bytes().all(|b| b.is_ascii_digit())
+        || (maj_s.len() > 1 && maj_s.starts_with('0'))
+        || (min_s.len() > 1 && min_s.starts_with('0'))
+    {
+        return false;
+    }
+    match (maj_s.parse::<u32>(), min_s.parse::<u32>()) {
+        (Ok(maj), Ok(min)) => (7..=99).contains(&maj) && min <= 99,
         _ => false,
     }
 }
 
-/// Dynamically discover installable `phpX.Y-fpm` versions from local package repos,
-/// merged with `ALLOWED_VERSIONS` so newly released PHP branches are never gated
-/// behind a hardcoded panel list.
+/// Dynamically discover installable `phpX.Y-fpm` versions from local package repos
+/// (`apt-cache` and RHEL/dnf streams), merged with `ALLOWED_VERSIONS` baseline so newly
+/// released PHP branches appear automatically once published.
 async fn discover_php_versions() -> Vec<String> {
     let mut set: std::collections::BTreeSet<String> = ALLOWED_VERSIONS
         .iter()
         .map(|s| (*s).to_string())
         .collect();
+
+    for ver in crate::services::pkg::php_streams().await {
+        if is_valid_php_minor_version(&ver) {
+            set.insert(ver);
+        }
+    }
 
     if let Ok(out) = safe_command("apt-cache").args(["pkgnames", "php"]).output().await {
         if out.status.success() {
@@ -62,6 +101,12 @@ async fn discover_php_versions() -> Vec<String> {
     });
     list
 }
+
+/// Extra PHP extensions surfaced as quick-install recommendations without adding them to
+/// `COMMON_EXTENSIONS` (so baseline PHP installs remain lean).
+const RECOMMENDED_EXTENSIONS: &[&str] = &[
+    "swoole", "apcu", "memcached", "xdebug", "exif", "soap", "sodium", "gmp",
+];
 
 /// PHP extensions to install with each version — each is installed only if
 /// this apt source actually has a candidate for it. Newer PHP releases build
@@ -264,17 +309,27 @@ async fn install_version(
 ) -> Result<Json<InstallResponse>, (StatusCode, Json<InstallResponse>)> {
     let version = body.version.trim();
 
-    let discovered = discover_php_versions().await;
-    if !is_valid_php_minor_version(version) || !discovered.iter().any(|v| v == version) {
+    if !is_valid_php_minor_version(version) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(InstallResponse {
                 success: false,
-                message: format!("Invalid version. Available: {}", discovered.join(", ")),
+                message: "Invalid PHP version (expected major.minor e.g. 8.3)".to_string(),
                 version: version.to_string(),
             }),
         ));
     }
+
+    let _guard = acquire_php_lock(version).map_err(|msg| {
+        (
+            StatusCode::CONFLICT,
+            Json(InstallResponse {
+                success: false,
+                message: msg,
+                version: version.to_string(),
+            }),
+        )
+    })?;
 
     // Already installed — but that is not the question anyone is asking.
     //
@@ -499,8 +554,8 @@ fn php_api_err(status: StatusCode, msg: &str) -> PhpApiErr {
 
 /// GET /php/extensions/{version} — List installed PHP extensions.
 async fn list_extensions(Path(version): Path<String>) -> Result<Json<serde_json::Value>, PhpApiErr> {
-    if !ALLOWED_VERSIONS.contains(&version.as_str()) {
-        return Err(php_api_err(StatusCode::BAD_REQUEST, &format!("Invalid PHP version. Allowed: {}", ALLOWED_VERSIONS.join(", "))));
+    if !is_valid_php_minor_version(&version) {
+        return Err(php_api_err(StatusCode::BAD_REQUEST, "Invalid PHP version (expected major.minor e.g. 8.3)"));
     }
 
     // List all installed extensions using the version-specific PHP CLI binary
@@ -558,6 +613,7 @@ async fn list_extensions(Path(version): Path<String>) -> Result<Json<serde_json:
                 // dnf prints `php-gd.x86_64`; apt-cache prints a bare name.
                 let pkg = pkg.split('.').next().unwrap_or(pkg);
                 let ext = pkg.strip_prefix(prefix.as_str())?;
+                let ext = if rpm { ext.strip_prefix("pecl-").unwrap_or(ext) } else { ext };
                 if ext.is_empty() || ["common", "cli", "fpm", "dev", "dbg", "devel"].contains(&ext) {
                     return None;
                 }
@@ -565,19 +621,29 @@ async fn list_extensions(Path(version): Path<String>) -> Result<Json<serde_json:
             })
             .collect())
         .unwrap_or_default();
+    for rec in RECOMMENDED_EXTENSIONS {
+        if !available.iter().any(|a| a == rec) {
+            available.push((*rec).to_string());
+        }
+    }
     available.sort();
     available.dedup();
 
-    Ok(Json(serde_json::json!({ "installed": extensions, "available": available, "version": version })))
+    Ok(Json(serde_json::json!({
+        "installed": extensions,
+        "available": available,
+        "recommended": RECOMMENDED_EXTENSIONS,
+        "version": version,
+    })))
 }
 
 /// POST /php/extensions/install — Install a PHP extension.
 async fn install_extension(Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>, PhpApiErr> {
-    let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("8.3");
-    let extension = body.get("extension").and_then(|v| v.as_str()).unwrap_or("");
+    let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("8.3").trim();
+    let extension = body.get("extension").and_then(|v| v.as_str()).unwrap_or("").trim();
 
-    if !ALLOWED_VERSIONS.contains(&version) {
-        return Err(php_api_err(StatusCode::BAD_REQUEST, &format!("Invalid PHP version. Allowed: {}", ALLOWED_VERSIONS.join(", "))));
+    if !is_valid_php_minor_version(version) {
+        return Err(php_api_err(StatusCode::BAD_REQUEST, "Invalid PHP version (expected major.minor e.g. 8.3)"));
     }
 
     if extension.is_empty() || !extension.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
@@ -599,23 +665,60 @@ async fn install_extension(Json(body): Json<serde_json::Value>) -> Result<Json<s
     Ok(Json(serde_json::json!({ "ok": true, "package": package })))
 }
 
+/// POST /php/extensions/uninstall — Uninstall a PHP extension package and reload PHP-FPM.
+async fn uninstall_extension(Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>, PhpApiErr> {
+    let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let extension = body.get("extension").and_then(|v| v.as_str()).unwrap_or("").trim();
+
+    if !is_valid_php_minor_version(version) {
+        return Err(php_api_err(StatusCode::BAD_REQUEST, "Invalid PHP version (expected major.minor e.g. 8.3)"));
+    }
+
+    if extension.is_empty() || !extension.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(php_api_err(StatusCode::BAD_REQUEST, "Invalid extension name"));
+    }
+
+    let package = format!("php{version}-{extension}");
+    tracing::info!("Uninstalling PHP extension: {package}");
+
+    crate::services::pkg::remove(&[&package])
+        .await
+        .map_err(|e| php_api_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Uninstall failed: {e}")))?;
+
+    let unit = crate::services::pkg::service_name(&format!("php{version}-fpm")).await;
+    let _ = safe_command("systemctl").args(["restart", &unit]).output().await;
+
+    tracing::info!("PHP extension uninstalled: {package}");
+    Ok(Json(serde_json::json!({ "ok": true, "package": package })))
+}
+
 /// POST /php/uninstall — Remove a PHP version and all its extensions.
 async fn uninstall_version(
     Json(body): Json<InstallRequest>,
 ) -> Result<Json<InstallResponse>, (StatusCode, Json<InstallResponse>)> {
     let version = body.version.trim();
 
-    let discovered = discover_php_versions().await;
-    if !is_valid_php_minor_version(version) || !discovered.iter().any(|v| v == version) {
+    if !is_valid_php_minor_version(version) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(InstallResponse {
                 success: false,
-                message: format!("Invalid version. Available: {}", discovered.join(", ")),
+                message: "Invalid PHP version (expected major.minor e.g. 8.3)".to_string(),
                 version: version.to_string(),
             }),
         ));
     }
+
+    let _guard = acquire_php_lock(version).map_err(|msg| {
+        (
+            StatusCode::CONFLICT,
+            Json(InstallResponse {
+                success: false,
+                message: msg,
+                version: version.to_string(),
+            }),
+        )
+    })?;
 
     // Check if installed
     if !is_installed(version).await {
@@ -703,4 +806,31 @@ pub fn router() -> Router<AppState> {
         // PHP Extensions
         .route("/php/extensions/{version}", get(list_extensions))
         .route("/php/extensions/install", post(install_extension))
+        .route("/php/extensions/uninstall", post(uninstall_extension))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_service_install_lock_blocks_concurrent_and_releases() {
+        let g1 = acquire_php_lock("99.1").expect("first lock acquire succeeds");
+        assert!(acquire_php_lock("99.1").is_err(), "concurrent lock must block");
+        let g2 = acquire_php_lock("99.2").expect("different version does not collide");
+        drop(g1);
+        drop(g2);
+        let g3 = acquire_php_lock("99.1").expect("lock must release on drop");
+        drop(g3);
+    }
+
+    #[test]
+    fn test_is_valid_php_minor_version_bounds() {
+        for ok in ["7.4", "8.0", "8.3", "8.6", "9.0", "10.12", "99.99"] {
+            assert!(is_valid_php_minor_version(ok), "expected {ok} valid");
+        }
+        for bad in ["", "6.9", "100.0", "8.100", "08.3", "8.03", "8", "8.3.1", "8.3;id"] {
+            assert!(!is_valid_php_minor_version(bad), "expected {bad} invalid");
+        }
+    }
 }

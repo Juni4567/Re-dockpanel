@@ -1,6 +1,6 @@
 import { useServer } from "../context/ServerContext";
 import { useActionFeedback } from "../hooks/useActionFeedback";
-import { useState, useEffect, useRef, useCallback, type ReactNode } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
@@ -395,6 +395,9 @@ export default function Apps() {
     ? window.location.hostname
     : activeServer.ip_address;
   const [templates, setTemplates] = useState<AppTemplate[]>([]);
+  const [templateSearch, setTemplateSearch] = useState("");
+  const [templateCategory, setTemplateCategory] = useState("All");
+  const [imageTag, setImageTag] = useState("");
   const [apps, setApps] = useState<DeployedApp[]>([]);
   const [loading, setLoading] = useState(true);
   const [deploying, setDeploying] = useState(false);
@@ -732,11 +735,48 @@ export default function Apps() {
     api.get<StackInfo[]>("/stacks").then(setStacks).catch(() => {});
   };
 
+  const extractImageTag = (image: string): string => {
+    const clean = image.split("@")[0];
+    const lastSlash = clean.lastIndexOf("/");
+    const colonIdx = clean.lastIndexOf(":");
+    return colonIdx > lastSlash ? clean.slice(colonIdx + 1) : "latest";
+  };
+
+  const IMAGE_TAG_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+  const templateCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tmpl of templates) {
+      counts.set(tmpl.category, (counts.get(tmpl.category) || 0) + 1);
+    }
+    return [
+      { category: "All", count: templates.length },
+      ...Array.from(counts.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([category, count]) => ({ category, count })),
+    ];
+  }, [templates]);
+
+  const filteredTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return templates.filter((tmpl) => {
+      if (templateCategory !== "All" && tmpl.category !== templateCategory) return false;
+      if (!q) return true;
+      return (
+        tmpl.name.toLowerCase().includes(q) ||
+        tmpl.description.toLowerCase().includes(q) ||
+        tmpl.category.toLowerCase().includes(q) ||
+        tmpl.image.toLowerCase().includes(q)
+      );
+    });
+  }, [templates, templateCategory, templateSearch]);
+
   const openDeploy = (tmpl: AppTemplate) => {
     setSelected(tmpl);
     setDeployError("");
     setAppName(tmpl.id);
     setAppPort(tmpl.default_port);
+    setImageTag(extractImageTag(tmpl.image));
     setAppDomain("");
     setSslEmail("");
     const wantGpu = !!tmpl.gpu_recommended && availableGpus.length > 0;
@@ -750,8 +790,14 @@ export default function Apps() {
     setEnvValues(defaults);
   };
 
+  const trimmedImageTag = imageTag.trim();
+  const imageTagError =
+    trimmedImageTag !== "" && !IMAGE_TAG_RE.test(trimmedImageTag)
+      ? "Tag must be 1–128 characters matching [A-Za-z0-9._-]"
+      : "";
+
   const handleDeploy = async () => {
-    if (!selected) return;
+    if (!selected || imageTagError) return;
     setDeploying(true);
     setMessage({ text: "", type: "" });
     setDeployError("");
@@ -761,6 +807,7 @@ export default function Apps() {
         name: appName,
         port: appPort,
         env: envValues,
+        ...(trimmedImageTag ? { image_tag: trimmedImageTag } : {}),
         ...(appDomain ? { domain: appDomain } : {}),
         ...(appDomain && sslEmail && !externalTls ? { ssl_email: sslEmail } : {}),
         ...(appDomain && externalTls ? { external_tls: true } : {}),
@@ -1547,6 +1594,201 @@ volumes:
   dw_caddy_config:
   dw_pgdata:`,
     },
+    {
+      id: "plausible-analytics",
+      name: "Plausible Analytics",
+      description: "Privacy-friendly web analytics with PostgreSQL & ClickHouse event storage",
+      services: 3,
+      yaml: `# Configure BASE_URL to match your domain before deploying in production.
+services:
+  plausible:
+    image: ghcr.io/plausible/community-edition:v2.1.4
+    restart: unless-stopped
+    command: sh -c "/entrypoint.sh db createdb && /entrypoint.sh db migrate && /entrypoint.sh run"
+    ports: ["8000:8000"]
+    environment:
+      BASE_URL: http://localhost:8000
+      SECRET_KEY_BASE: plausible_secret_key
+      DATABASE_URL: postgres://plausible:plausible_db_password@plausible_db:5432/plausible_db
+      CLICKHOUSE_DATABASE_URL: http://plausible_events_db:8123/plausible_events_db
+    depends_on: [plausible_db, plausible_events_db]
+  plausible_db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: plausible
+      POSTGRES_PASSWORD: plausible_db_password
+      POSTGRES_DB: plausible_db
+    volumes: [plausible_pg:/var/lib/postgresql/data]
+  plausible_events_db:
+    image: clickhouse/clickhouse-server:24.3-alpine
+    restart: unless-stopped
+    volumes: [plausible_ch:/var/lib/clickhouse]
+volumes:
+  plausible_pg:
+  plausible_ch:`,
+    },
+    {
+      id: "authentik",
+      name: "Authentik SSO",
+      description: "Identity provider & SSO platform with server, background worker, PostgreSQL, and Redis",
+      services: 4,
+      yaml: `services:
+  server:
+    image: ghcr.io/goauthentik/server:2025.2
+    restart: unless-stopped
+    command: server
+    ports: ["9000:9000", "9443:9443"]
+    environment:
+      AUTHENTIK_SECRET_KEY: authentik_secret_key
+      AUTHENTIK_REDIS__HOST: redis
+      AUTHENTIK_POSTGRESQL__HOST: postgresql
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: authentik_db_password
+    depends_on: [postgresql, redis]
+  worker:
+    image: ghcr.io/goauthentik/server:2025.2
+    restart: unless-stopped
+    command: worker
+    environment:
+      AUTHENTIK_SECRET_KEY: authentik_secret_key
+      AUTHENTIK_REDIS__HOST: redis
+      AUTHENTIK_POSTGRESQL__HOST: postgresql
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: authentik_db_password
+    depends_on: [postgresql, redis]
+  postgresql:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: authentik
+      POSTGRES_DB: authentik
+      POSTGRES_PASSWORD: authentik_db_password
+    volumes: [authentik_pg:/var/lib/postgresql/data]
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes: [authentik_redis:/data]
+volumes:
+  authentik_pg:
+  authentik_redis:`,
+    },
+    {
+      id: "immich",
+      name: "Immich Photo & Video",
+      description: "Self-hosted Google Photos alternative with ML smart search, vector PostgreSQL, and Redis",
+      services: 4,
+      yaml: `services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:release
+    restart: unless-stopped
+    ports: ["2283:2283"]
+    environment:
+      DB_HOSTNAME: database
+      DB_USERNAME: postgres
+      DB_PASSWORD: immich_db_password
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: redis
+      IMMICH_MACHINE_LEARNING_URL: http://immich-machine-learning:3003
+    depends_on: [database, redis, immich-machine-learning]
+    volumes: [immich_upload:/usr/src/app/upload]
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:release
+    restart: unless-stopped
+    volumes: [immich_ml_cache:/cache]
+  database:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.3.0-pgvectors0.2.0
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: immich
+      POSTGRES_PASSWORD: immich_db_password
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes: [immich_pg:/var/lib/postgresql/data]
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+volumes:
+  immich_upload:
+  immich_ml_cache:
+  immich_pg:`,
+    },
+    {
+      id: "supabase-core",
+      name: "Supabase (Core)",
+      description: "Open-source Firebase alternative: Studio, Kong API gateway, GoTrue Auth, PostgREST, and Postgres",
+      services: 6,
+      yaml: `# IMPORTANT: Replace the placeholder JWT tokens (ANON_KEY / SERVICE_ROLE_KEY)
+# with tokens signed by JWT_SECRET before exposing Supabase externally.
+services:
+  studio:
+    image: supabase/studio:20250317-6955350
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    environment:
+      STUDIO_PG_META_URL: http://meta:8080
+      POSTGRES_PASSWORD: supabase_db_password
+      DEFAULT_ORGANIZATION_NAME: Default Organization
+      DEFAULT_PROJECT_NAME: Default Project
+      SUPABASE_URL: http://kong:8000
+      SUPABASE_PUBLIC_URL: http://localhost:8000
+      SUPABASE_ANON_KEY: replace-with-signed-anon-jwt
+      SUPABASE_SERVICE_KEY: replace-with-signed-service-jwt
+    depends_on: [meta]
+  kong:
+    image: kong:2.8.1
+    restart: unless-stopped
+    ports: ["8000:8000"]
+    environment:
+      KONG_DATABASE: "off"
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth
+    depends_on: [auth, rest]
+  auth:
+    image: supabase/gotrue:v2.170.0
+    restart: unless-stopped
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: "9999"
+      API_EXTERNAL_URL: http://localhost:8000
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://postgres:supabase_db_password@db:5432/postgres
+      GOTRUE_SITE_URL: http://localhost:3000
+      GOTRUE_JWT_SECRET: supabase_jwt_secret
+    depends_on: [db]
+  rest:
+    image: postgrest/postgrest:v12.2.8
+    restart: unless-stopped
+    environment:
+      PGRST_DB_URI: postgres://postgres:supabase_db_password@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: supabase_jwt_secret
+    depends_on: [db]
+  meta:
+    image: supabase/postgres-meta:v0.86.1
+    restart: unless-stopped
+    environment:
+      PG_META_PORT: "8080"
+      PG_META_DB_HOST: db
+      PG_META_DB_PORT: "5432"
+      PG_META_DB_NAME: postgres
+      PG_META_DB_USER: postgres
+      PG_META_DB_PASSWORD: supabase_db_password
+      CRYPTO_KEY: supabase_meta_crypto_key
+    depends_on: [db]
+  db:
+    image: supabase/postgres:15.8.1.049
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      POSTGRES_PASSWORD: supabase_db_password
+      POSTGRES_DB: postgres
+    volumes: [supabase_pg:/var/lib/postgresql/data]
+volumes:
+  supabase_pg:`,
+    },
   ];
 
   // Filter apps by tag (Feature #7)
@@ -2185,9 +2427,65 @@ volumes:
       )}
 
       {/* Template Gallery */}
-      <h2 className="text-sm font-medium text-dark-200 uppercase font-mono tracking-widest mb-3">
-        App Templates
-      </h2>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
+        <h2 className="text-sm font-medium text-dark-200 uppercase font-mono tracking-widest">
+          App Templates
+        </h2>
+        {!loading && templates.length > 0 && (
+          <div className="relative w-full sm:w-72">
+            <svg
+              className="w-4 h-4 text-dark-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth={1.75}
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 1010.5 18a7.5 7.5 0 006.15-3.35z" />
+            </svg>
+            <input
+              type="text"
+              value={templateSearch}
+              onChange={(e) => setTemplateSearch(e.target.value)}
+              placeholder="Search templates, categories, or images..."
+              aria-label="Search app templates"
+              className="w-full pl-9 pr-8 py-1.5 bg-dark-900 border border-dark-500 rounded-lg text-xs text-dark-100 placeholder:text-dark-400 focus:outline-none focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
+            />
+            {templateSearch && (
+              <button
+                type="button"
+                onClick={() => setTemplateSearch("")}
+                aria-label="Clear template search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-dark-400 hover:text-dark-100 text-xs"
+              >
+                ×
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {!loading && templates.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-4" role="tablist" aria-label="Filter templates by category">
+          {templateCategories.map(({ category, count }) => {
+            const active = templateCategory === category;
+            return (
+              <button
+                key={category}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTemplateCategory(category)}
+                className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors border ${
+                  active
+                    ? "bg-rust-500 text-white border-rust-500"
+                    : "bg-dark-800 text-dark-200 border-dark-600 hover:border-dark-400 hover:text-dark-50"
+                }`}
+              >
+                {category} <span className={active ? "text-white/80" : "text-dark-400"}>({count})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {[...Array(8)].map((_, i) => (
@@ -2208,7 +2506,20 @@ volumes:
               <p className="text-dark-300 text-xs mt-1">Check that the agent is running and accessible</p>
             </div>
           )}
-          {templates.map((tmpl) => (
+          {templates.length > 0 && filteredTemplates.length === 0 && (
+            <div className="col-span-full py-10 text-center bg-dark-800/50 rounded-lg border border-dark-600">
+              <p className="text-sm font-medium text-dark-200">No matching templates</p>
+              <p className="text-xs text-dark-400 mt-1">Try another search query or reset the selected category filter.</p>
+              <button
+                type="button"
+                onClick={() => { setTemplateSearch(""); setTemplateCategory("All"); }}
+                className="mt-3 px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded-lg text-xs font-medium"
+              >
+                Clear filters
+              </button>
+            </div>
+          )}
+          {filteredTemplates.map((tmpl) => (
             <button
               key={tmpl.id}
               onClick={() => openDeploy(tmpl)}
@@ -2277,6 +2588,25 @@ volumes:
                   className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
                 />
                 <FieldHelp id="apps.deploy.port" />
+              </div>
+
+              <div>
+                <label htmlFor="dp-apps-image-tag" className="block text-sm font-medium text-dark-100 mb-1">
+                  Image Tag / Version <span className="text-dark-300 font-normal">(default: {extractImageTag(selected.image)})</span>
+                </label>
+                <input
+                  id="dp-apps-image-tag"
+                  type="text"
+                  value={imageTag}
+                  onChange={(e) => setImageTag(e.target.value)}
+                  placeholder={extractImageTag(selected.image)}
+                  className="w-full px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
+                />
+                {imageTagError ? (
+                  <p className="mt-1 text-xs text-danger-400">{imageTagError}</p>
+                ) : (
+                  <p className="mt-1 text-xs text-dark-300">Overrides the tag on {selected.image.split("@")[0]}</p>
+                )}
               </div>
 
               <div>
@@ -2567,7 +2897,7 @@ volumes:
               </button>
               <button
                 onClick={handleDeploy}
-                disabled={deploying || !appName || !!deployBlocker}
+                disabled={deploying || !appName || Boolean(imageTagError) || !!deployBlocker}
                 title={deployBlocker ? deployBlocker.title : undefined}
                 className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50"
               >
@@ -3155,7 +3485,15 @@ volumes:
                           .replace(/dw_password/g, randPw())
                           // Upstream bakes a published APP_SECRET into the image;
                           // without this every install signs with the same one.
-                          .replace(/dw_app_secret/g, randPw() + randPw());
+                          .replace(/dw_app_secret/g, randPw() + randPw())
+                          .replace(/plausible_db_password/g, randPw())
+                          .replace(/plausible_secret_key/g, randPw() + randPw() + randPw())
+                          .replace(/authentik_db_password/g, randPw())
+                          .replace(/authentik_secret_key/g, randPw() + randPw())
+                          .replace(/immich_db_password/g, randPw())
+                          .replace(/supabase_db_password/g, randPw())
+                          .replace(/supabase_jwt_secret/g, randPw() + randPw())
+                          .replace(/supabase_meta_crypto_key/g, randPw() + randPw());
                         setComposeYaml(yaml); setComposeView('compose'); setComposeParsed(null); setComposeChecks(null);
                       }}
                       onKeyDown={(e) => {

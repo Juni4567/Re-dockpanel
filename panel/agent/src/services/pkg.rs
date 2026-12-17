@@ -107,20 +107,22 @@ pub async fn installer() -> Option<Installer> {
 /// Anything absent falls through unchanged, which is right for the many
 /// packages that share a name (`postfix`, `fail2ban`, `opendkim`, `certbot`,
 /// `nginx`, `nodejs`).
-fn rpm_name(debian: &str) -> &str {
+fn rpm_name(debian: &str) -> String {
     match debian {
-        "pdns-server" => "pdns",
+        "pdns-server" => "pdns".to_string(),
         // Debian names the backends after the library version; the RHEL family
         // names them after the database. Neither of these was mapped before
         // s266, so both were passed through verbatim and matched nothing —
         // the PowerDNS installer would have failed on its very first argument.
-        "pdns-backend-pgsql" => "pdns-backend-postgresql",
-        "pdns-backend-sqlite3" => "pdns-backend-sqlite",
-        "redis-server" => "redis",
+        "pdns-backend-pgsql" => "pdns-backend-postgresql".to_string(),
+        "pdns-backend-sqlite3" => "pdns-backend-sqlite".to_string(),
+        "redis-server" => "redis".to_string(),
+        "postgresql" => "postgresql-server".to_string(),
+        "clamav-daemon" => "clamd".to_string(),
         // Debian splits Dovecot per protocol; the RHEL family ships one package.
-        "dovecot-imapd" | "dovecot-pop3d" | "dovecot-lmtpd" => "dovecot",
+        "dovecot-imapd" | "dovecot-pop3d" | "dovecot-lmtpd" => "dovecot".to_string(),
         // Debian's periodic-upgrade package; dnf's equivalent timer service.
-        "unattended-upgrades" => "dnf-automatic",
+        "unattended-upgrades" => "dnf-automatic".to_string(),
         // The nginx ModSecurity connector, not the bare library. Debian splits
         // the library from the nginx module and needs both; the RHEL family
         // ships one package that pulls the library in as a dependency, so all
@@ -128,7 +130,7 @@ fn rpm_name(debian: &str) -> &str {
         // was the half s265's map missed — the installer passes it alongside
         // `libmodsecurity3`, so only one of the two names was being translated.
         "libmodsecurity3" | "libmodsecurity3t64" | "libnginx-mod-http-modsecurity" => {
-            "nginx-mod-modsecurity"
+            "nginx-mod-modsecurity".to_string()
         }
         other => php_rpm_name(other),
     }
@@ -152,31 +154,39 @@ fn rpm_name(debian: &str) -> &str {
 /// — deliberately, because `php-common` already provides all three. The
 /// candidate probe in [`install_available`] skips them, which is the correct
 /// outcome rather than a missed translation.
-fn php_rpm_name(debian: &str) -> &str {
+fn php_rpm_name(debian: &str) -> String {
     let Some(rest) = debian
         .strip_prefix("php")
         .and_then(|r| r.split_once('-'))
         .filter(|(ver, _)| ver.is_empty() || ver.chars().all(|c| c.is_ascii_digit() || c == '.'))
         .map(|(_, ext)| ext)
     else {
-        return debian;
+        return debian.to_string();
     };
     match rest {
-        "fpm" => "php-fpm",
-        "cli" => "php-cli",
-        "mysql" => "php-mysqlnd",
-        "zip" => "php-pecl-zip",
-        "pgsql" => "php-pgsql",
-        "gd" => "php-gd",
-        "mbstring" => "php-mbstring",
-        "xml" => "php-xml",
-        "bcmath" => "php-bcmath",
-        "intl" => "php-intl",
-        "opcache" => "php-opcache",
-        "readline" => "php-readline",
-        "curl" => "php-curl",
-        "sqlite3" => "php-sqlite3",
-        _ => debian,
+        "fpm" => "php-fpm".to_string(),
+        "cli" => "php-cli".to_string(),
+        "mysql" => "php-mysqlnd".to_string(),
+        "zip" => "php-pecl-zip".to_string(),
+        "pgsql" => "php-pgsql".to_string(),
+        "gd" => "php-gd".to_string(),
+        "mbstring" => "php-mbstring".to_string(),
+        "xml" => "php-xml".to_string(),
+        "bcmath" => "php-bcmath".to_string(),
+        "intl" => "php-intl".to_string(),
+        "opcache" => "php-opcache".to_string(),
+        "readline" => "php-readline".to_string(),
+        "curl" => "php-curl".to_string(),
+        "sqlite3" => "php-sqlite3".to_string(),
+        "swoole" => "php-pecl-swoole".to_string(),
+        "apcu" => "php-pecl-apcu".to_string(),
+        "memcached" => "php-pecl-memcached".to_string(),
+        "xdebug" => "php-pecl-xdebug".to_string(),
+        "exif" => "php-exif".to_string(),
+        "soap" => "php-soap".to_string(),
+        "sodium" => "php-sodium".to_string(),
+        "gmp" => "php-gmp".to_string(),
+        other => format!("php-{other}"),
     }
 }
 
@@ -321,7 +331,7 @@ pub async fn is_installed(package: &str) -> bool {
             // `ii` is what distinguishes installed from residual-config.
             run_ok("dpkg", &["-l", package], |out| out.contains("ii")).await
         }
-        PkgMgr::Rpm => run_ok("rpm", &["-q", rpm_name(package)], |_| true).await,
+        PkgMgr::Rpm => run_ok("rpm", &["-q", &rpm_name(package)], |_| true).await,
         PkgMgr::Unknown => false,
     }
 }
@@ -348,6 +358,9 @@ pub async fn service_name(debian_unit: &str) -> String {
 fn rpm_service_name(debian_unit: &str) -> &str {
     match debian_unit {
         "redis-server" => "redis",
+        "supervisor" => "supervisord",
+        "valkey-server" => "valkey",
+        "clamav-daemon" => "clamd@scan",
         // NOTE: `pdns-server` is deliberately absent. It is a PACKAGE name, and
         // Debian's unit for that package is already `pdns` — the same as the
         // RHEL family's. Adding it here would invite a caller to pass a package
@@ -401,9 +414,9 @@ pub async fn available(package: &str) -> bool {
             // while `dnf install php-curl` succeeds. Stopping at `list` would
             // silently skip extensions dnf can supply, so a virtual-provide
             // lookup is the tiebreaker before declaring anything unavailable.
-            run_ok(bin, &["-q", "list", "--available", name], |_| true).await
-                || run_ok(bin, &["-q", "list", "--installed", name], |_| true).await
-                || run_ok(bin, &["-q", "repoquery", "--whatprovides", name], |out| {
+            run_ok(bin, &["-q", "list", "--available", &name], |_| true).await
+                || run_ok(bin, &["-q", "list", "--installed", &name], |_| true).await
+                || run_ok(bin, &["-q", "repoquery", "--whatprovides", &name], |out| {
                     !out.trim().is_empty()
                 })
                 .await
@@ -478,7 +491,7 @@ async fn transact(action: Action, packages: &[&str]) -> Result<(), String> {
     // the logged command look like a bug to whoever reads it next.
     let mut names: Vec<String> = Vec::with_capacity(packages.len());
     for p in packages {
-        let name = if rpm { rpm_name(p).to_string() } else { (*p).to_string() };
+        let name = if rpm { rpm_name(p) } else { (*p).to_string() };
         if !names.contains(&name) {
             names.push(name);
         }
@@ -757,6 +770,18 @@ pub async fn add_repo(repo: Repo) -> Result<(), String> {
         (Repo::NodeSource, false) => {
             "set -o pipefail; curl -fsSL https://rpm.nodesource.com/setup_22.x | bash -".to_string()
         }
+        (Repo::NodeSource20, true) => {
+            "set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_20.x | bash -".to_string()
+        }
+        (Repo::NodeSource20, false) => {
+            "set -o pipefail; curl -fsSL https://rpm.nodesource.com/setup_20.x | bash -".to_string()
+        }
+        (Repo::NodeSource24, true) => {
+            "set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_24.x | bash -".to_string()
+        }
+        (Repo::NodeSource24, false) => {
+            "set -o pipefail; curl -fsSL https://rpm.nodesource.com/setup_24.x | bash -".to_string()
+        }
         (Repo::Cloudflared, true) => {
             let codename = os_release_value("VERSION_CODENAME").await.ok_or_else(|| {
                 "Cannot detect OS codename from /etc/os-release (need VERSION_CODENAME)".to_string()
@@ -821,6 +846,21 @@ pub async fn add_repo(repo: Repo) -> Result<(), String> {
     Ok(())
 }
 
+/// Valid NodeSource LTS major stream versions accepted by DockPanel.
+pub fn is_valid_nodejs_stream(major: &str) -> bool {
+    matches!(major, "20" | "22" | "24")
+}
+
+/// Configure NodeSource for an explicit LTS stream (`"20" | "22" | "24"`).
+pub async fn add_nodejs_repo(major: &str) -> Result<(), String> {
+    match major {
+        "20" => add_repo(Repo::NodeSource20).await,
+        "22" => add_repo(Repo::NodeSource).await,
+        "24" => add_repo(Repo::NodeSource24).await,
+        _ => Err(format!("Unsupported Node.js LTS stream '{major}' (allowed: 20, 22, 24)")),
+    }
+}
+
 /// Delete a repository this module added. Safe to call when it is absent.
 ///
 /// **The list must track upstream's ACTUAL current footprint, not just the one
@@ -856,7 +896,7 @@ pub async fn remove_repo(repo: Repo) {
 /// the path set directly, without touching the real filesystem paths involved.
 fn repo_artifact_paths(repo: Repo) -> &'static [&'static str] {
     match repo {
-        Repo::NodeSource => &[
+        Repo::NodeSource | Repo::NodeSource20 | Repo::NodeSource24 => &[
             // Debian: current (DEB822) + the pre-nodesource.sources filename
             // upstream's own script still self-cleans on reinstall, for any
             // box that added the repo under an older script version.
@@ -881,6 +921,8 @@ fn repo_artifact_paths(repo: Repo) -> &'static [&'static str] {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Repo {
     NodeSource,
+    NodeSource20,
+    NodeSource24,
     Cloudflared,
     /// Rspamd upstream. **RHEL-family only** — Debian and Ubuntu carry rspamd
     /// in their own archives (driven at s262), and adding a repo there would
@@ -1035,6 +1077,15 @@ mod tests {
         assert_eq!(rpm_name("php8.3-zip"), "php-pecl-zip");
         assert_eq!(rpm_name("php8.3-pgsql"), "php-pgsql");
         assert_eq!(rpm_name("php8.3-opcache"), "php-opcache");
+        assert_eq!(rpm_name("php8.3-swoole"), "php-pecl-swoole");
+        assert_eq!(rpm_name("php8.3-apcu"), "php-pecl-apcu");
+        assert_eq!(rpm_name("php8.3-memcached"), "php-pecl-memcached");
+        assert_eq!(rpm_name("php8.3-xdebug"), "php-pecl-xdebug");
+        assert_eq!(rpm_name("php8.3-exif"), "php-exif");
+        assert_eq!(rpm_name("php8.3-soap"), "php-soap");
+        assert_eq!(rpm_name("php8.3-sodium"), "php-sodium");
+        assert_eq!(rpm_name("php8.3-gmp"), "php-gmp");
+        assert_eq!(rpm_name("php8.4-imagick"), "php-imagick");
     }
 
     /// A package that is not PHP-shaped must not be mangled by the PHP branch.

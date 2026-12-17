@@ -3,10 +3,53 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use crate::safe_cmd::{safe_command, safe_command_unsandboxed};
 
 use super::AppState;
+
+static ACTIVE_SERVICE_OPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+struct ServiceOpGuard(String);
+
+impl Drop for ServiceOpGuard {
+    fn drop(&mut self) {
+        let map = ACTIVE_SERVICE_OPS.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut set = map.lock().unwrap_or_else(|e| e.into_inner());
+        set.remove(&self.0);
+    }
+}
+
+fn acquire_service_lock(service: &str) -> Result<ServiceOpGuard, ApiErr> {
+    let map = ACTIVE_SERVICE_OPS.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut set = map.lock().unwrap_or_else(|e| e.into_inner());
+    if set.contains(service) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            &format!("{service} operation already in progress"),
+        ));
+    }
+    set.insert(service.to_string());
+    Ok(ServiceOpGuard(service.to_string()))
+}
+
+fn parse_crs_checksum(checksums_txt: &str, filename: &str) -> Option<String> {
+    checksums_txt.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?.trim();
+        let name = parts.next()?.trim_start_matches('*');
+        if (name == filename || name.ends_with(&format!("/{filename}")))
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            Some(hash.to_ascii_lowercase())
+        } else {
+            None
+        }
+    })
+}
 
 type ApiErr = (StatusCode, Json<serde_json::Value>);
 
@@ -42,6 +85,21 @@ pub fn router() -> Router<AppState> {
         .route("/services/uninstall/waf", post(uninstall_waf))
         .route("/services/install/cloudflared", post(install_cloudflared))
         .route("/services/uninstall/cloudflared", post(uninstall_cloudflared))
+        .route("/services/uninstall/sshpass", post(uninstall_sshpass))
+        .route("/services/install/supervisor", post(install_supervisor))
+        .route("/services/uninstall/supervisor", post(uninstall_supervisor))
+        .route("/services/install/ffmpeg", post(install_ffmpeg))
+        .route("/services/uninstall/ffmpeg", post(uninstall_ffmpeg))
+        .route("/services/install/postgresql", post(install_postgresql))
+        .route("/services/uninstall/postgresql", post(uninstall_postgresql))
+        .route("/services/install/valkey", post(install_valkey))
+        .route("/services/uninstall/valkey", post(uninstall_valkey))
+        .route("/services/install/clamav", post(install_clamav))
+        .route("/services/uninstall/clamav", post(uninstall_clamav))
+        .route("/services/install/lynis", post(install_lynis))
+        .route("/services/uninstall/lynis", post(uninstall_lynis))
+        .route("/services/install/crowdsec-bouncer", post(install_crowdsec_bouncer))
+        .route("/services/uninstall/crowdsec-bouncer", post(uninstall_crowdsec_bouncer))
         .route("/services/cloudflared/configure", post(configure_cloudflared))
         .route("/services/cloudflared/status", get(cloudflared_status))
 }
@@ -91,8 +149,23 @@ async fn install_status() -> Result<Json<serde_json::Value>, ApiErr> {
     // No unit to probe: sshpass is a binary the backup path execs, not a daemon.
     let sshpass_installed = which("sshpass").await;
 
+    let supervisor_installed = which("supervisord").await || is_installed("supervisor").await;
+    let supervisor_running = is_active("supervisor").await || is_active("supervisord").await;
+    let ffmpeg_installed = which("ffmpeg").await;
+    let postgresql_installed = which("psql").await || is_installed("postgresql").await;
+    let postgresql_running = is_active("postgresql").await;
+    let valkey_installed = which("valkey-server").await || is_installed("valkey").await;
+    let valkey_running = is_active("valkey").await || is_active("valkey-server").await;
+    let clamav_installed = which("clamscan").await || is_installed("clamav").await;
+    let clamav_running = is_active("clamav-daemon").await || is_active("clamd@scan").await;
+    let lynis_installed = which("lynis").await || is_installed("lynis").await;
+    let crowdsec_bouncer_installed = which("crowdsec-firewall-bouncer").await
+        || is_installed("crowdsec-firewall-bouncer-iptables").await
+        || is_installed("crowdsec-firewall-bouncer").await;
+    let crowdsec_bouncer_running = is_active("crowdsec-firewall-bouncer").await;
+
     Ok(Json(serde_json::json!({
-        "php": { "installed": php_installed, "running": php_running, "version": php_version },
+        "php": { "installed": php_installed || php_version.is_some(), "running": php_running, "version": php_version },
         "certbot": { "installed": certbot_installed },
         "ufw": { "installed": ufw_installed, "active": ufw_active },
         "fail2ban": { "installed": fail2ban_installed, "running": fail2ban_running },
@@ -103,6 +176,13 @@ async fn install_status() -> Result<Json<serde_json::Value>, ApiErr> {
         "waf": { "installed": waf_installed },
         "cloudflared": { "installed": cloudflared_installed, "running": cloudflared_running },
         "sshpass": { "installed": sshpass_installed },
+        "supervisor": { "installed": supervisor_installed, "running": supervisor_running },
+        "ffmpeg": { "installed": ffmpeg_installed },
+        "postgresql": { "installed": postgresql_installed, "running": postgresql_running },
+        "valkey": { "installed": valkey_installed, "running": valkey_running },
+        "clamav": { "installed": clamav_installed, "running": clamav_running },
+        "lynis": { "installed": lynis_installed },
+        "crowdsec_bouncer": { "installed": crowdsec_bouncer_installed, "running": crowdsec_bouncer_running },
     })))
 }
 
@@ -110,6 +190,7 @@ async fn install_status() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn install_php() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("php")?;
 
     if let Some(why) = pkg::no_installer_reason("Installing PHP").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -179,6 +260,7 @@ async fn install_php() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn install_certbot() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("certbot")?;
 
     if let Some(why) = pkg::no_installer_reason("Installing Certbot").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -293,6 +375,7 @@ async fn install_certbot() -> Result<Json<serde_json::Value>, ApiErr> {
 /// speaks to whichever filter is actually running, so refusing costs nothing.
 async fn install_ufw() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("ufw")?;
 
     if let Some(why) = pkg::no_installer_reason("Installing UFW").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -336,6 +419,7 @@ async fn install_ufw() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn install_fail2ban() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("fail2ban")?;
 
     if let Some(why) = pkg::no_installer_reason("Installing Fail2Ban").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -544,6 +628,7 @@ async fn stage_and_install_pdns_conf(staged: &str, contents: &str) -> Result<(),
 
 async fn install_powerdns(body: axum::body::Bytes) -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("powerdns")?;
 
     if let Some(why) = pkg::no_installer_reason("Installing PowerDNS").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -755,6 +840,7 @@ default-soa-content=ns1.@ hostmaster.@ 0 10800 3600 604800 3600
 
 async fn install_redis() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("redis")?;
 
     if let Some(why) = pkg::no_installer_reason("Installing Redis").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -790,19 +876,36 @@ async fn install_redis() -> Result<Json<serde_json::Value>, ApiErr> {
 
 // ── Node.js installer ──────────────────────────────────────────────
 
-async fn install_nodejs() -> Result<Json<serde_json::Value>, ApiErr> {
+async fn install_nodejs(body: axum::body::Bytes) -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("nodejs")?;
+
+    let stream = if body.is_empty() {
+        "22".to_string()
+    } else {
+        let parsed: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("Invalid JSON body: {e}")))?;
+        parsed
+            .get("version")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or("22")
+            .to_string()
+    };
+    if !pkg::is_valid_nodejs_stream(&stream) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid Node.js LTS stream (allowed: 20, 22, 24)",
+        ));
+    }
 
     if let Some(why) = pkg::no_installer_reason("Installing Node.js").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
     }
-    tracing::info!("Installing Node.js...");
+    tracing::info!("Installing Node.js {stream}.x LTS...");
 
-    // NodeSource publishes a per-family setup script. `setup.sh` has branched to
-    // the rpm one since s264; the agent still fetched the **deb** script on every
-    // distro, which s265 recorded as a half-migration deliberately left alone
-    // until there was a dnf path to migrate onto. This is that path.
-    pkg::add_repo(pkg::Repo::NodeSource).await.map_err(|e| {
+    pkg::add_nodejs_repo(&stream).await.map_err(|e| {
         err(StatusCode::INTERNAL_SERVER_ERROR, &format!("NodeSource repository setup failed: {e}"))
     })?;
     pkg::install(&["nodejs"]).await.map_err(|e| {
@@ -826,21 +929,12 @@ async fn install_nodejs() -> Result<Json<serde_json::Value>, ApiErr> {
 // ── Composer installer ─────────────────────────────────────────────
 
 async fn install_composer() -> Result<Json<serde_json::Value>, ApiErr> {
+    let _lock = acquire_service_lock("composer")?;
     tracing::info!("Installing Composer...");
 
-    let output = tokio::time::timeout(
-        Duration::from_secs(300),
-        safe_command_unsandboxed("sh", &[])
-            .args(["-c", "curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer"])
-            .output()
-    ).await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Composer install timed out after 300s"))?
+    crate::services::cms::ensure_composer()
+        .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Composer install failed: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Composer install failed: {}", stderr.chars().take(300).collect::<String>())));
-    }
 
     // Verify
     let ver = tokio::time::timeout(
@@ -860,6 +954,7 @@ async fn install_composer() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn uninstall_php() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("php")?;
 
     if let Some(why) = pkg::no_installer_reason("Removing PHP").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -910,6 +1005,7 @@ async fn uninstall_php() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn uninstall_certbot() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("certbot")?;
 
     if let Some(why) = pkg::no_installer_reason("Removing Certbot").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -963,6 +1059,7 @@ async fn uninstall_certbot() -> Result<Json<serde_json::Value>, ApiErr> {
 /// operators worst affected.
 async fn uninstall_ufw() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("ufw")?;
 
     if let Some(why) = pkg::no_installer_reason("Removing UFW").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -984,6 +1081,7 @@ async fn uninstall_ufw() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn uninstall_fail2ban() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("fail2ban")?;
 
     if let Some(why) = pkg::no_installer_reason("Removing Fail2Ban").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -1009,6 +1107,7 @@ async fn uninstall_fail2ban() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn uninstall_powerdns() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("powerdns")?;
 
     if let Some(why) = pkg::no_installer_reason("Removing PowerDNS").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -1042,6 +1141,7 @@ async fn uninstall_powerdns() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn uninstall_redis() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("redis")?;
 
     if let Some(why) = pkg::no_installer_reason("Removing Redis").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -1064,6 +1164,7 @@ async fn uninstall_redis() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn uninstall_nodejs() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("nodejs")?;
 
     if let Some(why) = pkg::no_installer_reason("Removing Node.js").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -1086,6 +1187,7 @@ async fn uninstall_nodejs() -> Result<Json<serde_json::Value>, ApiErr> {
 // ── Composer uninstaller ────────────────────────────────────────────────
 
 async fn uninstall_composer() -> Result<Json<serde_json::Value>, ApiErr> {
+    let _lock = acquire_service_lock("composer")?;
     tracing::info!("Uninstalling Composer...");
 
     // Composer is just a binary — remove it. Wrapped in systemd-run because
@@ -1137,6 +1239,7 @@ async fn is_active(service: &str) -> bool {
 /// which is exactly what issue #93 was left open until we stopped doing.
 async fn install_sshpass() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("sshpass")?;
 
     if let Some(why) = pkg::no_installer_reason("Installing sshpass").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -1207,6 +1310,7 @@ async fn detect_php_version() -> Option<String> {
 
 async fn install_waf() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("waf")?;
 
     if let Some(why) = pkg::no_installer_reason("Installing the WAF").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -1232,32 +1336,103 @@ async fn install_waf() -> Result<Json<serde_json::Value>, ApiErr> {
         std::fs::create_dir_all(dir).ok();
     }
 
-    // 3. Download OWASP CRS v4
+    // 3. Download OWASP CRS v4.25.0 and verify SHA-256 against the GitHub release
+    // checksums file before extracting (fail closed on download or hash error).
     let crs_dir = "/etc/modsecurity/crs";
     if !std::path::Path::new(&format!("{crs_dir}/crs-setup.conf")).exists() {
-        let dl = tokio::time::timeout(
+        const CRS_TARBALL: &str = "coreruleset-4.25.0.tar.gz";
+        const CRS_TARBALL_URL: &str = "https://github.com/coreruleset/coreruleset/releases/download/v4.25.0/coreruleset-4.25.0.tar.gz";
+        const CRS_CHECKSUMS_URL: &str = "https://github.com/coreruleset/coreruleset/releases/download/v4.25.0/coreruleset-4.25.0-checksums.sha256";
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .user_agent("DockPanel-Agent/1.0")
+            .build()
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("HTTP client init failed: {e}")))?;
+
+        let checksums_resp = client
+            .get(CRS_CHECKSUMS_URL)
+            .send()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("OWASP CRS checksum download failed: {e}")))?;
+        if !checksums_resp.status().is_success() {
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("OWASP CRS checksum download failed with status {}", checksums_resp.status()),
+            ));
+        }
+        let checksums_txt = checksums_resp
+            .text()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed reading OWASP CRS checksums: {e}")))?;
+        let expected_sha = parse_crs_checksum(&checksums_txt, CRS_TARBALL).ok_or_else(|| {
+            err(StatusCode::INTERNAL_SERVER_ERROR, "OWASP CRS checksum entry missing from checksums file")
+        })?;
+
+        let tarball_resp = client
+            .get(CRS_TARBALL_URL)
+            .send()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("OWASP CRS download failed: {e}")))?;
+        if !tarball_resp.status().is_success() {
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("OWASP CRS download failed with status {}", tarball_resp.status()),
+            ));
+        }
+        let tarball_bytes = tarball_resp
+            .bytes()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed reading OWASP CRS archive: {e}")))?;
+
+        let actual_sha = {
+            use sha2::Digest;
+            hex::encode(sha2::Sha256::digest(&tarball_bytes))
+        };
+        if actual_sha != expected_sha {
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("OWASP CRS SHA-256 checksum mismatch: expected {expected_sha}, got {actual_sha}"),
+            ));
+        }
+
+        let _ = tokio::fs::create_dir_all("/var/lib/dockpanel").await;
+        let pid = std::process::id();
+        let staged_tar = format!("/var/lib/dockpanel/crs-v4.25.0-{pid}.tar.gz");
+        tokio::fs::write(&staged_tar, &tarball_bytes)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed staging OWASP CRS archive: {e}")))?;
+
+        let extract = tokio::time::timeout(
             Duration::from_secs(120),
             safe_command_unsandboxed("sh", &[])
-                .args(["-c", &format!(
-                    "cd /tmp && \
-                     curl -sL https://github.com/coreruleset/coreruleset/archive/refs/tags/v4.25.0.tar.gz -o crs.tar.gz && \
-                     tar xzf crs.tar.gz && \
-                     rm -rf {crs_dir} && \
-                     mv coreruleset-4.25.0 {crs_dir} && \
-                     cp {crs_dir}/crs-setup.conf.example {crs_dir}/crs-setup.conf && \
-                     rm -f crs.tar.gz"
-                )])
-                .output()
-        ).await;
-
-        match dl {
-            Ok(Ok(o)) if o.status.success() => {
-                tracing::info!("OWASP CRS v4.25.0 downloaded");
-            }
-            _ => {
-                tracing::warn!("OWASP CRS download failed — WAF will work without rules");
-            }
+                .args([
+                    "-c",
+                    &format!(
+                        "set -e; TMP_UNPACK=\"/tmp/dockpanel-crs-{pid}\"; \
+                         rm -rf \"$TMP_UNPACK\"; mkdir -p \"$TMP_UNPACK\"; \
+                         tar xzf {staged_tar} -C \"$TMP_UNPACK\"; \
+                         rm -rf {crs_dir}; mkdir -p /etc/modsecurity; \
+                         mv \"$TMP_UNPACK/coreruleset-4.25.0\" {crs_dir}; \
+                         cp {crs_dir}/crs-setup.conf.example {crs_dir}/crs-setup.conf; \
+                         rm -rf \"$TMP_UNPACK\""
+                    ),
+                ])
+                .output(),
+        )
+        .await;
+        let _ = tokio::fs::remove_file(&staged_tar).await;
+        let extract_out = extract
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "OWASP CRS extraction timed out"))?
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("OWASP CRS extraction failed: {e}")))?;
+        if !extract_out.status.success() {
+            let stderr = String::from_utf8_lossy(&extract_out.stderr);
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("OWASP CRS extraction failed: {}", stderr.chars().take(300).collect::<String>()),
+            ));
         }
+        tracing::info!("OWASP CRS v4.25.0 downloaded and SHA-256 verified ({actual_sha})");
     }
 
     // 4. Write base ModSecurity config
@@ -1342,19 +1517,21 @@ SecStatusEngine Off
         }
     }
 
-    // 6. Verify nginx can load the module
+    // 6. Verify nginx can load the module (fail closed so broken WAF config never reports installed)
     let test = tokio::time::timeout(
         Duration::from_secs(10),
-        safe_command("nginx").args(["-t"]).output()
-    ).await;
+        safe_command("nginx").args(["-t"]).output(),
+    )
+    .await
+    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "nginx -t timed out after WAF install"))?
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("nginx -t execution failed after WAF install: {e}")))?;
 
-    let nginx_ok = test.ok()
-        .and_then(|r| r.ok())
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-
-    if !nginx_ok {
-        tracing::warn!("nginx -t failed after WAF install — module may need manual load_module directive");
+    if !test.status.success() {
+        let stderr = String::from_utf8_lossy(&test.stderr);
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("nginx -t failed after WAF install: {}", stderr.chars().take(300).collect::<String>()),
+        ));
     }
 
     tracing::info!("WAF installed (ModSecurity3 + OWASP CRS)");
@@ -1363,6 +1540,7 @@ SecStatusEngine Off
 
 async fn uninstall_waf() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("waf")?;
 
     if let Some(why) = pkg::no_installer_reason("Removing the WAF").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -1414,6 +1592,7 @@ async fn uninstall_waf() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn install_cloudflared() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("cloudflared")?;
 
     if let Some(why) = pkg::no_installer_reason("Installing Cloudflare Tunnel").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -1452,6 +1631,7 @@ async fn install_cloudflared() -> Result<Json<serde_json::Value>, ApiErr> {
 
 async fn uninstall_cloudflared() -> Result<Json<serde_json::Value>, ApiErr> {
     use crate::services::pkg;
+    let _lock = acquire_service_lock("cloudflared")?;
 
     if let Some(why) = pkg::no_installer_reason("Removing Cloudflare Tunnel").await {
         return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
@@ -1616,4 +1796,329 @@ async fn detect_available_php() -> Option<String> {
         }
     }
     None
+}
+
+// ── sshpass uninstaller ────────────────────────────────────────────────
+
+async fn uninstall_sshpass() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("sshpass")?;
+
+    if let Some(why) = pkg::no_installer_reason("Removing sshpass").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Uninstalling sshpass...");
+
+    pkg::remove(&["sshpass"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("sshpass uninstall failed: {e}"))
+    })?;
+
+    tracing::info!("sshpass uninstalled");
+    Ok(ok("sshpass removed"))
+}
+
+// ── Supervisor ─────────────────────────────────────────────────────────
+
+async fn install_supervisor() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("supervisor")?;
+
+    if let Some(why) = pkg::no_installer_reason("Installing Supervisor").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Installing Supervisor...");
+    pkg::install(&["supervisor"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Supervisor install failed: {e}"))
+    })?;
+    let unit = pkg::service_name("supervisor").await;
+    let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["enable", "--now", &unit]).output()).await;
+    Ok(ok("Supervisor installed and started"))
+}
+
+async fn uninstall_supervisor() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("supervisor")?;
+
+    if let Some(why) = pkg::no_installer_reason("Removing Supervisor").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Uninstalling Supervisor...");
+    let unit = pkg::service_name("supervisor").await;
+    let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["stop", &unit]).output()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["disable", &unit]).output()).await;
+    pkg::remove(&["supervisor"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Supervisor uninstall failed: {e}"))
+    })?;
+    Ok(ok("Supervisor stopped and removed"))
+}
+
+// ── FFmpeg ─────────────────────────────────────────────────────────────
+
+async fn install_ffmpeg() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("ffmpeg")?;
+
+    if let Some(why) = pkg::no_installer_reason("Installing FFmpeg").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Installing FFmpeg...");
+    let target = if pkg::manager().await == pkg::PkgMgr::Rpm
+        && !pkg::available("ffmpeg").await
+        && pkg::available("ffmpeg-free").await
+    {
+        "ffmpeg-free"
+    } else {
+        "ffmpeg"
+    };
+    pkg::install(&[target]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("FFmpeg install failed: {e}"))
+    })?;
+    if !which("ffmpeg").await {
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "FFmpeg package installed but `ffmpeg` binary is missing from PATH",
+        ));
+    }
+    Ok(ok("FFmpeg installed"))
+}
+
+async fn uninstall_ffmpeg() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("ffmpeg")?;
+
+    if let Some(why) = pkg::no_installer_reason("Removing FFmpeg").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Uninstalling FFmpeg...");
+    pkg::remove(&["ffmpeg", "ffmpeg-free"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("FFmpeg uninstall failed: {e}"))
+    })?;
+    Ok(ok("FFmpeg removed"))
+}
+
+// ── PostgreSQL (native host) ───────────────────────────────────────────
+
+async fn install_postgresql() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("postgresql")?;
+
+    if let Some(why) = pkg::no_installer_reason("Installing PostgreSQL").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Installing native PostgreSQL...");
+    pkg::install(&["postgresql"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("PostgreSQL install failed: {e}"))
+    })?;
+    let _ = pkg::install_available(&["postgresql-contrib"]).await;
+
+    if pkg::manager().await == pkg::PkgMgr::Rpm
+        && !std::path::Path::new("/var/lib/pgsql/data/PG_VERSION").exists()
+    {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(120),
+            safe_command_unsandboxed("postgresql-setup", &[]).args(["--initdb"]).output(),
+        )
+        .await;
+    }
+
+    let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["enable", "--now", "postgresql"]).output()).await;
+    Ok(ok("PostgreSQL installed and started"))
+}
+
+async fn uninstall_postgresql() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("postgresql")?;
+
+    if let Some(why) = pkg::no_installer_reason("Removing PostgreSQL").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Uninstalling native PostgreSQL...");
+    let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["stop", "postgresql"]).output()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["disable", "postgresql"]).output()).await;
+    pkg::remove(&["postgresql", "postgresql-contrib"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("PostgreSQL uninstall failed: {e}"))
+    })?;
+    Ok(ok("PostgreSQL stopped and removed (data directories preserved)"))
+}
+
+// ── Valkey ─────────────────────────────────────────────────────────────
+
+async fn install_valkey() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("valkey")?;
+
+    if let Some(why) = pkg::no_installer_reason("Installing Valkey").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Installing Valkey...");
+    pkg::install(&["valkey"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Valkey install failed: {e}"))
+    })?;
+    let unit = pkg::service_name("valkey-server").await;
+    let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["enable", "--now", &unit]).output()).await;
+    if !is_active(&unit).await {
+        let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["enable", "--now", "valkey"]).output()).await;
+    }
+    Ok(ok("Valkey installed and started"))
+}
+
+async fn uninstall_valkey() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("valkey")?;
+
+    if let Some(why) = pkg::no_installer_reason("Removing Valkey").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Uninstalling Valkey...");
+    for unit in ["valkey", "valkey-server"] {
+        let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["stop", unit]).output()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["disable", unit]).output()).await;
+    }
+    pkg::remove(&["valkey", "valkey-server"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Valkey uninstall failed: {e}"))
+    })?;
+    Ok(ok("Valkey stopped and removed"))
+}
+
+// ── ClamAV ─────────────────────────────────────────────────────────────
+
+async fn install_clamav() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("clamav")?;
+
+    if let Some(why) = pkg::no_installer_reason("Installing ClamAV").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Installing ClamAV...");
+    pkg::install(&["clamav"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("ClamAV install failed: {e}"))
+    })?;
+    let _ = pkg::install_available(&["clamav-daemon", "clamav-freshclam"]).await;
+    let daemon = pkg::service_name("clamav-daemon").await;
+    let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["enable", "--now", &daemon]).output()).await;
+    Ok(ok("ClamAV antivirus installed"))
+}
+
+async fn uninstall_clamav() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("clamav")?;
+
+    if let Some(why) = pkg::no_installer_reason("Removing ClamAV").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Uninstalling ClamAV...");
+    for unit in ["clamav-daemon", "clamav-freshclam", "clamd@scan"] {
+        let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["stop", unit]).output()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["disable", unit]).output()).await;
+    }
+    pkg::remove(&["clamav", "clamav-daemon", "clamav-freshclam"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("ClamAV uninstall failed: {e}"))
+    })?;
+    Ok(ok("ClamAV removed"))
+}
+
+// ── Lynis ──────────────────────────────────────────────────────────────
+
+async fn install_lynis() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("lynis")?;
+
+    if let Some(why) = pkg::no_installer_reason("Installing Lynis").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Installing Lynis...");
+    pkg::install(&["lynis"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Lynis install failed: {e}"))
+    })?;
+    Ok(ok("Lynis security auditing tool installed"))
+}
+
+async fn uninstall_lynis() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("lynis")?;
+
+    if let Some(why) = pkg::no_installer_reason("Removing Lynis").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Uninstalling Lynis...");
+    pkg::remove(&["lynis"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Lynis uninstall failed: {e}"))
+    })?;
+    Ok(ok("Lynis removed"))
+}
+
+// ── CrowdSec Firewall Bouncer ──────────────────────────────────────────
+
+async fn install_crowdsec_bouncer() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("crowdsec-bouncer")?;
+
+    if !which("cscli").await && !which("crowdsec").await && !is_installed("crowdsec").await {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "CrowdSec engine is not installed on this server. Install CrowdSec first before installing the firewall bouncer.",
+        ));
+    }
+    if let Some(why) = pkg::no_installer_reason("Installing CrowdSec Firewall Bouncer").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Installing CrowdSec Firewall Bouncer...");
+    let pkg_name = if pkg::available("crowdsec-firewall-bouncer-iptables").await {
+        "crowdsec-firewall-bouncer-iptables"
+    } else if pkg::available("crowdsec-firewall-bouncer").await {
+        "crowdsec-firewall-bouncer"
+    } else {
+        "crowdsec-firewall-bouncer-iptables"
+    };
+    pkg::install(&[pkg_name]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("CrowdSec Firewall Bouncer install failed: {e}"))
+    })?;
+    let _ = tokio::time::timeout(Duration::from_secs(60), safe_command("systemctl").args(["enable", "--now", "crowdsec-firewall-bouncer"]).output()).await;
+    Ok(ok("CrowdSec Firewall Bouncer installed and started"))
+}
+
+async fn uninstall_crowdsec_bouncer() -> Result<Json<serde_json::Value>, ApiErr> {
+    use crate::services::pkg;
+    let _lock = acquire_service_lock("crowdsec-bouncer")?;
+
+    if let Some(why) = pkg::no_installer_reason("Removing CrowdSec Firewall Bouncer").await {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, &why));
+    }
+    tracing::info!("Uninstalling CrowdSec Firewall Bouncer...");
+    let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["stop", "crowdsec-firewall-bouncer"]).output()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(30), safe_command("systemctl").args(["disable", "crowdsec-firewall-bouncer"]).output()).await;
+    pkg::remove(&["crowdsec-firewall-bouncer-iptables", "crowdsec-firewall-bouncer"]).await.map_err(|e| {
+        err(StatusCode::INTERNAL_SERVER_ERROR, &format!("CrowdSec Firewall Bouncer uninstall failed: {e}"))
+    })?;
+    Ok(ok("CrowdSec Firewall Bouncer stopped and removed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_service_install_lock_blocks_concurrent_and_releases() {
+        let g1 = acquire_service_lock("test-lock-svc-a").expect("first lock acquires");
+        let conflict = acquire_service_lock("test-lock-svc-a");
+        assert!(conflict.is_err(), "concurrent same-service op must return conflict");
+        if let Err((status, _)) = conflict {
+            assert_eq!(status, StatusCode::CONFLICT);
+        }
+        let g2 = acquire_service_lock("test-lock-svc-b").expect("distinct service does not block");
+        drop(g1);
+        drop(g2);
+        let g3 = acquire_service_lock("test-lock-svc-a").expect("lock must release when guard drops");
+        drop(g3);
+    }
+
+    #[test]
+    fn test_parse_crs_checksum() {
+        let sample = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  coreruleset-4.25.0.tar.gz\n";
+        assert_eq!(
+            parse_crs_checksum(sample, "coreruleset-4.25.0.tar.gz").as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(parse_crs_checksum(sample, "other.tar.gz"), None);
+    }
 }

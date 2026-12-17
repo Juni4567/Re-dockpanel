@@ -633,6 +633,122 @@ pub static APPS_MEM_CHECK: Prereq = Prereq {
     outcomes: &[&APPS_MEM_NOT_CHECKED, &APPS_MEM_OVER_TOTAL, &APPS_MEM_OVER_FREE, &APPS_MEM_FITS],
 };
 
+pub static APPS_DOCKER_UNKNOWN: Outcome = Outcome {
+    id: "unknown",
+    state: PrereqState::Unknown,
+    severity: PrereqSeverity::Info,
+    title: "Couldn't check Docker daemon",
+    title_plural: "",
+    detail: "DockPanel couldn't verify whether the Docker daemon is running on this server, so \
+             deployment will be attempted as-is.",
+    fix: "Nothing — a check that cannot run must never turn into a refusal. If the deploy fails \
+          with a connection error, check that Docker is running.",
+    vars: &[],
+};
+
+pub static APPS_DOCKER_UNREACHABLE: Outcome = Outcome {
+    id: "unreachable",
+    state: PrereqState::Unsatisfied,
+    severity: PrereqSeverity::Blocking,
+    title: "Docker daemon is not reachable",
+    title_plural: "",
+    detail: "The Docker daemon on this server did not respond when DockPanel checked running \
+             containers, so a new container cannot be pulled or started.",
+    fix: "Install or start the Docker daemon on this server (`systemctl start docker`), then \
+          recheck.",
+    vars: &[],
+};
+
+pub static APPS_DOCKER_READY: Outcome = Outcome {
+    id: "ready",
+    state: PrereqState::Satisfied,
+    severity: PrereqSeverity::Info,
+    title: "Docker daemon is running",
+    title_plural: "",
+    detail: "The Docker daemon on this server responded.",
+    fix: "",
+    vars: &[],
+};
+
+pub static APPS_DOCKER_CHECK: Prereq = Prereq {
+    key: "apps.docker_daemon",
+    vertical: "Docker apps",
+    question: "Is the Docker daemon reachable on this server?",
+    why: "Every Docker app deploy pulls an image and starts a container on the host daemon. When \
+          the daemon is stopped or not installed, the form stays submittable until deploy fails \
+          with a daemon connection error.",
+    severity_policy: "Blocking when the daemon is known to be unreachable, because no container \
+                      can start. Unknown — never a refusal — when this server could not be asked.",
+    surfaces: &[
+        "The Docker app deploy dialog, above the Deploy button",
+        "`POST /api/apps/deploy`, which refuses with 412 by calling this same check",
+    ],
+    outcomes: &[&APPS_DOCKER_UNKNOWN, &APPS_DOCKER_UNREACHABLE, &APPS_DOCKER_READY],
+};
+
+pub static APPS_DISK_NOT_CHECKED: Outcome = Outcome {
+    id: "not_checked",
+    state: PrereqState::Unknown,
+    severity: PrereqSeverity::Info,
+    title: "Disk space not checked",
+    title_plural: "",
+    detail: "Available disk space on this server couldn't be read.",
+    fix: "",
+    vars: &[],
+};
+
+pub static APPS_DISK_CRITICAL: Outcome = Outcome {
+    id: "critical",
+    state: PrereqState::Unsatisfied,
+    severity: PrereqSeverity::Blocking,
+    title: "Less than 512 MB disk space free",
+    title_plural: "",
+    detail: "Only {free_mb} MB is free on `/`. At least 512 MB of free space is required to pull \
+             an image and start a container without exhausting the root filesystem.",
+    fix: "Free up disk space or prune unused Docker images (`Apps → Images → Prune`) before \
+          deploying.",
+    vars: &[Var { name: "free_mb", example: "320" }],
+};
+
+pub static APPS_DISK_LOW: Outcome = Outcome {
+    id: "low",
+    state: PrereqState::Unsatisfied,
+    severity: PrereqSeverity::Warning,
+    title: "Low disk space ({free_mb} MB free)",
+    title_plural: "",
+    detail: "Only {free_mb} MB is free on `/`. Container images and logs can quickly exhaust less \
+             than 2 GB of free space.",
+    fix: "Consider freeing disk space or pruning unused Docker images before deploying.",
+    vars: &[Var { name: "free_mb", example: "1200" }],
+};
+
+pub static APPS_DISK_OK: Outcome = Outcome {
+    id: "ok",
+    state: PrereqState::Satisfied,
+    severity: PrereqSeverity::Info,
+    title: "Enough disk space",
+    title_plural: "",
+    detail: "{free_mb} MB free on `/`.",
+    fix: "",
+    vars: &[Var { name: "free_mb", example: "24500" }],
+};
+
+pub static APPS_DISK_CHECK: Prereq = Prereq {
+    key: "apps.disk_headroom",
+    vertical: "Docker apps",
+    question: "Does this server have enough free disk space?",
+    why: "Pulling container images and storing writable layers can fill a tight root filesystem. \
+          Less than 2 GB is risky, and less than 512 MB leaves no room to unpack a base image \
+          cleanly.",
+    severity_policy: "Blocking below 512 MB free on `/`, warning between 512 MB and 2048 MB. \
+                      Unknown when disk headroom could not be read.",
+    surfaces: &[
+        "The Docker app deploy dialog, above the Deploy button",
+        "`POST /api/apps/deploy`, which refuses with 412 when free space is under 512 MB",
+    ],
+    outcomes: &[&APPS_DISK_NOT_CHECKED, &APPS_DISK_CRITICAL, &APPS_DISK_LOW, &APPS_DISK_OK],
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Mail
 // ─────────────────────────────────────────────────────────────────────────────
@@ -926,6 +1042,8 @@ pub static PREREQS: &[&Prereq] = &[
     &APPS_PORT_CHECK,
     &APPS_NAME_CHECK,
     &APPS_MEM_CHECK,
+    &APPS_DOCKER_CHECK,
+    &APPS_DISK_CHECK,
     &MAIL_DKIM_CHECK,
     &MAIL_DNS_CHECK,
     &BACKUPS_DEST_CHECK,

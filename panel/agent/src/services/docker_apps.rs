@@ -543,6 +543,7 @@ static TEMPLATE_CMD: &[(&str, &[&str])] = &[
             "/entrypoint.sh db createdb && /entrypoint.sh db migrate && /entrypoint.sh run",
         ],
     ),
+    ("nats", &["-js", "-sd", "/data", "-m", "8222"]),
 ];
 
 /// The catalogue's command for whatever template a running container came from.
@@ -2908,6 +2909,65 @@ static TEMPLATES: &[AppTemplateDef] = &[
         ],
         volumes: &[],
     },
+    // ─── New Cloud Tools ─────────────────────────────────────────
+    AppTemplateDef {
+        id: "rabbitmq",
+        name: "RabbitMQ",
+        description: "Open-source message broker with AMQP support and web management UI",
+        category: "Tools",
+        image: "rabbitmq:4-management-alpine",
+        default_port: 15672,
+        container_port: "15672/tcp",
+        env_vars: &[
+            EnvVarDef { name: "RABBITMQ_DEFAULT_USER", label: "Admin Username", default: "admin", required: false, secret: false },
+            EnvVarDef { name: "RABBITMQ_DEFAULT_PASS", label: "Admin Password", default: "", required: true, secret: true },
+        ],
+        volumes: &["/var/lib/rabbitmq"],
+    },
+    AppTemplateDef {
+        id: "nats",
+        name: "NATS Server",
+        description: "High-performance cloud-native messaging system with JetStream persistence and monitoring",
+        category: "Networking",
+        image: "nats:2-alpine",
+        default_port: 8222,
+        container_port: "8222/tcp",
+        env_vars: &[],
+        volumes: &["/data"],
+    },
+    AppTemplateDef {
+        id: "memcached",
+        name: "Memcached",
+        description: "High-performance distributed in-memory object caching system",
+        category: "Database",
+        image: "memcached:1.6-alpine",
+        default_port: 11211,
+        container_port: "11211/tcp",
+        env_vars: &[],
+        volumes: &[],
+    },
+    AppTemplateDef {
+        id: "beszel",
+        name: "Beszel",
+        description: "Lightweight server resource monitoring hub with historical stats and alerts",
+        category: "Monitoring",
+        image: "henrygd/beszel:0.10",
+        default_port: 8090,
+        container_port: "8090/tcp",
+        env_vars: &[],
+        volumes: &["/beszel_data"],
+    },
+    AppTemplateDef {
+        id: "pocketbase",
+        name: "PocketBase",
+        description: "Open-source Go backend with embedded SQLite, realtime subscriptions, and auth UI",
+        category: "Development",
+        image: "ghcr.io/muchobien/pocketbase:0.26",
+        default_port: 8091,
+        container_port: "8090/tcp",
+        env_vars: &[],
+        volumes: &["/pb/pb_data"],
+    },
 ];
 
 /// Convert a static template definition to the owned serializable type.
@@ -3901,6 +3961,35 @@ fn chown_root_owned_entries(
     Ok(changed)
 }
 
+/// Validate an operator-supplied container image tag override (`[A-Za-z0-9._-]{1,128}`).
+pub fn is_valid_image_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Replace the `:tag` suffix of `base_image` with `image_tag` when supplied,
+/// preserving any registry host `:port` before the last `/`.
+pub fn resolve_image_with_tag(base_image: &str, image_tag: Option<&str>) -> Result<String, String> {
+    let Some(raw_tag) = image_tag.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(base_image.to_string());
+    };
+    if !is_valid_image_tag(raw_tag) {
+        return Err("Invalid image tag (expected 1-128 characters matching [A-Za-z0-9._-])".into());
+    }
+    let without_digest = base_image.split('@').next().unwrap_or(base_image);
+    let last_slash = without_digest.rfind('/');
+    let repo = match without_digest.rfind(':') {
+        Some(colon_idx) if last_slash.map_or(true, |slash_idx| colon_idx > slash_idx) => {
+            &without_digest[..colon_idx]
+        }
+        _ => without_digest,
+    };
+    Ok(format!("{repo}:{raw_tag}"))
+}
+
 /// Deploy an app from a template: pull image, create container, start it.
 pub async fn deploy_app(
     template_id: &str,
@@ -3913,6 +4002,7 @@ pub async fn deploy_app(
     user_id: Option<&str>,
     gpu_enabled: bool,
     gpu_indices: Option<Vec<u32>>,
+    image_tag: Option<&str>,
 ) -> Result<DeployResult, String> {
     // Refused before anything is pulled or created. An app called
     // `dockpanel-app-<something>` owns the very directory a recreate of the app
@@ -3933,6 +4023,8 @@ pub async fn deploy_app(
         .find(|t| t.id == template_id)
         .ok_or_else(|| format!("Unknown template: {template_id}"))?;
 
+    let effective_image = resolve_image_with_tag(template.image, image_tag)?;
+
     let docker =
         Docker::connect_with_local_defaults().map_err(|e| format!("Docker connect failed: {e}"))?;
 
@@ -3940,20 +4032,40 @@ pub async fn deploy_app(
     let pull_result = tokio::time::timeout(std::time::Duration::from_secs(300), async {
         let mut pull = docker.create_image(
             Some(CreateImageOptions {
-                from_image: template.image,
+                from_image: effective_image.as_str(),
                 ..Default::default()
             }),
             None,
-            registry_credentials_for(template.image),
+            registry_credentials_for(&effective_image),
         );
+        let mut last_log = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(5))
+            .unwrap_or_else(std::time::Instant::now);
+        let mut pull_err: Option<String> = None;
         while let Some(result) = pull.next().await {
-            if let Err(e) = result {
-                tracing::warn!("Image pull warning: {e}");
+            match result {
+                Ok(info) => {
+                    if last_log.elapsed() >= std::time::Duration::from_secs(1) {
+                        if let Some(status) = info.status.as_deref() {
+                            tracing::info!("Pulling {effective_image}: {status}");
+                            last_log = std::time::Instant::now();
+                        }
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    tracing::warn!("Image pull error for {effective_image}: {msg}");
+                    pull_err = Some(msg);
+                }
             }
         }
-    }).await;
-    if pull_result.is_err() {
-        return Err(format!("Image pull timed out for {}", template.image));
+        pull_err
+    })
+    .await;
+    match pull_result {
+        Err(_) => return Err(format!("Image pull timed out for {effective_image}")),
+        Ok(Some(e)) => return Err(format!("Failed to pull image {effective_image}: {e}")),
+        Ok(None) => {}
     }
 
     let container_name = format!("{CONTAINER_NAME_PREFIX}{name}");
@@ -3997,7 +4109,7 @@ pub async fn deploy_app(
     let volume_owner = if template.volumes.is_empty() {
         None
     } else {
-        resolve_volume_owner(&docker, template.image).await
+        resolve_volume_owner(&docker, &effective_image).await
     };
 
     // Volume binds — create dirs and canonicalize to prevent symlink TOCTOU
@@ -4022,7 +4134,7 @@ pub async fn deploy_app(
         // check is what proves the path is one of ours, and writing into a
         // directory is exactly the operation a symlink escape would want to
         // borrow.
-        seed_volume_from_image(&docker, template.image, vol, &resolved_str).await;
+        seed_volume_from_image(&docker, &effective_image, vol, &resolved_str).await;
 
         // Chown AFTER the prefix check, never before — the check is what proves the
         // path is one of ours, and a chown is exactly the operation a symlink escape
@@ -4140,7 +4252,7 @@ pub async fn deploy_app(
     exposed_ports.insert(template.container_port.to_string(), HashMap::new());
 
     let config = Config {
-        image: Some(template.image.to_string()),
+        image: Some(effective_image.clone()),
         // None for all but one template, which leaves the image's own CMD in charge.
         // See TEMPLATE_CMD: without this the container inherits a default that may
         // print usage and exit 0, which restarts forever instead of serving (#101).
@@ -5399,8 +5511,34 @@ pub async fn update_app(container_id: &str) -> Result<UpdateResult, String> {
         .await
         .map_err(|e| format!("Failed to remove old container: {e}"))?;
 
+    let previous_image_id = running_image.clone().or_else(|| config.image.clone());
     let mut env_list = config.env.clone().unwrap_or_default();
     let networking_config = reattach_sidecar_if_any(config.labels.as_ref(), &app_name, &mut env_list);
+    let working_dir = if config.working_dir.as_deref() == Some("") {
+        None
+    } else {
+        config.working_dir
+    };
+
+    // Keep a full Config backed by `previous_image_id` before moving fields into
+    // `new_config`, so if container creation or startup fails after deleting the
+    // old container we can restore the previous working container.
+    let rollback_config = previous_image_id.map(|prev_img| {
+        let mut rb_env = config.env.clone().unwrap_or_default();
+        let rb_net = reattach_sidecar_if_any(config.labels.as_ref(), &app_name, &mut rb_env);
+        Config {
+            image: Some(prev_img),
+            env: if rb_env.is_empty() { None } else { Some(rb_env) },
+            exposed_ports: config.exposed_ports.clone(),
+            labels: config.labels.clone(),
+            host_config: Some(host_config.clone()),
+            networking_config: rb_net,
+            cmd: config.cmd.clone(),
+            entrypoint: config.entrypoint.clone(),
+            working_dir: working_dir.clone(),
+            ..Default::default()
+        }
+    });
 
     let new_config = Config {
         image: config.image,
@@ -5411,15 +5549,11 @@ pub async fn update_app(container_id: &str) -> Result<UpdateResult, String> {
         networking_config,
         cmd: config.cmd,
         entrypoint: config.entrypoint,
-        working_dir: if config.working_dir.as_deref() == Some("") {
-            None
-        } else {
-            config.working_dir
-        },
+        working_dir,
         ..Default::default()
     };
 
-    let container = docker
+    let container = match docker
         .create_container(
             Some(CreateContainerOptions {
                 name: name.as_str(),
@@ -5428,13 +5562,34 @@ pub async fn update_app(container_id: &str) -> Result<UpdateResult, String> {
             new_config,
         )
         .await
-        .map_err(|e| format!("Failed to create updated container: {e}"))?;
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let rb_msg =
+                rollback_updated_container(&docker, &name, was_running, rollback_config).await;
+            return Err(format!("Failed to create updated container ({rb_msg}): {e}"));
+        }
+    };
 
     if was_running {
-        docker
+        if let Err(e) = docker
             .start_container(&container.id, None::<StartContainerOptions<String>>)
             .await
-            .map_err(|e| format!("Failed to start updated container: {e}"))?;
+        {
+            let _ = docker
+                .remove_container(
+                    &container.id,
+                    Some(RemoveContainerOptions {
+                        v: false,
+                        force: true,
+                        ..Default::default()
+                    }),
+                )
+                .await;
+            let rb_msg =
+                rollback_updated_container(&docker, &name, true, rollback_config).await;
+            return Err(format!("Failed to start updated container ({rb_msg}): {e}"));
+        }
     } else {
         tracing::info!("{name} was stopped before the update; leaving it stopped.");
     }
@@ -5463,6 +5618,40 @@ pub async fn update_app(container_id: &str) -> Result<UpdateResult, String> {
         migrated_volumes: migrated,
         repaired_volumes: repaired,
     })
+}
+
+async fn rollback_updated_container(
+    docker: &Docker,
+    name: &str,
+    was_running: bool,
+    rollback_config: Option<Config<String>>,
+) -> String {
+    let Some(rb_cfg) = rollback_config else {
+        return "no previous image recorded for rollback".to_string();
+    };
+    match docker
+        .create_container(
+            Some(CreateContainerOptions {
+                name,
+                platform: None,
+            }),
+            rb_cfg,
+        )
+        .await
+    {
+        Ok(rb) => {
+            if was_running {
+                if let Err(se) = docker
+                    .start_container(&rb.id, None::<StartContainerOptions<String>>)
+                    .await
+                {
+                    return format!("rolled back container created but failed to start: {se}");
+                }
+            }
+            "rolled back to previous image".to_string()
+        }
+        Err(ce) => format!("rollback recreate failed: {ce}"),
+    }
 }
 
 /// Change a managed container's image, preserving its full runtime configuration.
@@ -7404,6 +7593,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         )
         .await
         .expect_err("a name that shadows another app's data directory must be refused");
@@ -7761,7 +7951,7 @@ mod tests {
             let mut deployed_ok = false;
 
             let outcome = match deploy_app(
-                t.id, &name, port, env, None, None, None, None, false, None,
+                t.id, &name, port, env, None, None, None, None, false, None, None,
             )
             .await
             {

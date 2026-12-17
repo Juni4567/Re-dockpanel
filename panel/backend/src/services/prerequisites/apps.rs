@@ -18,6 +18,8 @@
 use std::collections::HashMap;
 
 use super::copy::{
+    APPS_DISK_CHECK, APPS_DISK_CRITICAL, APPS_DISK_LOW, APPS_DISK_NOT_CHECKED, APPS_DISK_OK,
+    APPS_DOCKER_CHECK, APPS_DOCKER_READY, APPS_DOCKER_UNKNOWN, APPS_DOCKER_UNREACHABLE,
     APPS_ENV_ALL_PRESENT, APPS_ENV_CHECK, APPS_ENV_MISSING_SECRETS, APPS_ENV_MISSING_SETTINGS,
     APPS_MEM_CHECK, APPS_MEM_FITS, APPS_MEM_NOT_CHECKED, APPS_MEM_OVER_FREE, APPS_MEM_OVER_TOTAL,
     APPS_NAME_AVAILABLE, APPS_NAME_CHECK, APPS_NAME_TAKEN, APPS_NAME_UNSET, APPS_PORT_CHECK,
@@ -66,6 +68,11 @@ pub struct HostFacts {
     /// — an older fleet agent has no `/system/port-check`, and a check we cannot
     /// run must degrade to `unknown`, never to a refusal.
     pub port_probe_free: Option<bool>,
+    /// Whether the host Docker daemon answered `/apps`. `None` when the agent
+    /// itself could not be contacted (degrades to `Unknown`).
+    pub docker_reachable: Option<bool>,
+    /// Free disk space on `/` in megabytes, if reported by `/system/info`.
+    pub disk_free_mb: Option<u64>,
 }
 
 impl HostFacts {
@@ -274,6 +281,37 @@ pub fn check_resource_headroom(intent: &AppDeployIntent, facts: &HostFacts) -> P
     APPS_MEM_CHECK.result(&APPS_MEM_FITS, &vars)
 }
 
+/// Check: is the host Docker daemon reachable?
+pub fn check_docker_reachable(facts: &HostFacts) -> PrereqResult {
+    match facts.docker_reachable {
+        None => APPS_DOCKER_CHECK.result(&APPS_DOCKER_UNKNOWN, &[]),
+        Some(false) => APPS_DOCKER_CHECK.result(&APPS_DOCKER_UNREACHABLE, &[]),
+        Some(true) => APPS_DOCKER_CHECK.result(&APPS_DOCKER_READY, &[]),
+    }
+}
+
+/// Check: does `/` have sufficient disk headroom (block < 512 MB, warn < 2048 MB)?
+pub fn check_disk_headroom(facts: &HostFacts) -> PrereqResult {
+    let Some(free_mb) = facts.disk_free_mb else {
+        return APPS_DISK_CHECK.result(&APPS_DISK_NOT_CHECKED, &[]);
+    };
+    let free_s = free_mb.to_string();
+    let vars = [("free_mb", free_s.as_str())];
+    if free_mb < 512 {
+        APPS_DISK_CHECK
+            .result(&APPS_DISK_CRITICAL, &vars)
+            .with_expected("512 MB free".to_string())
+            .with_observed(vec![format!("{free_mb} MB free")])
+    } else if free_mb < 2048 {
+        APPS_DISK_CHECK
+            .result(&APPS_DISK_LOW, &vars)
+            .with_expected("2048 MB free".to_string())
+            .with_observed(vec![format!("{free_mb} MB free")])
+    } else {
+        APPS_DISK_CHECK.result(&APPS_DISK_OK, &vars)
+    }
+}
+
 /// Evaluate every Docker-app prerequisite for one intended deploy.
 ///
 /// Order matters only for presentation: the first blocker is the one the caller
@@ -284,6 +322,8 @@ pub fn evaluate(intent: &AppDeployIntent, specs: &[AppEnvSpec], facts: &HostFact
         check_port_available(intent, facts),
         check_name_available(intent, facts),
         check_resource_headroom(intent, facts),
+        check_docker_reachable(facts),
+        check_disk_headroom(facts),
     ]
 }
 
@@ -553,6 +593,11 @@ mod tests {
             &{ let mut i = intent(); i.memory_mb = Some(1500); i },
             &HostFacts { mem_total_mb: Some(2048), mem_used_mb: Some(1000), ..Default::default() },
         ));
+        cases.push(check_docker_reachable(&HostFacts { docker_reachable: Some(false), ..Default::default() }));
+        cases.push(check_docker_reachable(&HostFacts { docker_reachable: Some(true), ..Default::default() }));
+        cases.push(check_disk_headroom(&HostFacts { disk_free_mb: Some(256), ..Default::default() }));
+        cases.push(check_disk_headroom(&HostFacts { disk_free_mb: Some(1024), ..Default::default() }));
+        cases.push(check_disk_headroom(&HostFacts { disk_free_mb: Some(4096), ..Default::default() }));
 
         for r in cases {
             assert!(!r.title.contains('{'), "unfilled placeholder in title: {}", r.title);

@@ -1,6 +1,6 @@
 {
   "_generated": "Do not edit. Source of truth is TEMPLATES in panel/agent/src/services/docker_apps.rs. Regenerate with UPDATE_TEMPLATE_CATALOGUE=1 cargo test -p dockpanel-agent catalogue",
-  "count": 147,
+  "count": 152,
   "templates": [
     {
       "category": "CMS",
@@ -3567,6 +3567,90 @@
       "image": "posthog/posthog:latest",
       "name": "PostHog",
       "volumes": []
+    },
+    {
+      "category": "Tools",
+      "cmd": null,
+      "container_port": "15672/tcp",
+      "default_port": 15672,
+      "env_vars": [
+        {
+          "default": "admin",
+          "label": "Admin Username",
+          "name": "RABBITMQ_DEFAULT_USER",
+          "required": false,
+          "secret": false
+        },
+        {
+          "default": "",
+          "label": "Admin Password",
+          "name": "RABBITMQ_DEFAULT_PASS",
+          "required": true,
+          "secret": true
+        }
+      ],
+      "id": "rabbitmq",
+      "image": "rabbitmq:4-management-alpine",
+      "name": "RabbitMQ",
+      "volumes": [
+        "/var/lib/rabbitmq"
+      ]
+    },
+    {
+      "category": "Networking",
+      "cmd": [
+        "-js",
+        "-sd",
+        "/data",
+        "-m",
+        "8222"
+      ],
+      "container_port": "8222/tcp",
+      "default_port": 8222,
+      "env_vars": [],
+      "id": "nats",
+      "image": "nats:2-alpine",
+      "name": "NATS Server",
+      "volumes": [
+        "/data"
+      ]
+    },
+    {
+      "category": "Database",
+      "cmd": null,
+      "container_port": "11211/tcp",
+      "default_port": 11211,
+      "env_vars": [],
+      "id": "memcached",
+      "image": "memcached:1.6-alpine",
+      "name": "Memcached",
+      "volumes": []
+    },
+    {
+      "category": "Monitoring",
+      "cmd": null,
+      "container_port": "8090/tcp",
+      "default_port": 8090,
+      "env_vars": [],
+      "id": "beszel",
+      "image": "henrygd/beszel:0.10",
+      "name": "Beszel",
+      "volumes": [
+        "/beszel_data"
+      ]
+    },
+    {
+      "category": "Development",
+      "cmd": null,
+      "container_port": "8090/tcp",
+      "default_port": 8091,
+      "env_vars": [],
+      "id": "pocketbase",
+      "image": "ghcr.io/muchobien/pocketbase:0.26",
+      "name": "PocketBase",
+      "volumes": [
+        "/pb/pb_data"
+      ]
     }
   ]
 }

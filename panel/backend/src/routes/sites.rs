@@ -1867,7 +1867,32 @@ pub async fn get_one(
 /// frontend no longer carries a third and fourth copy: both pickers read the
 /// live list from `GET /api/php/versions`, which is the agent's answer for the
 /// server the site actually runs on.
+/// Baseline PHP versions documented/pinned by the panel (`const PHP_VERSIONS`
+/// retained as the baseline suggestion set while format validation below admits
+/// any canonical `major.minor` release such as `8.6` or `9.0` dynamically).
+#[allow(dead_code)]
 const PHP_VERSIONS: &[&str] = &["8.1", "8.2", "8.3", "8.4", "8.5"];
+
+/// Canonical PHP `major.minor` validator (`7..=99`, `0..=99`, no leading zeros).
+pub(crate) fn is_valid_php_version(v: &str) -> bool {
+    let v = v.trim();
+    let Some((maj_s, min_s)) = v.split_once('.') else {
+        return false;
+    };
+    if maj_s.is_empty()
+        || min_s.is_empty()
+        || !maj_s.bytes().all(|b| b.is_ascii_digit())
+        || !min_s.bytes().all(|b| b.is_ascii_digit())
+        || (maj_s.len() > 1 && maj_s.starts_with('0'))
+        || (min_s.len() > 1 && min_s.starts_with('0'))
+    {
+        return false;
+    }
+    match (maj_s.parse::<u32>(), min_s.parse::<u32>()) {
+        (Ok(maj), Ok(min)) => (7..=99).contains(&maj) && min <= 99,
+        _ => false,
+    }
+}
 
 /// PUT /api/sites/{id}/php — Switch PHP version for a site.
 #[derive(serde::Deserialize)]
@@ -1883,10 +1908,10 @@ pub async fn switch_php(
 ) -> Result<Json<Site>, ApiError> {
     let version = body.version.trim();
 
-    if !PHP_VERSIONS.contains(&version) {
+    if !is_valid_php_version(version) {
         return Err(err(
             StatusCode::BAD_REQUEST,
-            &format!("Invalid PHP version. Allowed: {}", PHP_VERSIONS.join(", ")),
+            "Invalid PHP version (expected major.minor e.g. 8.3)",
         ));
     }
 
@@ -2025,10 +2050,10 @@ pub async fn switch_runtime(
                     "php_version is required when switching to the PHP runtime",
                 )
             })?;
-        if !PHP_VERSIONS.contains(&version) {
+        if !is_valid_php_version(version) {
             return Err(err(
                 StatusCode::BAD_REQUEST,
-                &format!("Invalid PHP version. Allowed: {}", PHP_VERSIONS.join(", ")),
+                "Invalid PHP version (expected major.minor e.g. 8.3)",
             ));
         }
         Some(version.to_string())
@@ -2136,10 +2161,10 @@ pub async fn php_install(
     // side spawns and answers 202 before it has heard from anything, so an
     // unchecked version would be reported as "started" and only contradicted
     // later, inside a log the caller has to go and read.
-    if !PHP_VERSIONS.contains(&body.version.as_str()) {
+    if !is_valid_php_version(&body.version) {
         return Err(err(
             StatusCode::BAD_REQUEST,
-            &format!("Invalid PHP version. Allowed: {}", PHP_VERSIONS.join(", ")),
+            "Invalid PHP version (expected major.minor e.g. 8.3)",
         ));
     }
 
@@ -2168,10 +2193,10 @@ pub async fn php_uninstall(
         return Err(err(StatusCode::FORBIDDEN, "Admin only"));
     }
 
-    if !PHP_VERSIONS.contains(&body.version.as_str()) {
+    if !is_valid_php_version(&body.version) {
         return Err(err(
             StatusCode::BAD_REQUEST,
-            &format!("Invalid PHP version. Allowed: {}", PHP_VERSIONS.join(", ")),
+            "Invalid PHP version (expected major.minor e.g. 8.3)",
         ));
     }
 
@@ -4024,6 +4049,21 @@ pub async fn install_php_extension(
         return Err(err(StatusCode::FORBIDDEN, "Admin only"));
     }
     agent.post("/php/extensions/install", Some(body)).await
+        .map_err(|e| agent_error("PHP extension", e))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// POST /api/php/extensions/uninstall — Uninstall a PHP extension (admin only).
+pub async fn uninstall_php_extension(
+    State(_state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    ServerScope(_server_id, agent): ServerScope,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if claims.role != "admin" {
+        return Err(err(StatusCode::FORBIDDEN, "Admin only"));
+    }
+    agent.post("/php/extensions/uninstall", Some(body)).await
         .map_err(|e| agent_error("PHP extension", e))?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -6301,5 +6341,30 @@ mod tests {
         );
 
         srv.abort();
+    }
+
+    #[test]
+    fn test_is_valid_php_version_accepts_dynamic_and_rejects_junk() {
+        for v in PHP_VERSIONS {
+            assert!(is_valid_php_version(v), "baseline {v} must validate");
+        }
+        for v in ["7.4", "8.0", "8.6", "9.0", "10.0", "99.99"] {
+            assert!(is_valid_php_version(v), "dynamic version {v} must be accepted");
+        }
+        for bad in [
+            "",
+            "6.9",
+            "100.0",
+            "8.100",
+            "08.3",
+            "8.03",
+            "8",
+            "8.3.1",
+            "8.3-fpm",
+            "8.3; id",
+            "../8.3",
+        ] {
+            assert!(!is_valid_php_version(bad), "junk '{bad}' must be rejected");
+        }
     }
 }

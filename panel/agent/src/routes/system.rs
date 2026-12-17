@@ -23,6 +23,7 @@ struct SystemInfo {
     swap_used_mb: u64,
     disk_total_gb: f64,
     disk_used_gb: f64,
+    disk_free_mb: u64,
     disk_usage_pct: f32,
     load_avg_1: f64,
     load_avg_5: f64,
@@ -61,11 +62,11 @@ async fn system_info(State(state): State<AppState>) -> Json<SystemInfo> {
 
     // Disk info for root partition
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    let (disk_total, disk_used) = disks
+    let (disk_total, disk_used, disk_available) = disks
         .iter()
         .find(|d| d.mount_point() == std::path::Path::new("/"))
-        .map(|d| (d.total_space(), d.total_space() - d.available_space()))
-        .unwrap_or((0, 0));
+        .map(|d| (d.total_space(), d.total_space().saturating_sub(d.available_space()), d.available_space()))
+        .unwrap_or((0, 0, 0));
 
     let load_avg = System::load_average();
 
@@ -119,6 +120,7 @@ async fn system_info(State(state): State<AppState>) -> Json<SystemInfo> {
         swap_used_mb: swap_used / 1_048_576,
         disk_total_gb: disk_total as f64 / 1_073_741_824.0,
         disk_used_gb: disk_used as f64 / 1_073_741_824.0,
+        disk_free_mb: disk_available / 1_048_576,
         disk_usage_pct: if disk_total > 0 {
             (disk_used as f32 / disk_total as f32) * 100.0
         } else {
