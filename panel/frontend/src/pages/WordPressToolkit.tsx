@@ -963,102 +963,118 @@ export default function WordPressToolkit() {
       {/* Interactive Fleet KPI Strip */}
       {sites.length > 0 && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <button
-            type="button"
-            onClick={() => { setTab("overview"); setStatusFilter("all"); }}
-            className={`text-left bg-dark-800/80 rounded-lg border p-4 transition-all ${
-              tab === "overview" && statusFilter === "all"
-                ? "border-rust-500/50 ring-1 ring-rust-500/25"
-                : "border-dark-600 hover:border-dark-500"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-dark-400 uppercase font-mono tracking-wider">Total WP Sites</span>
-              <MetricInfoTip
-                label="Detected WordPress Sites"
-                description="All active sites on this server/machine detected with a WordPress installation (wp-config.php / wp-includes)."
-              />
-            </div>
-            <div className="text-2xl font-bold text-dark-50 font-mono mt-1.5">{sites.length}</div>
-            <p className="text-[11px] text-dark-400 mt-0.5">Click to view entire fleet</p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => { setTab("overview"); setStatusFilter("clean"); }}
-            className={`text-left bg-dark-800/80 rounded-lg border p-4 transition-all ${
-              tab === "overview" && statusFilter === "clean"
-                ? "border-emerald-500/50 ring-1 ring-emerald-500/25"
-                : "border-dark-600 hover:border-dark-500"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-dark-400 uppercase font-mono tracking-wider">Up-to-Date</span>
-              <MetricInfoTip
-                label="Healthy WordPress Sites"
-                description="Sites with no pending core/plugin updates and zero known security vulnerabilities."
-              />
-            </div>
-            <div className="text-2xl font-bold text-emerald-400 font-mono mt-1.5">{cleanSites}</div>
-            <p className="text-[11px] text-dark-400 mt-0.5">
-              {sites.length > 0 ? `${Math.round((cleanSites / sites.length) * 100)}% of fleet clean` : "No sites"}
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => { setTab("overview"); setStatusFilter("updates"); }}
-            className={`text-left bg-dark-800/80 rounded-lg border p-4 transition-all ${
-              tab === "overview" && statusFilter === "updates"
-                ? "border-warn-500/50 ring-1 ring-warn-500/25"
-                : "border-dark-600 hover:border-dark-500"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-dark-400 uppercase font-mono tracking-wider">Updates Pending</span>
-              <MetricInfoTip
-                label="Sites With Available Updates"
-                description="WordPress sites with newer core, plugin, or theme releases available. Keep sites updated to prevent exploits."
-                ctaLabel={updatesAvailable > 0 ? "Select Outdated" : undefined}
-                onCtaClick={updatesAvailable > 0 ? selectOutdatedSites : undefined}
-              />
-            </div>
-            <div className={`text-2xl font-bold font-mono mt-1.5 ${updatesAvailable > 0 ? "text-warn-400" : "text-dark-100"}`}>
-              {updatesAvailable}
-            </div>
-            <p className="text-[11px] text-dark-400 mt-0.5">
-              {updatesAvailable > 0 ? "Click to filter outdated sites" : "All sites up to date"}
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => { setTab("overview"); setStatusFilter("vulns"); }}
-            className={`text-left bg-dark-800/80 rounded-lg border p-4 transition-all ${
-              tab === "overview" && statusFilter === "vulns"
-                ? "border-danger-500/50 ring-1 ring-danger-500/25"
-                : "border-dark-600 hover:border-dark-500"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-dark-400 uppercase font-mono tracking-wider">Vulnerabilities</span>
-              <MetricInfoTip
-                label="Known Plugin & Core Vulnerabilities"
-                description="Findings from the latest vulnerability scan across installed plugins and WordPress core versions."
-                ctaLabel="Open Security Tab"
-                onCtaClick={() => setTab("security")}
-              />
-            </div>
-            <div className={`text-2xl font-bold font-mono mt-1.5 ${criticalVulns > 0 ? "text-danger-400" : totalVulns > 0 ? "text-warn-400" : "text-dark-100"}`}>
-              {totalVulns}
-              {criticalVulns > 0 && (
-                <span className="text-xs text-danger-400 ml-1.5 font-normal">({criticalVulns} crit)</span>
-              )}
-            </div>
-            <p className="text-[11px] text-dark-400 mt-0.5">
-              {vulnerableSites > 0 ? `${vulnerableSites} site${vulnerableSites === 1 ? "" : "s"} affected` : "No active advisories"}
-            </p>
-          </button>
+          {(
+            [
+              {
+                key: "all" as const,
+                title: "Total WP Sites",
+                activeBorder: "border-rust-500/50 ring-1 ring-rust-500/25",
+                value: sites.length,
+                valueClass: "text-dark-50",
+                subtitle: "Click to view entire fleet",
+                tip: {
+                  label: "Detected WordPress Sites",
+                  description:
+                    "All active sites on this server/machine detected with a WordPress installation (wp-config.php / wp-includes).",
+                },
+              },
+              {
+                key: "clean" as const,
+                title: "Up-to-Date",
+                activeBorder: "border-emerald-500/50 ring-1 ring-emerald-500/25",
+                value: cleanSites,
+                valueClass: "text-emerald-400",
+                subtitle:
+                  sites.length > 0
+                    ? `${Math.round((cleanSites / sites.length) * 100)}% of fleet clean`
+                    : "No sites",
+                tip: {
+                  label: "Healthy WordPress Sites",
+                  description:
+                    "Sites with no pending core/plugin updates and zero known security vulnerabilities.",
+                },
+              },
+              {
+                key: "updates" as const,
+                title: "Updates Pending",
+                activeBorder: "border-warn-500/50 ring-1 ring-warn-500/25",
+                value: updatesAvailable,
+                valueClass: updatesAvailable > 0 ? "text-warn-400" : "text-dark-100",
+                subtitle:
+                  updatesAvailable > 0 ? "Click to filter outdated sites" : "All sites up to date",
+                tip: {
+                  label: "Sites With Available Updates",
+                  description:
+                    "WordPress sites with newer core, plugin, or theme releases available. Keep sites updated to prevent exploits.",
+                  ctaLabel: updatesAvailable > 0 ? "Select Outdated" : undefined,
+                  onCtaClick: updatesAvailable > 0 ? selectOutdatedSites : undefined,
+                },
+              },
+              {
+                key: "vulns" as const,
+                title: "Vulnerabilities",
+                activeBorder: "border-danger-500/50 ring-1 ring-danger-500/25",
+                value: (
+                  <>
+                    {totalVulns}
+                    {criticalVulns > 0 && (
+                      <span className="text-xs text-danger-400 ml-1.5 font-normal">
+                        ({criticalVulns} crit)
+                      </span>
+                    )}
+                  </>
+                ),
+                valueClass:
+                  criticalVulns > 0
+                    ? "text-danger-400"
+                    : totalVulns > 0
+                      ? "text-warn-400"
+                      : "text-dark-100",
+                subtitle:
+                  vulnerableSites > 0
+                    ? `${vulnerableSites} site${vulnerableSites === 1 ? "" : "s"} affected`
+                    : "No active advisories",
+                tip: {
+                  label: "Known Plugin & Core Vulnerabilities",
+                  description:
+                    "Findings from the latest vulnerability scan across installed plugins and WordPress core versions.",
+                  ctaLabel: "Open Security Tab",
+                  onCtaClick: () => setTab("security"),
+                },
+              },
+            ] as const
+          ).map((card) => {
+            const active = tab === "overview" && statusFilter === card.key;
+            return (
+              <div
+                key={card.key}
+                className={`relative bg-dark-800/80 rounded-lg border transition-all ${
+                  active ? card.activeBorder : "border-dark-600 hover:border-dark-500"
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setTab("overview");
+                    setStatusFilter(card.key);
+                  }}
+                  className="w-full h-full text-left p-4 pr-10 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500"
+                >
+                  <div className="text-[11px] text-dark-400 uppercase font-mono tracking-wider">
+                    {card.title}
+                  </div>
+                  <div className={`text-2xl font-bold font-mono mt-1.5 ${card.valueClass}`}>
+                    {card.value}
+                  </div>
+                  <p className="text-[11px] text-dark-400 mt-0.5">{card.subtitle}</p>
+                </button>
+                <div className="absolute top-4 right-4">
+                  <MetricInfoTip {...card.tip} />
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
