@@ -357,19 +357,34 @@ pub fn stop_all_processes_for_domain(
     map: &Arc<Mutex<HashMap<String, RunningSiteProcess>>>,
     domain: &str,
 ) {
+    let _ = stop_running_processes_for_domain(map, domain);
+}
+
+/// Stops all background processes registered under `domain` and returns the `proc_id`s
+/// that were alive right before termination so they can be restarted after a domain rename.
+pub fn stop_running_processes_for_domain(
+    map: &Arc<Mutex<HashMap<String, RunningSiteProcess>>>,
+    domain: &str,
+) -> Vec<String> {
     let prefix = format!("{}::", domain.trim().to_ascii_lowercase());
-    let drained: Vec<RunningSiteProcess> = map
-        .lock()
-        .ok()
-        .map(|mut g| {
-            let keys: Vec<String> = g.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
-            keys.into_iter().filter_map(|k| g.remove(&k)).collect()
-        })
-        .unwrap_or_default();
-    for mut p in drained {
+    let drained: Vec<(String, RunningSiteProcess)> = {
+        let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = g.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+        keys.into_iter()
+            .filter_map(|k| g.remove(&k).map(|proc_entry| (k, proc_entry)))
+            .collect()
+    };
+    let mut was_alive = Vec::new();
+    for (key, mut p) in drained {
+        if matches!(p.child.try_wait(), Ok(None)) {
+            if let Some(proc_id) = key.strip_prefix(&prefix) {
+                was_alive.push(proc_id.to_string());
+            }
+        }
         let _ = p.child.kill();
         let _ = p.child.wait();
     }
+    was_alive
 }
 
 pub fn stop_all_background_processes(map: &Arc<Mutex<HashMap<String, RunningSiteProcess>>>) {

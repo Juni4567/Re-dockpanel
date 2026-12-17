@@ -228,6 +228,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/settings-score", get(site_settings_score_handler))
         .route("/sites/{id}/settings-score/fix", post(site_settings_score_fix_handler))
         .route("/sites/{id}/toggle", put(toggle_site_handler))
+        .route("/sites/{id}/domain/preflight", post(rename_site_preflight_handler))
         .route("/sites/{id}/domain", put(rename_site_handler))
         .route("/sites/{id}/clone-preview", get(clone_site_preview_handler))
         .route("/sites/{id}/clone", post(clone_site_handler))

@@ -38,6 +38,21 @@ pub fn site_backups_dir_for(sites_dir: &Path, domain: &str) -> PathBuf {
     backups_root_for_sites_dir(sites_dir).join(domain.trim().to_lowercase())
 }
 
+/// Returns all distinct local backup directories for `domain` (canonical `<sites_dir>/.dockpanel-backups/<domain>`
+/// plus legacy `%USERPROFILE%\DockPanel\backups/<domain>` outside unit tests).
+pub fn backup_dirs_for_domain(sites_dir: &Path, domain: &str) -> Vec<PathBuf> {
+    let canonical = site_backups_dir_for(sites_dir, domain);
+    let mut dirs = vec![canonical.clone()];
+    #[cfg(not(test))]
+    {
+        let legacy = site_backups_dir(domain);
+        if !crate::state::paths_equal(&legacy, &canonical) {
+            dirs.push(legacy);
+        }
+    }
+    dirs
+}
+
 fn validate_backup_filename(filename: &str) -> Result<&str, String> {
     let clean = filename.trim();
     if clean.is_empty()
@@ -53,8 +68,26 @@ fn validate_backup_filename(filename: &str) -> Result<&str, String> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct BackupSidecarMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_id: Option<String>,
     pub databases_included: i32,
     pub databases_expected: i32,
+}
+
+/// Rewrites `"site_id"` inside a `.meta.json` sidecar if it matches `old_domain`, returning
+/// `Some(updated_bytes)` only when a change occurred.
+pub fn rewrite_meta_site_id_bytes(
+    prev_bytes: &[u8],
+    old_domain: &str,
+    new_domain: &str,
+) -> Option<Vec<u8>> {
+    let mut val: serde_json::Value = serde_json::from_slice(prev_bytes).ok()?;
+    let current = val.get("site_id")?.as_str()?;
+    if !current.trim().eq_ignore_ascii_case(old_domain.trim()) {
+        return None;
+    }
+    val["site_id"] = serde_json::Value::String(new_domain.trim().to_ascii_lowercase());
+    serde_json::to_vec(&val).ok()
 }
 
 fn sidecar_meta_path(archive_path: &Path) -> PathBuf {
@@ -285,6 +318,7 @@ pub fn create_archive_for_sites_dir(
         .map_err(|e| format!("Backup compression failed: {e}"))?;
 
     let sidecar = BackupSidecarMeta {
+        site_id: Some(domain.trim().to_ascii_lowercase()),
         databases_included,
         databases_expected,
     };

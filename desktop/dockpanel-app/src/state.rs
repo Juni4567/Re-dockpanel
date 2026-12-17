@@ -175,6 +175,351 @@ impl Drop for ModuleInstallGuard {
     }
 }
 
+/// RAII guard that holds an exclusive per-site domain rename lock and releases it on drop.
+pub struct RenameLockGuard {
+    site_id: String,
+    rename_locks: Arc<Mutex<HashSet<String>>>,
+}
+
+impl RenameLockGuard {
+    pub fn try_acquire(
+        rename_locks: Arc<Mutex<HashSet<String>>>,
+        site_id: &str,
+    ) -> Result<Self, String> {
+        let mut guard = rename_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.insert(site_id.to_string()) {
+            return Err("A domain rename is already in progress for this site".to_string());
+        }
+        Ok(Self {
+            site_id: site_id.to_string(),
+            rename_locks,
+        })
+    }
+}
+
+impl Drop for RenameLockGuard {
+    fn drop(&mut self) {
+        let mut guard = self.rename_locks.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.site_id);
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct RenamePreflightRequest {
+    #[serde(default)]
+    pub new_domain: String,
+    #[serde(default)]
+    pub move_directory: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenamePreflightImpacts {
+    pub backups_count: usize,
+    pub logs_count: usize,
+    pub mail_count: usize,
+    pub has_password_protection: bool,
+    pub active_tunnel: bool,
+    pub active_bg_processes: usize,
+    pub has_vscode_launch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenamePreflightResult {
+    pub valid: bool,
+    pub current_domain: String,
+    pub normalized_domain: String,
+    pub is_custom_root: bool,
+    pub default_move_directory: bool,
+    pub wordpress_detected: bool,
+    pub is_multisite: bool,
+    pub env_file_detected: bool,
+    pub ssl_enabled: bool,
+    pub blockers: Vec<String>,
+    pub warnings: Vec<String>,
+    pub impacts: RenamePreflightImpacts,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct RenameSiteRequest {
+    #[serde(default)]
+    pub new_domain: String,
+    #[serde(default)]
+    pub create_backup: Option<bool>,
+    #[serde(default)]
+    pub move_directory: Option<bool>,
+    #[serde(default)]
+    pub rewrite_urls: Option<bool>,
+    #[serde(default)]
+    pub regenerate_ssl: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenameStepRecord {
+    pub step: String,
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenameSiteOutcome {
+    pub site: LocalSite,
+    pub steps: Vec<RenameStepRecord>,
+    pub backup_filename: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RenameSiteResult {
+    #[serde(flatten)]
+    pub site: serde_json::Value,
+    pub steps: Vec<RenameStepRecord>,
+    pub backup_filename: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenameErrorKind {
+    NotFound,
+    Conflict,
+    BadRequest,
+    Internal,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenameSiteError {
+    pub kind: RenameErrorKind,
+    pub message: String,
+    pub rolled_back: bool,
+    pub rollback_errors: Vec<String>,
+    pub steps: Vec<RenameStepRecord>,
+}
+
+enum RollbackOp {
+    MovePath {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    WriteFile {
+        path: PathBuf,
+        previous: Option<Vec<u8>>,
+    },
+    RestoreMailDomain {
+        from_domain: String,
+        to_domain: String,
+    },
+    RestoreHosts {
+        old_domain: String,
+        new_domain: String,
+        was_alias: bool,
+    },
+    RestoreCertResolver {
+        old_domain: String,
+        new_domain: String,
+        old_aliases: Vec<String>,
+        certs_dir: PathBuf,
+        remove_new_cert_dir: bool,
+    },
+    ReverseWpSearchReplace {
+        doc_root: PathBuf,
+        search: String,
+        replace: String,
+    },
+    RestoreSiteRecord {
+        site: LocalSite,
+        persist: bool,
+    },
+    RestartSite {
+        site_id: String,
+        proc_ids: Vec<String>,
+    },
+}
+
+fn normalize_path_key(p: &Path) -> String {
+    let resolved = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = resolved.to_string_lossy().replace('/', "\\");
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let trimmed = stripped.trim_end_matches('\\');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn paths_equal(a: &Path, b: &Path) -> bool {
+    normalize_path_key(a) == normalize_path_key(b)
+}
+
+pub fn sanitize_thumb_domain_key(domain: &str) -> String {
+    domain
+        .trim()
+        .to_ascii_lowercase()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split('/')
+        .next()
+        .unwrap_or("site")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect()
+}
+
+fn is_domain_boundary_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'.'
+}
+
+fn replace_domain_host_in_text(input: &str, old_domain: &str, new_domain: &str) -> String {
+    let needle = old_domain.trim().to_ascii_lowercase();
+    let new_clean = new_domain.trim();
+    if needle.is_empty() || needle.eq_ignore_ascii_case(new_clean) {
+        return input.to_string();
+    }
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while cursor < input.len() {
+        if let Some(rel) = lower[cursor..].find(&needle) {
+            let start = cursor + rel;
+            let end = start + needle.len();
+            let before_ok = start == 0 || !is_domain_boundary_char(bytes[start - 1]);
+            let after_ok = end == bytes.len() || !is_domain_boundary_char(bytes[end]);
+            if before_ok && after_ok {
+                out.push_str(&input[cursor..start]);
+                out.push_str(new_clean);
+                cursor = end;
+            } else {
+                out.push_str(&input[cursor..start + 1]);
+                cursor = start + 1;
+            }
+        } else {
+            out.push_str(&input[cursor..]);
+            break;
+        }
+    }
+    out
+}
+
+fn find_site_env_path(doc_root: &Path) -> Option<PathBuf> {
+    let direct = doc_root.join(".env");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let is_public_subdir = doc_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("public"));
+    if is_public_subdir {
+        if let Some(parent_env) = doc_root.parent().map(|p| p.join(".env")) {
+            if parent_env.is_file() {
+                return Some(parent_env);
+            }
+        }
+    }
+    None
+}
+
+fn rewrite_env_content_for_rename(
+    content: &str,
+    old_domain: &str,
+    new_domain: &str,
+    old_dir: &Path,
+    new_dir: &Path,
+    move_directory: bool,
+) -> Option<String> {
+    const URL_KEYS: &[&str] = &[
+        "app_url",
+        "app.baseurl",
+        "site_url",
+        "vite_app_url",
+        "wp_home",
+        "wp_siteurl",
+        "next_public_site_url",
+        "nuxt_public_site_url",
+    ];
+    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let has_trailing_newline = content.ends_with('\n');
+    let old_dir_raw = old_dir.to_string_lossy().to_string();
+    let new_dir_raw = new_dir.to_string_lossy().to_string();
+    let old_dir_slash = old_dir_raw.replace('\\', "/");
+    let new_dir_slash = new_dir_raw.replace('\\', "/");
+
+    let mut changed = false;
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            out_lines.push(line.to_string());
+            continue;
+        }
+        let Some(eq_idx) = line.find('=') else {
+            out_lines.push(line.to_string());
+            continue;
+        };
+        let left = &line[..eq_idx];
+        let after_eq = &line[eq_idx + 1..];
+        let ws_len = after_eq.len() - after_eq.trim_start().len();
+        let eq_sep = &after_eq[..ws_len];
+        let raw_val = &after_eq[ws_len..];
+        let key_clean = left
+            .trim()
+            .strip_prefix("export ")
+            .unwrap_or(left.trim())
+            .trim()
+            .to_ascii_lowercase();
+
+        if URL_KEYS.contains(&key_clean.as_str()) {
+            let rewritten = replace_domain_host_in_text(raw_val, old_domain, new_domain);
+            if rewritten != raw_val {
+                changed = true;
+                out_lines.push(format!("{left}={eq_sep}{rewritten}"));
+            } else {
+                out_lines.push(line.to_string());
+            }
+        } else if move_directory && key_clean == "db_database" && old_dir_raw != new_dir_raw {
+            let rewritten = raw_val
+                .replace(&old_dir_raw, &new_dir_raw)
+                .replace(&old_dir_slash, &new_dir_slash);
+            if rewritten != raw_val {
+                changed = true;
+                out_lines.push(format!("{left}={eq_sep}{rewritten}"));
+            } else {
+                out_lines.push(line.to_string());
+            }
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    if !changed {
+        return None;
+    }
+    let mut joined = out_lines.join(line_ending);
+    if has_trailing_newline {
+        joined.push_str(line_ending);
+    }
+    Some(joined)
+}
+
+fn is_known_site_log_suffix(suffix: &str) -> bool {
+    let lower = suffix.to_ascii_lowercase();
+    if crate::logging::SITE_LOG_SUFFIXES.iter().any(|s| *s == lower) {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix(".proc-") {
+        let stem = rest
+            .strip_suffix(".log.1")
+            .or_else(|| rest.strip_suffix(".log"));
+        if let Some(id_part) = stem {
+            return !id_part.is_empty()
+                && id_part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        }
+    }
+    false
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StartupReadiness {
     pub mariadb: String,
@@ -354,6 +699,7 @@ pub struct AppState {
     pub active_module_installs: Arc<Mutex<HashSet<String>>>,
     pub install_cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     pub install_progress_notify: Arc<tokio::sync::Notify>,
+    pub rename_locks: Arc<Mutex<HashSet<String>>>,
     pub notifications: Arc<Mutex<Vec<LocalNotification>>>,
     pub activity_log: Arc<Mutex<Vec<LocalActivity>>>,
     pub site_stats: Arc<Mutex<HashMap<String, SiteTrafficStats>>>,
@@ -383,9 +729,11 @@ enum AccessLogMsg {
     Flush(std::sync::mpsc::SyncSender<()>),
 }
 
+static ACCESS_LOG_TX: std::sync::OnceLock<std::sync::mpsc::Sender<AccessLogMsg>> =
+    std::sync::OnceLock::new();
+
 fn access_log_sender() -> &'static std::sync::mpsc::Sender<AccessLogMsg> {
-    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<AccessLogMsg>> = std::sync::OnceLock::new();
-    TX.get_or_init(|| {
+    ACCESS_LOG_TX.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<AccessLogMsg>();
         let _ = std::thread::Builder::new()
             .name("dockpanel-access-log".to_string())
@@ -426,6 +774,15 @@ fn access_log_sender() -> &'static std::sync::mpsc::Sender<AccessLogMsg> {
             });
         tx
     })
+}
+
+fn flush_access_logs_if_active() {
+    if let Some(tx) = ACCESS_LOG_TX.get() {
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        if tx.send(AccessLogMsg::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
 }
 
 /// Opens a log file with size-based rotation (`rename .log -> .log.1`).
@@ -1104,6 +1461,7 @@ impl AppState {
             active_module_installs: Arc::new(Mutex::new(HashSet::new())),
             install_cancel_flags: Arc::new(Mutex::new(HashMap::new())),
             install_progress_notify: Arc::new(tokio::sync::Notify::new()),
+            rename_locks: Arc::new(Mutex::new(HashSet::new())),
             notifications: Arc::new(Mutex::new(Vec::new())),
             activity_log: Arc::new(Mutex::new(Vec::new())),
             site_stats: Arc::new(Mutex::new(HashMap::new())),
@@ -1149,25 +1507,30 @@ impl AppState {
         }
     }
 
-    fn save_data(&self) {
+    fn save_data_checked(&self) -> Result<(), String> {
         let file = self.config_dir.join("sites.json");
-        let serialized = self
-            .data
-            .lock()
-            .ok()
-            .and_then(|data| serde_json::to_string_pretty(&*data).ok());
-        if let Some(json) = serialized {
-            let tmp = file.with_extension("json.tmp");
-            if fs::write(&tmp, &json).is_ok() {
-                if fs::rename(&tmp, &file).is_err() {
-                    let _ = fs::write(&file, &json);
-                    let _ = fs::remove_file(&tmp);
-                }
-            } else {
-                let _ = fs::write(&file, &json);
-            }
+        let serialized = {
+            let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            serde_json::to_string_pretty(&*data)
+                .map_err(|e| format!("Failed serializing sites.json: {e}"))?
+        };
+        let tmp = file.with_extension("json.tmp");
+        if let Err(tmp_err) = fs::write(&tmp, &serialized) {
+            fs::write(&file, &serialized)
+                .map_err(|e| format!("Failed writing sites.json ({tmp_err}; fallback: {e})"))?;
+        } else if let Err(rename_err) = fs::rename(&tmp, &file) {
+            let write_res = fs::write(&file, &serialized);
+            let _ = fs::remove_file(&tmp);
+            write_res.map_err(|e| {
+                format!("Failed replacing sites.json ({rename_err}; direct write: {e})")
+            })?;
         }
         self.schedule_agent_exposure_sync();
+        Ok(())
+    }
+
+    fn save_data(&self) {
+        let _ = self.save_data_checked();
     }
 
     /// Debounces `sync_agent_exposure()` onto a background worker so rapid site mutations
@@ -2079,58 +2442,1567 @@ impl AppState {
         }
     }
 
-    pub fn rename_site_domain(&self, id_or_domain: &str, new_domain: &str) -> Result<LocalSite, String> {
-        let validated = crate::hosts_manager::validate_domain(new_domain)?;
-        let clean_new = validated.to_lowercase();
-        let clean = id_or_domain.trim().to_lowercase();
+    pub fn try_acquire_rename_lock(&self, site_id: &str) -> Result<RenameLockGuard, String> {
+        RenameLockGuard::try_acquire(self.rename_locks.clone(), site_id)
+    }
 
-        let (old_domain, site_id, was_active) = {
-            let data = self.data.lock().map_err(|_| "State lock failed".to_string())?;
-            if data.sites.iter().any(|s| s.domain.to_lowercase() == clean_new) {
-                return Err(format!("Domain '{}' already exists", clean_new));
+    fn collect_site_log_files(&self, clean_domain: &str) -> Vec<(PathBuf, String)> {
+        let dir = crate::logging::logs_dir(&self.config_dir);
+        if !dir.is_dir() {
+            return Vec::new();
+        }
+        let prefix = format!("{}.", clean_domain.trim().to_ascii_lowercase());
+        let mut out = Vec::new();
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if fname.len() > prefix.len()
+                    && fname[..prefix.len()].eq_ignore_ascii_case(&prefix)
+                {
+                    let suffix = &fname[prefix.len() - 1..];
+                    if is_known_site_log_suffix(suffix) {
+                        out.push((path, suffix.to_string()));
+                    }
+                }
             }
-            if let Some(s) = data.sites.iter().find(|s| s.id == id_or_domain || s.domain.to_lowercase() == clean) {
-                (s.domain.clone(), s.id.clone(), s.status == "active")
-            } else {
-                return Err("Site not found".to_string());
+        }
+        out.sort_by(|a, b| a.1.cmp(&b.1));
+        out
+    }
+
+    fn count_active_bg_processes(&self, clean_domain: &str) -> usize {
+        let prefix = format!("{}::", clean_domain.trim().to_ascii_lowercase());
+        let mut guard = self
+            .site_bg_processes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter_mut()
+            .filter(|(k, entry)| {
+                k.starts_with(&prefix) && matches!(entry.child.try_wait(), Ok(None))
+            })
+            .count()
+    }
+
+    fn preflight_rename_site_domain_internal(
+        &self,
+        site: &LocalSite,
+        raw_new_domain: &str,
+        move_directory_opt: Option<bool>,
+    ) -> (RenamePreflightResult, bool) {
+        let current_lower = site.domain.trim().to_lowercase();
+        let trimmed_new = raw_new_domain.trim();
+        let mut blockers = Vec::new();
+        let mut warnings = Vec::new();
+        let mut has_conflict = false;
+
+        let (normalized_domain, syntax_ok) = match crate::hosts_manager::validate_domain(trimmed_new)
+        {
+            Ok(valid) => (valid.to_lowercase(), true),
+            Err(err) => {
+                blockers.push(err);
+                (trimmed_new.to_lowercase(), false)
             }
         };
 
+        if syntax_ok && normalized_domain == current_lower {
+            blockers.push("New domain is the same as the current domain".to_string());
+        }
+
+        let doc_root = self.site_dir(site);
+        let default_sites_dir = self.get_default_sites_dir();
+        let default_root = default_sites_dir.join(&site.domain);
+        let configured_sites_root = self.sites_dir.join(&site.domain);
+        let is_custom_root = !paths_equal(&doc_root, &default_root)
+            && !paths_equal(&doc_root, &configured_sites_root);
+        let default_move_directory = !is_custom_root;
+        let effective_move_directory = move_directory_opt.unwrap_or(default_move_directory);
+
+        let unsafe_root = doc_root.parent().is_none()
+            || paths_equal(&doc_root, &self.sites_dir)
+            || paths_equal(&doc_root, &default_sites_dir)
+            || paths_equal(&doc_root, &self.config_dir);
+        if unsafe_root {
+            blockers.push(
+                "Site document root points to a protected or root directory and cannot be renamed safely"
+                    .to_string(),
+            );
+        }
+
+        if syntax_ok && normalized_domain != current_lower {
+            let sites_snapshot = self.list_sites();
+            for other in &sites_snapshot {
+                if other.id == site.id {
+                    continue;
+                }
+                if other.domain.eq_ignore_ascii_case(&normalized_domain) {
+                    blockers.push(format!(
+                        "Domain '{}' is already used by another site",
+                        normalized_domain
+                    ));
+                    has_conflict = true;
+                    break;
+                }
+                if other
+                    .aliases
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&normalized_domain))
+                {
+                    blockers.push(format!(
+                        "Domain '{}' is already assigned as an alias on site '{}'",
+                        normalized_domain, other.domain
+                    ));
+                    has_conflict = true;
+                    break;
+                }
+            }
+
+            if site
+                .aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(&normalized_domain))
+            {
+                warnings.push(format!(
+                    "'{}' is currently an alias on this site and will be removed from aliases on commit.",
+                    normalized_domain
+                ));
+            }
+
+            if effective_move_directory && !unsafe_root {
+                let target_dir = doc_root
+                    .parent()
+                    .map(|p| p.join(&normalized_domain))
+                    .unwrap_or_else(|| default_sites_dir.join(&normalized_domain));
+                if !paths_equal(&doc_root, &target_dir) && target_dir.exists() {
+                    blockers.push(format!(
+                        "Target directory '{}' already exists on disk",
+                        target_dir.display()
+                    ));
+                    has_conflict = true;
+                }
+            }
+        }
+
+        if is_custom_root && !effective_move_directory {
+            warnings.push(
+                "Custom document root detected: the folder will remain at its current location unless you opt in to moving it."
+                    .to_string(),
+            );
+        }
+
+        let wordpress_detected = site.php_preset.as_deref() == Some("wordpress")
+            || crate::wordpress::is_wp_installed(&doc_root);
+        let wp_cfg_content = fs::read_to_string(doc_root.join("wp-config.php")).unwrap_or_default();
+        let is_multisite = site.multisite_mode.is_some()
+            || crate::wordpress::has_wp_config_constant(&wp_cfg_content, "MULTISITE")
+            || crate::wordpress::has_wp_config_constant(&wp_cfg_content, "DOMAIN_CURRENT_SITE");
+        if is_multisite {
+            warnings.push(
+                "WordPress Multisite detected: subdomain mappings and network database tables may need manual review after rename."
+                    .to_string(),
+            );
+        }
+
+        let env_file_detected = find_site_env_path(&doc_root).is_some();
+
+        let backups_count =
+            crate::backups::list_site_backups_for(&default_sites_dir, &site.id, &site.domain).len();
+        let logs_count = self.collect_site_log_files(&current_lower).len();
+        let mail_count = self.mail_catcher.count_for_site_domain(&current_lower);
+        let has_password_protection = self.get_site_pass_protect(&current_lower).is_some();
+        let active_tunnel = crate::tunnels::get_site_tunnel(self, &current_lower).is_some();
+        let active_bg_processes = self.count_active_bg_processes(&current_lower);
+        let has_vscode_launch = crate::xdebug::has_vscode_launch_config(&doc_root);
+
+        if active_tunnel {
+            warnings.push(format!(
+                "Active Cloudflare Quick Tunnel (--http-host-header {}) will be stopped during rename.",
+                site.domain
+            ));
+        }
+        if active_bg_processes > 0 {
+            warnings.push(format!(
+                "{} active background process(es) will be stopped during rename and restarted afterwards if the site is active.",
+                active_bg_processes
+            ));
+        }
+        if site.ssl_enabled {
+            warnings.push(
+                "Local TLS certificate will be regenerated for the new domain.".to_string(),
+            );
+        }
+
+        let s3_cfg = crate::backup_scheduler::load_s3_config(self, false);
+        let s3_configured = s3_cfg.enabled
+            && !s3_cfg.endpoint.trim().is_empty()
+            && !s3_cfg.bucket.trim().is_empty()
+            && !s3_cfg.access_key_id.trim().is_empty()
+            && (s3_cfg.has_secret || !s3_cfg.secret_access_key.trim().is_empty());
+        if !site.backup_schedule.eq_ignore_ascii_case("off") || s3_configured {
+            warnings.push(
+                "Remote S3 backups created before rename keep the previous domain prefix; future scheduled backups will use the new domain."
+                    .to_string(),
+            );
+        }
+
+        let remaining_aliases = site
+            .aliases
+            .iter()
+            .filter(|a| !a.eq_ignore_ascii_case(&normalized_domain))
+            .count();
+        if remaining_aliases > 0 {
+            warnings.push(format!(
+                "Site has {} domain alias(es) that will remain configured after rename.",
+                remaining_aliases
+            ));
+        }
+
+        let result = RenamePreflightResult {
+            valid: blockers.is_empty(),
+            current_domain: site.domain.clone(),
+            normalized_domain,
+            is_custom_root,
+            default_move_directory,
+            wordpress_detected,
+            is_multisite,
+            env_file_detected,
+            ssl_enabled: site.ssl_enabled,
+            blockers,
+            warnings,
+            impacts: RenamePreflightImpacts {
+                backups_count,
+                logs_count,
+                mail_count,
+                has_password_protection,
+                active_tunnel,
+                active_bg_processes,
+                has_vscode_launch,
+            },
+        };
+        (result, has_conflict)
+    }
+
+    pub fn preflight_rename_site_domain(
+        &self,
+        id_or_domain: &str,
+        req: RenamePreflightRequest,
+    ) -> Result<RenamePreflightResult, String> {
+        let site = self
+            .get_site(id_or_domain)
+            .ok_or_else(|| "Site not found".to_string())?;
+        let (res, _) =
+            self.preflight_rename_site_domain_internal(&site, &req.new_domain, req.move_directory);
+        Ok(res)
+    }
+
+    fn execute_rename_rollback(&self, ops: Vec<RollbackOp>) -> Vec<String> {
+        let mut errors = Vec::new();
+        for op in ops.into_iter().rev() {
+            match op {
+                RollbackOp::MovePath { from, to } => {
+                    if from.exists() && !paths_equal(&from, &to) {
+                        if let Some(parent) = to.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        if let Err(e) = fs::rename(&from, &to) {
+                            let msg = format!(
+                                "Failed moving {} back to {}: {}",
+                                from.display(),
+                                to.display(),
+                                e
+                            );
+                            crate::logging::error("rename-rollback", &msg);
+                            errors.push(msg);
+                        }
+                    }
+                }
+                RollbackOp::WriteFile { path, previous } => match previous {
+                    Some(bytes) => {
+                        if let Some(parent) = path.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        if let Err(e) = fs::write(&path, &bytes) {
+                            let msg = format!(
+                                "Failed restoring file {}: {}",
+                                path.display(),
+                                e
+                            );
+                            crate::logging::error("rename-rollback", &msg);
+                            errors.push(msg);
+                        }
+                    }
+                    None => {
+                        if path.exists() {
+                            if let Err(e) = fs::remove_file(&path) {
+                                let msg = format!(
+                                    "Failed removing file {}: {}",
+                                    path.display(),
+                                    e
+                                );
+                                crate::logging::error("rename-rollback", &msg);
+                                errors.push(msg);
+                            }
+                        }
+                    }
+                },
+                RollbackOp::RestoreMailDomain {
+                    from_domain,
+                    to_domain,
+                } => {
+                    let _ = self
+                        .mail_catcher
+                        .rename_site_domain_in_inbox(&from_domain, &to_domain);
+                }
+                RollbackOp::RestoreHosts {
+                    old_domain,
+                    new_domain,
+                    was_alias,
+                } => {
+                    #[cfg(not(test))]
+                    {
+                        if !was_alias {
+                            if let Err(e) =
+                                crate::hosts_manager::remove_domain_from_hosts(&new_domain)
+                            {
+                                let msg = format!(
+                                    "Failed removing new domain '{}' from hosts during rollback: {}",
+                                    new_domain, e
+                                );
+                                crate::logging::error("rename-rollback", &msg);
+                                errors.push(msg);
+                            }
+                        }
+                        if let Err(e) = crate::hosts_manager::sync_domain_to_hosts(&old_domain) {
+                            let msg = format!(
+                                "Failed restoring old domain '{}' to hosts during rollback: {}",
+                                old_domain, e
+                            );
+                            crate::logging::error("rename-rollback", &msg);
+                            errors.push(msg);
+                        }
+                    }
+                    #[cfg(test)]
+                    {
+                        let _ = (&old_domain, &new_domain, was_alias);
+                    }
+                }
+                RollbackOp::RestoreCertResolver {
+                    old_domain,
+                    new_domain,
+                    old_aliases,
+                    certs_dir,
+                    remove_new_cert_dir,
+                } => {
+                    self.cert_resolver.remove_key(&new_domain);
+                    if remove_new_cert_dir {
+                        let new_cdir = certs_dir.join(&new_domain);
+                        if new_cdir.is_dir() {
+                            let _ = fs::remove_dir_all(&new_cdir);
+                        }
+                    }
+                    let _ = self
+                        .cert_resolver
+                        .load_domain_from_dir(&certs_dir, &old_domain);
+                    if !old_aliases.is_empty() {
+                        self.cert_resolver.register_aliases(&old_domain, &old_aliases);
+                    }
+                }
+                RollbackOp::ReverseWpSearchReplace {
+                    doc_root,
+                    search,
+                    replace,
+                } => {
+                    if let Err(e) =
+                        crate::wordpress::search_replace_wp(&doc_root, &search, &replace, false)
+                    {
+                        let msg = format!(
+                            "Failed reversing WordPress search-replace ({} -> {}): {}",
+                            search, replace, e
+                        );
+                        crate::logging::error("rename-rollback", &msg);
+                        errors.push(msg);
+                    }
+                }
+                RollbackOp::RestoreSiteRecord { site, persist } => {
+                    {
+                        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(s) = data.sites.iter_mut().find(|s| s.id == site.id) {
+                            *s = site.clone();
+                        }
+                    }
+                    if persist {
+                        if let Err(e) = self.save_data_checked() {
+                            let msg = format!("Failed restoring sites.json during rollback: {}", e);
+                            crate::logging::error("rename-rollback", &msg);
+                            errors.push(msg);
+                        }
+                    }
+                }
+                RollbackOp::RestartSite { site_id, proc_ids } => {
+                    let _ = self.start_site(&site_id);
+                    for pid in proc_ids {
+                        let _ = crate::processes::start_site_process(self, &site_id, &pid);
+                    }
+                }
+            }
+        }
+        errors
+    }
+
+    pub fn rename_site_domain_safe(
+        &self,
+        id_or_domain: &str,
+        req: RenameSiteRequest,
+    ) -> Result<RenameSiteOutcome, RenameSiteError> {
+        let initial_site = self.get_site(id_or_domain).ok_or_else(|| RenameSiteError {
+            kind: RenameErrorKind::NotFound,
+            message: "Site not found".to_string(),
+            rolled_back: false,
+            rollback_errors: Vec::new(),
+            steps: Vec::new(),
+        })?;
+
+        let _lock_guard = self
+            .try_acquire_rename_lock(&initial_site.id)
+            .map_err(|msg| RenameSiteError {
+                kind: RenameErrorKind::Conflict,
+                message: msg,
+                rolled_back: false,
+                rollback_errors: Vec::new(),
+                steps: Vec::new(),
+            })?;
+
+        let site = self.get_site(&initial_site.id).ok_or_else(|| RenameSiteError {
+            kind: RenameErrorKind::NotFound,
+            message: "Site not found".to_string(),
+            rolled_back: false,
+            rollback_errors: Vec::new(),
+            steps: Vec::new(),
+        })?;
+
+        let (preflight, has_conflict) =
+            self.preflight_rename_site_domain_internal(&site, &req.new_domain, req.move_directory);
+        if !preflight.valid {
+            return Err(RenameSiteError {
+                kind: if has_conflict {
+                    RenameErrorKind::Conflict
+                } else {
+                    RenameErrorKind::BadRequest
+                },
+                message: preflight.blockers.join("; "),
+                rolled_back: false,
+                rollback_errors: Vec::new(),
+                steps: Vec::new(),
+            });
+        }
+
+        let old_domain = site.domain.clone();
+        let clean_old = old_domain.trim().to_lowercase();
+        let clean_new = preflight.normalized_domain.clone();
+        let site_id = site.id.clone();
+        let old_dir = self.site_dir(&site);
+        let move_directory = req.move_directory.unwrap_or(preflight.default_move_directory);
+        let new_dir = if move_directory {
+            old_dir
+                .parent()
+                .map(|p| p.join(&clean_new))
+                .unwrap_or_else(|| self.get_default_sites_dir().join(&clean_new))
+        } else {
+            old_dir.clone()
+        };
+        let create_backup = req.create_backup.unwrap_or(false);
+        let rewrite_urls = req.rewrite_urls.unwrap_or(false);
+        let regenerate_ssl = req.regenerate_ssl.unwrap_or(site.ssl_enabled);
+        let was_alias = site
+            .aliases
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&clean_new));
+        let updated_aliases: Vec<String> = site
+            .aliases
+            .iter()
+            .filter(|a| !a.eq_ignore_ascii_case(&clean_new))
+            .cloned()
+            .collect();
+
+        let mut warnings = preflight.warnings;
+        let mut steps = Vec::new();
+        let mut rollback_ops: Vec<RollbackOp> = Vec::new();
+        let mut backup_filename: Option<String> = None;
+
+        let fail_with_rollback = |state: &AppState,
+                                  kind: RenameErrorKind,
+                                  msg: String,
+                                  ops: Vec<RollbackOp>,
+                                  mut steps: Vec<RenameStepRecord>,
+                                  step_name: &str|
+         -> RenameSiteError {
+            steps.push(RenameStepRecord {
+                step: step_name.to_string(),
+                status: "error".to_string(),
+                detail: msg.clone(),
+            });
+            let had_ops = !ops.is_empty();
+            let rollback_errors = state.execute_rename_rollback(ops);
+            RenameSiteError {
+                kind,
+                message: msg,
+                rolled_back: had_ops && rollback_errors.is_empty(),
+                rollback_errors,
+                steps,
+            }
+        };
+
+        steps.push(RenameStepRecord {
+            step: "preflight".to_string(),
+            status: "done".to_string(),
+            detail: format!("Validated rename {} -> {}", clean_old, clean_new),
+        });
+
+        // Step 2: Optional pre-rename backup (runs before moving or mutating anything)
+        if create_backup {
+            let sites_dir = self.get_default_sites_dir();
+            let keep_count: usize = self
+                .get_settings()
+                .get("backup_retention_count")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(crate::backups::DEFAULT_BACKUP_RETENTION_COUNT);
+            match crate::backups::create_archive_for_sites_dir(
+                &sites_dir,
+                &old_dir,
+                &clean_old,
+                self.get_mariadb_port(),
+                keep_count,
+            ) {
+                Ok((entry, _)) => {
+                    backup_filename = Some(entry.filename.clone());
+                    steps.push(RenameStepRecord {
+                        step: "backup".to_string(),
+                        status: "done".to_string(),
+                        detail: format!("Created pre-rename backup {}", entry.filename),
+                    });
+                }
+                Err(e) => {
+                    return Err(fail_with_rollback(
+                        self,
+                        RenameErrorKind::Internal,
+                        format!("Pre-rename backup failed: {e}"),
+                        rollback_ops,
+                        steps,
+                        "backup",
+                    ));
+                }
+            }
+        } else {
+            steps.push(RenameStepRecord {
+                step: "backup".to_string(),
+                status: "skipped".to_string(),
+                detail: "Pre-rename backup skipped".to_string(),
+            });
+        }
+
+        // Step 3: Stop running processes, tunnels, and site HTTP workers (even if !was_active)
+        let was_active = site.status.eq_ignore_ascii_case("active");
+        let running_proc_ids =
+            crate::processes::stop_running_processes_for_domain(&self.site_bg_processes, &clean_old);
+        let stopped_tunnel = crate::tunnels::stop_site_tunnel(self, &clean_old);
+        if was_active {
+            rollback_ops.push(RollbackOp::RestartSite {
+                site_id: site_id.clone(),
+                proc_ids: running_proc_ids.clone(),
+            });
+        }
+        rollback_ops.push(RollbackOp::RestoreSiteRecord {
+            site: site.clone(),
+            persist: true,
+        });
         if was_active {
             let _ = self.stop_site(&site_id);
-        }
-
-        let old_dir = self
-            .get_site(&site_id)
-            .map(|s| self.site_dir(&s))
-            .unwrap_or_else(|| self.sites_dir.join(&old_domain));
-        let new_dir = if old_dir.parent().is_some() {
-            old_dir.parent().unwrap().join(&clean_new)
         } else {
-            self.get_default_sites_dir().join(&clean_new)
-        };
-        if old_dir.exists() && !new_dir.exists() {
-            fs::rename(&old_dir, &new_dir).map_err(|e| format!("Failed to rename site folder: {}", e))?;
+            self.stop_domain_workers(&clean_old);
         }
-        let _ = crate::hosts_manager::remove_domain_from_hosts(&old_domain);
-        let _ = crate::hosts_manager::sync_domain_to_hosts(&clean_new);
+        steps.push(RenameStepRecord {
+            step: "stop_services".to_string(),
+            status: "done".to_string(),
+            detail: format!(
+                "Stopped site workers (active={}), tunnel={}, background_processes={}",
+                was_active,
+                stopped_tunnel,
+                running_proc_ids.len()
+            ),
+        });
 
-        {
-            let mut data = self.data.lock().map_err(|_| "State lock failed".to_string())?;
-            if let Some(s) = data.sites.iter_mut().find(|s| s.id == site_id) {
-                s.domain = clean_new.clone();
-                s.document_root = new_dir.to_string_lossy().to_string();
+        // Step 4: Move site directory only when move_directory && old_dir.exists()
+        let active_doc_root = if move_directory {
+            if old_dir.exists() {
+                if paths_equal(&old_dir, &new_dir) {
+                    steps.push(RenameStepRecord {
+                        step: "move_directory".to_string(),
+                        status: "skipped".to_string(),
+                        detail: format!("Site directory path unchanged ({})", old_dir.display()),
+                    });
+                    new_dir.clone()
+                } else if new_dir.exists() {
+                    return Err(fail_with_rollback(
+                        self,
+                        RenameErrorKind::Conflict,
+                        format!("Target directory '{}' already exists on disk", new_dir.display()),
+                        rollback_ops,
+                        steps,
+                        "move_directory",
+                    ));
+                } else {
+                    if let Some(parent) = new_dir.parent() {
+                        if let Err(e) = fs::create_dir_all(parent) {
+                            return Err(fail_with_rollback(
+                                self,
+                                RenameErrorKind::Internal,
+                                format!("Failed creating parent directory: {e}"),
+                                rollback_ops,
+                                steps,
+                                "move_directory",
+                            ));
+                        }
+                    }
+                    let mut rename_res = fs::rename(&old_dir, &new_dir);
+                    if rename_res.is_err() {
+                        for _ in 0..2 {
+                            std::thread::sleep(std::time::Duration::from_millis(90));
+                            rename_res = fs::rename(&old_dir, &new_dir);
+                            if rename_res.is_ok() {
+                                break;
+                            }
+                        }
+                    }
+                    if let Err(e) = rename_res {
+                        return Err(fail_with_rollback(
+                            self,
+                            RenameErrorKind::Internal,
+                            format!(
+                                "Failed moving site folder '{}' -> '{}': {}",
+                                old_dir.display(),
+                                new_dir.display(),
+                                e
+                            ),
+                            rollback_ops,
+                            steps,
+                            "move_directory",
+                        ));
+                    }
+                    rollback_ops.push(RollbackOp::MovePath {
+                        from: new_dir.clone(),
+                        to: old_dir.clone(),
+                    });
+                    steps.push(RenameStepRecord {
+                        step: "move_directory".to_string(),
+                        status: "done".to_string(),
+                        detail: format!("Moved {} -> {}", old_dir.display(), new_dir.display()),
+                    });
+                    new_dir.clone()
+                }
+            } else {
+                let w = format!(
+                    "Source directory '{}' was not found on disk; updated document_root metadata to '{}'.",
+                    old_dir.display(),
+                    new_dir.display()
+                );
+                warnings.push(w.clone());
+                steps.push(RenameStepRecord {
+                    step: "move_directory".to_string(),
+                    status: "warn".to_string(),
+                    detail: w,
+                });
+                new_dir.clone()
+            }
+        } else {
+            steps.push(RenameStepRecord {
+                step: "move_directory".to_string(),
+                status: "skipped".to_string(),
+                detail: format!("Kept existing document root {}", old_dir.display()),
+            });
+            old_dir.clone()
+        };
+
+        // Step 5a: Move site_security/{old}.json -> {new}.json
+        let old_sec = self.site_security_path(&clean_old);
+        let new_sec = self.site_security_path(&clean_new);
+        if old_sec.is_file() {
+            if new_sec.exists() {
+                return Err(fail_with_rollback(
+                    self,
+                    RenameErrorKind::Conflict,
+                    format!(
+                        "Target password-protection file '{}' already exists",
+                        new_sec.display()
+                    ),
+                    rollback_ops,
+                    steps,
+                    "security",
+                ));
+            }
+            if let Some(parent) = new_sec.parent() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    return Err(fail_with_rollback(
+                        self,
+                        RenameErrorKind::Internal,
+                        format!("Failed creating site_security directory: {e}"),
+                        rollback_ops,
+                        steps,
+                        "security",
+                    ));
+                }
+            }
+            if let Err(e) = fs::rename(&old_sec, &new_sec) {
+                return Err(fail_with_rollback(
+                    self,
+                    RenameErrorKind::Internal,
+                    format!("Failed moving password-protection file: {e}"),
+                    rollback_ops,
+                    steps,
+                    "security",
+                ));
+            }
+            rollback_ops.push(RollbackOp::MovePath {
+                from: new_sec.clone(),
+                to: old_sec,
+            });
+            steps.push(RenameStepRecord {
+                step: "security".to_string(),
+                status: "done".to_string(),
+                detail: "Migrated password protection configuration".to_string(),
+            });
+        } else {
+            steps.push(RenameStepRecord {
+                step: "security".to_string(),
+                status: "skipped".to_string(),
+                detail: "No password protection configuration to move".to_string(),
+            });
+        }
+
+        // Step 5b: Move logs/{old}.* -> {new}.*
+        flush_access_logs_if_active();
+        let logs_dir = crate::logging::logs_dir(&self.config_dir);
+        let log_files = self.collect_site_log_files(&clean_old);
+        let mut moved_logs = 0usize;
+        for (old_log, suffix) in log_files {
+            let new_log = logs_dir.join(format!("{}{}", clean_new, suffix));
+            if new_log.exists() {
+                return Err(fail_with_rollback(
+                    self,
+                    RenameErrorKind::Conflict,
+                    format!("Target log file '{}' already exists", new_log.display()),
+                    rollback_ops,
+                    steps,
+                    "logs",
+                ));
+            }
+            if let Err(e) = fs::rename(&old_log, &new_log) {
+                return Err(fail_with_rollback(
+                    self,
+                    RenameErrorKind::Internal,
+                    format!(
+                        "Failed renaming log file '{}' -> '{}': {}",
+                        old_log.display(),
+                        new_log.display(),
+                        e
+                    ),
+                    rollback_ops,
+                    steps,
+                    "logs",
+                ));
+            }
+            rollback_ops.push(RollbackOp::MovePath {
+                from: new_log,
+                to: old_log,
+            });
+            moved_logs += 1;
+        }
+        steps.push(RenameStepRecord {
+            step: "logs".to_string(),
+            status: if moved_logs > 0 { "done" } else { "skipped" }.to_string(),
+            detail: if moved_logs > 0 {
+                format!("Migrated {} site log file(s)", moved_logs)
+            } else {
+                "No site log files to migrate".to_string()
+            },
+        });
+
+        // Step 5c: Move thumbnails/{sanitize(old)}.{bin,ct} -> {sanitize(new)}.{bin,ct}
+        let thumb_dir = crate::cleanup::thumbnails_cache_dir(&self.config_dir);
+        let old_thumb_key = sanitize_thumb_domain_key(&clean_old);
+        let new_thumb_key = sanitize_thumb_domain_key(&clean_new);
+        let mut moved_thumbs = 0usize;
+        for ext in ["bin", "ct"] {
+            let old_t = thumb_dir.join(format!("{}.{}", old_thumb_key, ext));
+            let new_t = thumb_dir.join(format!("{}.{}", new_thumb_key, ext));
+            if old_t.is_file() {
+                if !new_t.exists() {
+                    if let Err(e) = fs::rename(&old_t, &new_t) {
+                        return Err(fail_with_rollback(
+                            self,
+                            RenameErrorKind::Internal,
+                            format!("Failed moving thumbnail cache '{}': {}", old_t.display(), e),
+                            rollback_ops,
+                            steps,
+                            "thumbnails",
+                        ));
+                    }
+                    rollback_ops.push(RollbackOp::MovePath {
+                        from: new_t,
+                        to: old_t,
+                    });
+                } else {
+                    let prev_bytes = fs::read(&old_t).ok();
+                    if let Err(e) = fs::remove_file(&old_t) {
+                        return Err(fail_with_rollback(
+                            self,
+                            RenameErrorKind::Internal,
+                            format!("Failed removing stale thumbnail '{}': {}", old_t.display(), e),
+                            rollback_ops,
+                            steps,
+                            "thumbnails",
+                        ));
+                    }
+                    if let Some(bytes) = prev_bytes {
+                        rollback_ops.push(RollbackOp::WriteFile {
+                            path: old_t,
+                            previous: Some(bytes),
+                        });
+                    }
+                }
+                moved_thumbs += 1;
             }
         }
-        self.save_data();
+        steps.push(RenameStepRecord {
+            step: "thumbnails".to_string(),
+            status: if moved_thumbs > 0 { "done" } else { "skipped" }.to_string(),
+            detail: if moved_thumbs > 0 {
+                format!("Migrated {} cached thumbnail file(s)", moved_thumbs)
+            } else {
+                "No cached thumbnail files to migrate".to_string()
+            },
+        });
+
+        // Step 5d: Move local backup dirs & re-prefix archive + .meta.json files
+        let default_sites_dir = self.get_default_sites_dir();
+        let old_bdirs = crate::backups::backup_dirs_for_domain(&default_sites_dir, &clean_old);
+        let new_bdirs = crate::backups::backup_dirs_for_domain(&default_sites_dir, &clean_new);
+        let old_file_prefix = format!("{}-", clean_old.replace(['/', '\\'], "_"));
+        let new_file_prefix = format!("{}-", clean_new.replace(['/', '\\'], "_"));
+        let mut moved_backup_files = 0usize;
+        for (old_bdir, new_bdir) in old_bdirs.into_iter().zip(new_bdirs.into_iter()) {
+            if !old_bdir.is_dir() {
+                continue;
+            }
+            if new_bdir.exists() {
+                return Err(fail_with_rollback(
+                    self,
+                    RenameErrorKind::Conflict,
+                    format!(
+                        "Target backup directory '{}' already exists",
+                        new_bdir.display()
+                    ),
+                    rollback_ops,
+                    steps,
+                    "backups",
+                ));
+            }
+            if let Some(parent) = new_bdir.parent() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    return Err(fail_with_rollback(
+                        self,
+                        RenameErrorKind::Internal,
+                        format!("Failed creating backup parent directory: {e}"),
+                        rollback_ops,
+                        steps,
+                        "backups",
+                    ));
+                }
+            }
+            if let Err(e) = fs::rename(&old_bdir, &new_bdir) {
+                return Err(fail_with_rollback(
+                    self,
+                    RenameErrorKind::Internal,
+                    format!(
+                        "Failed moving backup directory '{}' -> '{}': {}",
+                        old_bdir.display(),
+                        new_bdir.display(),
+                        e
+                    ),
+                    rollback_ops,
+                    steps,
+                    "backups",
+                ));
+            }
+            rollback_ops.push(RollbackOp::MovePath {
+                from: new_bdir.clone(),
+                to: old_bdir.clone(),
+            });
+
+            let entries: Vec<PathBuf> = match fs::read_dir(&new_bdir) {
+                Ok(rd) => rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file())
+                    .collect(),
+                Err(e) => {
+                    return Err(fail_with_rollback(
+                        self,
+                        RenameErrorKind::Internal,
+                        format!("Failed listing moved backup directory: {e}"),
+                        rollback_ops,
+                        steps,
+                        "backups",
+                    ));
+                }
+            };
+            let mut entries = entries;
+            entries.sort();
+
+            for file_path in entries {
+                let fname = match file_path.file_name().and_then(|s| s.to_str()) {
+                    Some(n) => n.to_string(),
+                    None => continue,
+                };
+                let mut current_path = file_path.clone();
+                if fname.len() > old_file_prefix.len()
+                    && fname[..old_file_prefix.len()].eq_ignore_ascii_case(&old_file_prefix)
+                {
+                    let new_fname =
+                        format!("{}{}", new_file_prefix, &fname[old_file_prefix.len()..]);
+                    let renamed_path = new_bdir.join(&new_fname);
+                    if renamed_path.exists() {
+                        return Err(fail_with_rollback(
+                            self,
+                            RenameErrorKind::Conflict,
+                            format!(
+                                "Target backup file '{}' already exists",
+                                renamed_path.display()
+                            ),
+                            rollback_ops,
+                            steps,
+                            "backups",
+                        ));
+                    }
+                    if let Err(e) = fs::rename(&current_path, &renamed_path) {
+                        return Err(fail_with_rollback(
+                            self,
+                            RenameErrorKind::Internal,
+                            format!(
+                                "Failed renaming backup file '{}' -> '{}': {}",
+                                current_path.display(),
+                                renamed_path.display(),
+                                e
+                            ),
+                            rollback_ops,
+                            steps,
+                            "backups",
+                        ));
+                    }
+                    rollback_ops.push(RollbackOp::MovePath {
+                        from: renamed_path.clone(),
+                        to: current_path.clone(),
+                    });
+                    current_path = renamed_path;
+                    moved_backup_files += 1;
+                }
+
+                if current_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|n| n.to_ascii_lowercase().ends_with(".meta.json"))
+                    .unwrap_or(false)
+                {
+                    if let Ok(prev_bytes) = fs::read(&current_path) {
+                        if let Some(updated_bytes) = crate::backups::rewrite_meta_site_id_bytes(
+                            &prev_bytes,
+                            &clean_old,
+                            &clean_new,
+                        ) {
+                            if let Err(e) = fs::write(&current_path, &updated_bytes) {
+                                return Err(fail_with_rollback(
+                                    self,
+                                    RenameErrorKind::Internal,
+                                    format!(
+                                        "Failed updating backup sidecar metadata '{}': {}",
+                                        current_path.display(),
+                                        e
+                                    ),
+                                    rollback_ops,
+                                    steps,
+                                    "backups",
+                                ));
+                            }
+                            rollback_ops.push(RollbackOp::WriteFile {
+                                path: current_path,
+                                previous: Some(prev_bytes),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        steps.push(RenameStepRecord {
+            step: "backups".to_string(),
+            status: if moved_backup_files > 0 {
+                "done"
+            } else {
+                "skipped"
+            }
+            .to_string(),
+            detail: if moved_backup_files > 0 {
+                format!("Migrated & re-prefixed {} backup file(s)", moved_backup_files)
+            } else {
+                "No local backup archives to migrate".to_string()
+            },
+        });
+
+        // Step 6: Windows hosts sync (errors recorded as structured warnings)
+        let mut hosts_errs = Vec::new();
+        if let Err(e) = crate::hosts_manager::remove_domain_from_hosts(&old_domain) {
+            hosts_errs.push(format!("remove '{}': {}", old_domain, e));
+        }
+        if let Err(e) = crate::hosts_manager::sync_domain_to_hosts(&clean_new) {
+            hosts_errs.push(format!("sync '{}': {}", clean_new, e));
+        }
+        rollback_ops.push(RollbackOp::RestoreHosts {
+            old_domain: clean_old.clone(),
+            new_domain: clean_new.clone(),
+            was_alias,
+        });
+        if hosts_errs.is_empty() {
+            steps.push(RenameStepRecord {
+                step: "hosts".to_string(),
+                status: "done".to_string(),
+                detail: format!("Updated Windows hosts entry {} -> {}", clean_old, clean_new),
+            });
+        } else {
+            let w = format!("Windows hosts update had warnings: {}", hosts_errs.join("; "));
+            warnings.push(w.clone());
+            steps.push(RenameStepRecord {
+                step: "hosts".to_string(),
+                status: "warn".to_string(),
+                detail: w,
+            });
+        }
+
+        // Step 7: Optional SSL certificate regeneration (old certs/{old}/ removed only AFTER commit)
+        let certs_dir = self.certs_dir();
+        let ssl_regenerated = if site.ssl_enabled && regenerate_ssl {
+            #[cfg(test)]
+            {
+                let cert_path = certs_dir.join(&clean_new).join("cert.pem");
+                let key_path = certs_dir.join(&clean_new).join("key.pem");
+                if cert_path.is_file() && key_path.is_file() {
+                    match crate::ssl::load_certified_key(&cert_path, &key_path) {
+                        Ok(ck) => {
+                            self.cert_resolver.insert_key(&clean_new, ck.clone());
+                            for alias in &updated_aliases {
+                                self.cert_resolver.insert_key(alias, ck.clone());
+                            }
+                            rollback_ops.push(RollbackOp::RestoreCertResolver {
+                                old_domain: clean_old.clone(),
+                                new_domain: clean_new.clone(),
+                                old_aliases: site.aliases.clone(),
+                                certs_dir: certs_dir.clone(),
+                                remove_new_cert_dir: false,
+                            });
+                            steps.push(RenameStepRecord {
+                                step: "ssl".to_string(),
+                                status: "done".to_string(),
+                                detail: format!("Loaded local TLS certificate for {}", clean_new),
+                            });
+                            true
+                        }
+                        Err(e) => {
+                            let w = format!(
+                                "Local TLS certificate load warning for {}: {}",
+                                clean_new, e
+                            );
+                            warnings.push(w.clone());
+                            steps.push(RenameStepRecord {
+                                step: "ssl".to_string(),
+                                status: "warn".to_string(),
+                                detail: w,
+                            });
+                            false
+                        }
+                    }
+                } else {
+                    steps.push(RenameStepRecord {
+                        step: "ssl".to_string(),
+                        status: "skipped".to_string(),
+                        detail: "Skipped external mkcert regeneration in test mode".to_string(),
+                    });
+                    false
+                }
+            }
+            #[cfg(not(test))]
+            {
+                let new_cert_dir_existed = certs_dir.join(&clean_new).exists();
+                match crate::ssl::ensure_site_certificate_with_aliases(
+                    &certs_dir,
+                    &clean_new,
+                    &updated_aliases,
+                    true,
+                ) {
+                    Ok((cert_path, key_path)) => {
+                        match crate::ssl::load_certified_key(&cert_path, &key_path) {
+                            Ok(ck) => {
+                                self.cert_resolver.insert_key(&clean_new, ck.clone());
+                                for alias in &updated_aliases {
+                                    self.cert_resolver.insert_key(alias, ck.clone());
+                                }
+                                rollback_ops.push(RollbackOp::RestoreCertResolver {
+                                    old_domain: clean_old.clone(),
+                                    new_domain: clean_new.clone(),
+                                    old_aliases: site.aliases.clone(),
+                                    certs_dir: certs_dir.clone(),
+                                    remove_new_cert_dir: !new_cert_dir_existed,
+                                });
+                                steps.push(RenameStepRecord {
+                                    step: "ssl".to_string(),
+                                    status: "done".to_string(),
+                                    detail: format!(
+                                        "Regenerated local TLS certificate for {}",
+                                        clean_new
+                                    ),
+                                });
+                                true
+                            }
+                            Err(e) => {
+                                let w = format!(
+                                    "Generated TLS certificate could not be loaded for {}: {}",
+                                    clean_new, e
+                                );
+                                warnings.push(w.clone());
+                                steps.push(RenameStepRecord {
+                                    step: "ssl".to_string(),
+                                    status: "warn".to_string(),
+                                    detail: w,
+                                });
+                                false
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let w = format!(
+                            "SSL certificate regeneration skipped for {}: {}",
+                            clean_new, e
+                        );
+                        warnings.push(w.clone());
+                        steps.push(RenameStepRecord {
+                            step: "ssl".to_string(),
+                            status: "warn".to_string(),
+                            detail: w,
+                        });
+                        false
+                    }
+                }
+            }
+        } else {
+            steps.push(RenameStepRecord {
+                step: "ssl".to_string(),
+                status: "skipped".to_string(),
+                detail: if site.ssl_enabled {
+                    "SSL certificate regeneration disabled by request".to_string()
+                } else {
+                    "SSL is disabled for this site".to_string()
+                },
+            });
+            false
+        };
+
+        // Step 8: Optional URL / config rewriting & MailCatcher domain update
+        if rewrite_urls {
+            // 8a. WordPress wp-config.php & database search-replace
+            let wp_cfg_path = active_doc_root.join("wp-config.php");
+            if wp_cfg_path.is_file() {
+                let prev_bytes = match fs::read(&wp_cfg_path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        return Err(fail_with_rollback(
+                            self,
+                            RenameErrorKind::Internal,
+                            format!("Failed reading wp-config.php: {e}"),
+                            rollback_ops,
+                            steps,
+                            "rewrite_wp_config",
+                        ));
+                    }
+                };
+                let prev_str = String::from_utf8_lossy(&prev_bytes).to_string();
+                let mut next_cfg = prev_str.clone();
+                for key in ["WP_HOME", "WP_SITEURL"] {
+                    if crate::wordpress::has_wp_config_constant(&next_cfg, key) {
+                        if let Some(cur_val) =
+                            crate::wordpress::read_wp_config_string(&next_cfg, key)
+                        {
+                            let updated_val =
+                                replace_domain_host_in_text(&cur_val, &clean_old, &clean_new);
+                            if updated_val != cur_val {
+                                let esc = updated_val.replace('\'', "\\'");
+                                next_cfg = crate::wordpress::upsert_wp_config_constant(
+                                    &next_cfg,
+                                    key,
+                                    &format!("'{}'", esc),
+                                );
+                            }
+                        }
+                    }
+                }
+                if crate::wordpress::has_wp_config_constant(&next_cfg, "DOMAIN_CURRENT_SITE") {
+                    let esc_dom = clean_new.replace('\'', "\\'");
+                    next_cfg = crate::wordpress::upsert_wp_config_constant(
+                        &next_cfg,
+                        "DOMAIN_CURRENT_SITE",
+                        &format!("'{}'", esc_dom),
+                    );
+                }
+                if crate::wordpress::has_wp_config_constant(&next_cfg, "WP_CACHE_KEY_SALT") {
+                    if let Some(cur_val) =
+                        crate::wordpress::read_wp_config_string(&next_cfg, "WP_CACHE_KEY_SALT")
+                    {
+                        let updated_val =
+                            replace_domain_host_in_text(&cur_val, &clean_old, &clean_new);
+                        if updated_val != cur_val {
+                            let esc = updated_val.replace('\'', "\\'");
+                            next_cfg = crate::wordpress::upsert_wp_config_constant(
+                                &next_cfg,
+                                "WP_CACHE_KEY_SALT",
+                                &format!("'{}'", esc),
+                            );
+                        }
+                    }
+                }
+                if next_cfg != prev_str {
+                    if let Err(e) = fs::write(&wp_cfg_path, next_cfg.as_bytes()) {
+                        return Err(fail_with_rollback(
+                            self,
+                            RenameErrorKind::Internal,
+                            format!("Failed writing wp-config.php: {e}"),
+                            rollback_ops,
+                            steps,
+                            "rewrite_wp_config",
+                        ));
+                    }
+                    rollback_ops.push(RollbackOp::WriteFile {
+                        path: wp_cfg_path,
+                        previous: Some(prev_bytes),
+                    });
+                    steps.push(RenameStepRecord {
+                        step: "rewrite_wp_config".to_string(),
+                        status: "done".to_string(),
+                        detail: "Updated WordPress wp-config.php domain constants".to_string(),
+                    });
+                }
+            }
+
+            if site.php_preset.as_deref() == Some("wordpress")
+                || crate::wordpress::is_wp_installed(&active_doc_root)
+            {
+                match crate::wordpress::search_replace_wp(
+                    &active_doc_root,
+                    &clean_old,
+                    &clean_new,
+                    false,
+                ) {
+                    Ok(res) => {
+                        let replaced_count =
+                            res.get("total_replacements").and_then(|v| v.as_u64()).unwrap_or(0);
+                        rollback_ops.push(RollbackOp::ReverseWpSearchReplace {
+                            doc_root: active_doc_root.clone(),
+                            search: clean_new.clone(),
+                            replace: clean_old.clone(),
+                        });
+                        steps.push(RenameStepRecord {
+                            step: "rewrite_wp_db".to_string(),
+                            status: "done".to_string(),
+                            detail: format!(
+                                "Ran WordPress serialized-safe DB search-replace ({} replacement(s))",
+                                replaced_count
+                            ),
+                        });
+                    }
+                    Err(e) => {
+                        let w = format!("WordPress DB URL search-replace skipped: {}", e);
+                        warnings.push(w.clone());
+                        steps.push(RenameStepRecord {
+                            step: "rewrite_wp_db".to_string(),
+                            status: "warn".to_string(),
+                            detail: w,
+                        });
+                    }
+                }
+            }
+
+            // 8b. .env file rewriting
+            if let Some(env_path) = find_site_env_path(&active_doc_root) {
+                let prev_bytes = match fs::read(&env_path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        return Err(fail_with_rollback(
+                            self,
+                            RenameErrorKind::Internal,
+                            format!("Failed reading {}: {}", env_path.display(), e),
+                            rollback_ops,
+                            steps,
+                            "rewrite_env",
+                        ));
+                    }
+                };
+                let prev_text = String::from_utf8_lossy(&prev_bytes).to_string();
+                if let Some(updated_env) = rewrite_env_content_for_rename(
+                    &prev_text,
+                    &clean_old,
+                    &clean_new,
+                    &old_dir,
+                    &active_doc_root,
+                    move_directory,
+                ) {
+                    if let Err(e) = fs::write(&env_path, updated_env.as_bytes()) {
+                        return Err(fail_with_rollback(
+                            self,
+                            RenameErrorKind::Internal,
+                            format!("Failed writing {}: {}", env_path.display(), e),
+                            rollback_ops,
+                            steps,
+                            "rewrite_env",
+                        ));
+                    }
+                    rollback_ops.push(RollbackOp::WriteFile {
+                        path: env_path,
+                        previous: Some(prev_bytes),
+                    });
+                    steps.push(RenameStepRecord {
+                        step: "rewrite_env".to_string(),
+                        status: "done".to_string(),
+                        detail: "Updated .env domain URLs".to_string(),
+                    });
+                } else {
+                    steps.push(RenameStepRecord {
+                        step: "rewrite_env".to_string(),
+                        status: "skipped".to_string(),
+                        detail: "No .env URL entries matched old domain".to_string(),
+                    });
+                }
+            }
+        } else {
+            steps.push(RenameStepRecord {
+                step: "rewrite_urls".to_string(),
+                status: "skipped".to_string(),
+                detail: "URL and config rewriting skipped".to_string(),
+            });
+        }
+
+        // 8c. .vscode/launch.json update (sync Xdebug config name and pathMappings)
+        if rewrite_urls || move_directory {
+            match crate::xdebug::update_vscode_launch_config_for_rename(
+                &active_doc_root,
+                &clean_old,
+                &clean_new,
+                &old_dir,
+                &active_doc_root,
+            ) {
+                Ok(Some(prev_bytes)) => {
+                    let launch_path = active_doc_root.join(".vscode").join("launch.json");
+                    rollback_ops.push(RollbackOp::WriteFile {
+                        path: launch_path,
+                        previous: Some(prev_bytes),
+                    });
+                    steps.push(RenameStepRecord {
+                        step: "vscode_launch".to_string(),
+                        status: "done".to_string(),
+                        detail: "Updated .vscode/launch.json Xdebug configuration".to_string(),
+                    });
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    return Err(fail_with_rollback(
+                        self,
+                        RenameErrorKind::Internal,
+                        format!("Failed updating .vscode/launch.json: {e}"),
+                        rollback_ops,
+                        steps,
+                        "vscode_launch",
+                    ));
+                }
+            }
+        }
+
+        // 8d. Update mail_inbox.json domain tag
+        let mail_updated = self
+            .mail_catcher
+            .rename_site_domain_in_inbox(&clean_old, &clean_new);
+        if mail_updated > 0 {
+            rollback_ops.push(RollbackOp::RestoreMailDomain {
+                from_domain: clean_new.clone(),
+                to_domain: clean_old.clone(),
+            });
+            steps.push(RenameStepRecord {
+                step: "mail_inbox".to_string(),
+                status: "done".to_string(),
+                detail: format!("Re-tagged {} captured local email(s)", mail_updated),
+            });
+        }
+
+        // Step 9: Commit LocalSite metadata to sites.json (last-moment collision guard)
+        let prev_site_snapshot = {
+            let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let collision = data.sites.iter().any(|other| {
+                other.id != site_id
+                    && (other.domain.eq_ignore_ascii_case(&clean_new)
+                        || other
+                            .aliases
+                            .iter()
+                            .any(|a| a.eq_ignore_ascii_case(&clean_new)))
+            });
+            if collision {
+                drop(data);
+                return Err(fail_with_rollback(
+                    self,
+                    RenameErrorKind::Conflict,
+                    format!("Domain '{}' was claimed by another site", clean_new),
+                    rollback_ops,
+                    steps,
+                    "commit",
+                ));
+            }
+            let Some(s) = data.sites.iter_mut().find(|s| s.id == site_id) else {
+                drop(data);
+                return Err(fail_with_rollback(
+                    self,
+                    RenameErrorKind::NotFound,
+                    "Site record disappeared before commit".to_string(),
+                    rollback_ops,
+                    steps,
+                    "commit",
+                ));
+            };
+            let prev = s.clone();
+            s.domain = clean_new.clone();
+            s.document_root = active_doc_root.to_string_lossy().to_string();
+            s.updated_at = chrono::Utc::now().to_rfc3339();
+            s.aliases.retain(|a| !a.eq_ignore_ascii_case(&clean_new));
+            prev
+        };
+
+        if let Err(e) = self.save_data_checked() {
+            // sites.json could not be written, so restore in-memory records without retrying disk writes.
+            for op in &mut rollback_ops {
+                if let RollbackOp::RestoreSiteRecord { persist, .. } = op {
+                    *persist = false;
+                }
+            }
+            rollback_ops.push(RollbackOp::RestoreSiteRecord {
+                site: prev_site_snapshot,
+                persist: false,
+            });
+            return Err(fail_with_rollback(
+                self,
+                RenameErrorKind::Internal,
+                e,
+                rollback_ops,
+                steps,
+                "commit",
+            ));
+        }
+
+        // Commit succeeded -> DISARM rollback stack!
+        rollback_ops.clear();
+        steps.push(RenameStepRecord {
+            step: "commit".to_string(),
+            status: "done".to_string(),
+            detail: format!("Committed domain rename to {}", clean_new),
+        });
+
+        // Post-commit cleanup: remove old cert dir, prune old runtime maps, refresh caches
+        if ssl_regenerated {
+            let old_cert_dir = certs_dir.join(&clean_old);
+            if old_cert_dir.is_dir() {
+                let _ = fs::remove_dir_all(&old_cert_dir);
+            }
+            self.cert_resolver.remove_key(&clean_old);
+        }
+        self.prune_site_runtime_maps(&clean_old);
+        self.site_security_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&clean_new);
+        let _ = self.get_site_pass_protect(&clean_new);
+        self.invalidate_wp_cache(&site_id);
+        self.invalidate_wp_cache(&clean_old);
+        self.invalidate_wp_cache(&clean_new);
+        self.wp_snapshot_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&clean_old);
         self.invalidate_metrics_overview_cache();
         self.invalidate_health_summary_cache(&site_id);
+        self.invalidate_health_summary_cache(&clean_old);
 
         if was_active {
-            self.start_site(&site_id)
-        } else {
-            self.get_site(&site_id).ok_or_else(|| "Site not found".to_string())
+            match self.start_site(&site_id) {
+                Ok(_) => {
+                    steps.push(RenameStepRecord {
+                        step: "restart".to_string(),
+                        status: "done".to_string(),
+                        detail: format!("Restarted active site {}", clean_new),
+                    });
+                }
+                Err(e) => {
+                    let w = format!("Site renamed, but failed restarting site worker: {}", e);
+                    warnings.push(w.clone());
+                    steps.push(RenameStepRecord {
+                        step: "restart".to_string(),
+                        status: "warn".to_string(),
+                        detail: w,
+                    });
+                }
+            }
+            for proc_id in &running_proc_ids {
+                if let Err(e) = crate::processes::start_site_process(self, &site_id, proc_id) {
+                    warnings.push(format!(
+                        "Failed restarting background process '{}': {}",
+                        proc_id, e
+                    ));
+                }
+            }
         }
+
+        let final_site = self.get_site(&site_id).ok_or_else(|| RenameSiteError {
+            kind: RenameErrorKind::NotFound,
+            message: "Site not found after commit".to_string(),
+            rolled_back: false,
+            rollback_errors: Vec::new(),
+            steps: steps.clone(),
+        })?;
+
+        Ok(RenameSiteOutcome {
+            site: final_site,
+            steps,
+            backup_filename,
+            warnings,
+        })
+    }
+
+    pub fn rename_site_domain(
+        &self,
+        id_or_domain: &str,
+        new_domain: &str,
+    ) -> Result<LocalSite, String> {
+        self.rename_site_domain_safe(
+            id_or_domain,
+            RenameSiteRequest {
+                new_domain: new_domain.to_string(),
+                ..Default::default()
+            },
+        )
+        .map(|out| out.site)
+        .map_err(|err| err.message)
     }
 
     /// Returns all MariaDB database names referenced by a site's `wp-config.php`
@@ -3398,18 +5270,22 @@ server.listen(port, '127.0.0.1', () => {{
     }
 
     fn prune_site_runtime_maps(&self, clean_domain: &str) {
-        if let Ok(mut guard) = self.site_stats.lock() {
-            guard.remove(clean_domain);
-        }
-        if let Ok(mut guard) = self.site_last_activity.lock() {
-            guard.remove(clean_domain);
-        }
-        if let Ok(mut guard) = self.wake_locks.lock() {
-            guard.remove(clean_domain);
-        }
-        if let Ok(mut guard) = self.site_security_cache.lock() {
-            guard.remove(clean_domain);
-        }
+        self.site_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(clean_domain);
+        self.site_last_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(clean_domain);
+        self.wake_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(clean_domain);
+        self.site_security_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(clean_domain);
     }
 
     /// Unregisters a site from DockPanel (stops workers, removes hosts entry & certs)

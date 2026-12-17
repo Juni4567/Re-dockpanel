@@ -32,6 +32,12 @@ impl DynamicCertResolver {
         }
     }
 
+    pub fn remove_key(&self, domain: &str) {
+        let clean = domain.trim().to_lowercase();
+        let mut guard = self.certs.write().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&clean);
+    }
+
     pub fn load_domain_from_dir(&self, certs_dir: &Path, domain: &str) -> Result<(), String> {
         let cert_path = certs_dir.join(domain).join("cert.pem");
         let key_path = certs_dir.join(domain).join("key.pem");

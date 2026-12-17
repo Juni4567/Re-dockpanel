@@ -355,6 +355,43 @@ impl MailCatcherStore {
         self.messages.lock().map(|m| m.len()).unwrap_or(0)
     }
 
+    pub fn count_for_site_domain(&self, domain: &str) -> usize {
+        let clean = domain.trim().to_ascii_lowercase();
+        if clean.is_empty() {
+            return 0;
+        }
+        let msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
+        msgs.iter()
+            .filter(|m| Self::folder_domain_for_message(m) == clean)
+            .count()
+    }
+
+    /// Updates `CapturedEmail.site_domain` from `old_domain` to `new_domain` (case-insensitive)
+    /// and persists `mail_inbox.json` when any message was updated.
+    pub fn rename_site_domain_in_inbox(&self, old_domain: &str, new_domain: &str) -> usize {
+        let old_clean = old_domain.trim().to_ascii_lowercase();
+        let new_clean = new_domain.trim().to_ascii_lowercase();
+        if old_clean.is_empty() || new_clean.is_empty() || old_clean == new_clean {
+            return 0;
+        }
+        let mut msgs = self.messages.lock().unwrap_or_else(|e| e.into_inner());
+        let mut updated = 0usize;
+        for m in msgs.iter_mut() {
+            if m.site_domain
+                .as_deref()
+                .map(|sd| sd.trim().to_ascii_lowercase() == old_clean)
+                .unwrap_or(false)
+            {
+                m.site_domain = Some(new_clean.clone());
+                updated += 1;
+            }
+        }
+        if updated > 0 {
+            self.persist_locked(&msgs);
+        }
+        updated
+    }
+
     fn folder_domain_for_message(m: &CapturedEmail) -> String {
         if let Some(ref sd) = m.site_domain {
             let trimmed = sd.trim();

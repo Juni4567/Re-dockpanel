@@ -304,6 +304,158 @@ pub fn write_vscode_launch_config(site_dir: &Path, domain: &str, port: u16) -> R
     Ok(launch_path)
 }
 
+pub fn has_vscode_launch_config(site_dir: &Path) -> bool {
+    site_dir.join(".vscode").join("launch.json").is_file()
+}
+
+fn rewrite_launch_str_for_rename(
+    s: &str,
+    old_label: &str,
+    new_label: &str,
+    old_dir_raw: &str,
+    new_dir_raw: &str,
+    old_dir_slash: &str,
+    new_dir_slash: &str,
+) -> String {
+    let mut out = s.replace(old_label, new_label);
+    if old_dir_raw != new_dir_raw {
+        out = out.replace(old_dir_raw, new_dir_raw);
+    }
+    if old_dir_slash != new_dir_slash {
+        out = out.replace(old_dir_slash, new_dir_slash);
+    }
+    out
+}
+
+fn rewrite_launch_value_for_rename(
+    val: &mut serde_json::Value,
+    old_label: &str,
+    new_label: &str,
+    old_dir_raw: &str,
+    new_dir_raw: &str,
+    old_dir_slash: &str,
+    new_dir_slash: &str,
+) {
+    match val {
+        serde_json::Value::String(s) => {
+            *s = rewrite_launch_str_for_rename(
+                s,
+                old_label,
+                new_label,
+                old_dir_raw,
+                new_dir_raw,
+                old_dir_slash,
+                new_dir_slash,
+            );
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                rewrite_launch_value_for_rename(
+                    item,
+                    old_label,
+                    new_label,
+                    old_dir_raw,
+                    new_dir_raw,
+                    old_dir_slash,
+                    new_dir_slash,
+                );
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let existing = std::mem::take(map);
+            for (k, mut v) in existing {
+                let new_k = rewrite_launch_str_for_rename(
+                    &k,
+                    old_label,
+                    new_label,
+                    old_dir_raw,
+                    new_dir_raw,
+                    old_dir_slash,
+                    new_dir_slash,
+                );
+                rewrite_launch_value_for_rename(
+                    &mut v,
+                    old_label,
+                    new_label,
+                    old_dir_raw,
+                    new_dir_raw,
+                    old_dir_slash,
+                    new_dir_slash,
+                );
+                map.insert(new_k, v);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Updates `<site_dir>/.vscode/launch.json` references from `old_domain` / `old_dir` to
+/// `new_domain` / `new_dir`, returning `Ok(Some(previous_bytes))` when modified.
+pub fn update_vscode_launch_config_for_rename(
+    site_dir: &Path,
+    old_domain: &str,
+    new_domain: &str,
+    old_dir: &Path,
+    new_dir: &Path,
+) -> Result<Option<Vec<u8>>, String> {
+    let launch_path = site_dir.join(".vscode").join("launch.json");
+    if !launch_path.is_file() {
+        return Ok(None);
+    }
+    let prev_bytes = fs::read(&launch_path)
+        .map_err(|e| format!("Failed reading {}: {e}", launch_path.display()))?;
+    let prev_text = String::from_utf8_lossy(&prev_bytes).to_string();
+    let old_label = format!("DockPanel - {}", old_domain);
+    let new_label = format!("DockPanel - {}", new_domain);
+    let old_dir_raw = old_dir.to_string_lossy().to_string();
+    let new_dir_raw = new_dir.to_string_lossy().to_string();
+    let old_dir_slash = old_dir_raw.replace('\\', "/");
+    let new_dir_slash = new_dir_raw.replace('\\', "/");
+
+    let updated_text = if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&prev_text) {
+        let before = root.clone();
+        rewrite_launch_value_for_rename(
+            &mut root,
+            &old_label,
+            &new_label,
+            &old_dir_raw,
+            &new_dir_raw,
+            &old_dir_slash,
+            &new_dir_slash,
+        );
+        if root == before {
+            return Ok(None);
+        }
+        let formatted = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+        if prev_text.ends_with('\n') {
+            formatted + "\n"
+        } else {
+            formatted
+        }
+    } else {
+        let old_dir_escaped = old_dir_raw.replace('\\', "\\\\");
+        let new_dir_escaped = new_dir_raw.replace('\\', "\\\\");
+        let mut next = prev_text.replace(&old_label, &new_label);
+        if old_dir_escaped != new_dir_escaped {
+            next = next.replace(&old_dir_escaped, &new_dir_escaped);
+        }
+        if old_dir_raw != new_dir_raw {
+            next = next.replace(&old_dir_raw, &new_dir_raw);
+        }
+        if old_dir_slash != new_dir_slash {
+            next = next.replace(&old_dir_slash, &new_dir_slash);
+        }
+        if next == prev_text {
+            return Ok(None);
+        }
+        next
+    };
+
+    fs::write(&launch_path, updated_text.as_bytes())
+        .map_err(|e| format!("Failed updating {}: {e}", launch_path.display()))?;
+    Ok(Some(prev_bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

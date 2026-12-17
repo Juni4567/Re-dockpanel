@@ -63,6 +63,7 @@ pub fn remove_domain_from_hosts_with_path(domain: &str, hosts_path: &Path) -> Re
     remove_domain_from_hosts_io(domain, hosts_path).map_err(|e| e.to_string())
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn notify_host_helper(action: &str, domain: &str, ip: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -118,6 +119,7 @@ fn notify_host_helper(action: &str, domain: &str, ip: &str) -> Result<(), String
     }
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn run_hidden_powershell(ps_command: &str) -> Result<(), String> {
     let mut cmd = std::process::Command::new("powershell");
     cmd.args(["-NoProfile", "-Command", ps_command])
@@ -202,37 +204,53 @@ where
 }
 
 pub fn sync_domain_to_hosts(domain: &str) -> Result<(), String> {
-    let hosts_path = Path::new(DEFAULT_HOSTS_PATH);
-    execute_with_fallback(
-        domain,
-        "sync",
-        |d| notify_host_helper("add", d, DEFAULT_IP),
-        |d| sync_domain_to_hosts_io(d, hosts_path),
-        |d| {
-            let ps_cmd = format!(
-                "Add-Content -Path {} -Value '{} {} {}'",
-                DEFAULT_HOSTS_PATH, DEFAULT_IP, d, DOCKPANEL_TAG
-            );
-            run_hidden_powershell(&ps_cmd)
-        },
-    )
+    #[cfg(test)]
+    {
+        let _ = validate_domain(domain)?;
+        return Ok(());
+    }
+    #[cfg(not(test))]
+    {
+        let hosts_path = Path::new(DEFAULT_HOSTS_PATH);
+        execute_with_fallback(
+            domain,
+            "sync",
+            |d| notify_host_helper("add", d, DEFAULT_IP),
+            |d| sync_domain_to_hosts_io(d, hosts_path),
+            |d| {
+                let ps_cmd = format!(
+                    "Add-Content -Path {} -Value '{} {} {}'",
+                    DEFAULT_HOSTS_PATH, DEFAULT_IP, d, DOCKPANEL_TAG
+                );
+                run_hidden_powershell(&ps_cmd)
+            },
+        )
+    }
 }
 
 pub fn remove_domain_from_hosts(domain: &str) -> Result<(), String> {
-    let hosts_path = Path::new(DEFAULT_HOSTS_PATH);
-    execute_with_fallback(
-        domain,
-        "remove",
-        |d| notify_host_helper("remove", d, DEFAULT_IP),
-        |d| remove_domain_from_hosts_io(d, hosts_path),
-        |d| {
-            let ps_cmd = format!(
-                "$p = '{}'; $d = '{}'; $lines = Get-Content -Path $p | Where-Object {{ -not ($_ -match [regex]::Escape('{}') -and $_ -match ('(?i)\\s' + [regex]::Escape($d) + '(\\s|#|$)')) }}; Set-Content -Path $p -Value $lines",
-                DEFAULT_HOSTS_PATH, d, DOCKPANEL_TAG
-            );
-            run_hidden_powershell(&ps_cmd)
-        },
-    )
+    #[cfg(test)]
+    {
+        let _ = validate_domain(domain)?;
+        return Ok(());
+    }
+    #[cfg(not(test))]
+    {
+        let hosts_path = Path::new(DEFAULT_HOSTS_PATH);
+        execute_with_fallback(
+            domain,
+            "remove",
+            |d| notify_host_helper("remove", d, DEFAULT_IP),
+            |d| remove_domain_from_hosts_io(d, hosts_path),
+            |d| {
+                let ps_cmd = format!(
+                    "$p = '{}'; $d = '{}'; $lines = Get-Content -Path $p | Where-Object {{ -not ($_ -match [regex]::Escape('{}') -and $_ -match ('(?i)\\s' + [regex]::Escape($d) + '(\\s|#|$)')) }}; Set-Content -Path $p -Value $lines",
+                    DEFAULT_HOSTS_PATH, d, DOCKPANEL_TAG
+                );
+                run_hidden_powershell(&ps_cmd)
+            },
+        )
+    }
 }
 
 #[cfg(test)]

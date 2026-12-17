@@ -731,11 +731,7 @@ pub(crate) async fn delete_site_handler(
     .unwrap_or(false);
     if ok {
         let thumb_dir = state.config_dir.join("thumbnails");
-        let safe_dom: String = domain
-            .to_ascii_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
-            .collect();
+        let safe_dom = crate::state::sanitize_thumb_domain_key(&domain);
         let _ = std::fs::remove_file(thumb_dir.join(format!("{}.bin", safe_dom)));
         let _ = std::fs::remove_file(thumb_dir.join(format!("{}.ct", safe_dom)));
         state.record_event(
@@ -755,17 +751,7 @@ pub(crate) async fn delete_site_handler(
 }
 
 pub(crate) fn sanitize_thumb_domain_key(domain: &str) -> String {
-    domain
-        .trim()
-        .to_ascii_lowercase()
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .split('/')
-        .next()
-        .unwrap_or("site")
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
-        .collect()
+    crate::state::sanitize_thumb_domain_key(domain)
 }
 
 pub(crate) fn is_local_thumbnail_domain(domain: &str) -> bool {
@@ -3215,25 +3201,73 @@ pub(crate) async fn toggle_site_handler(
     }
 }
 
+pub(crate) async fn rename_site_preflight_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<state::RenamePreflightRequest>,
+) -> Response {
+    let st = state.clone();
+    let id_cl = id.clone();
+    match tokio::task::spawn_blocking(move || st.preflight_rename_site_domain(&id_cl, payload)).await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 pub(crate) async fn rename_site_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(payload): Json<serde_json::Value>,
+    Json(payload): Json<state::RenameSiteRequest>,
 ) -> Response {
-    let new_domain = payload.get("new_domain").and_then(|v| v.as_str()).unwrap_or("");
-    match state.rename_site_domain(&id, new_domain) {
-        Ok(site) => {
+    let st = state.clone();
+    let id_cl = id.clone();
+    let res = tokio::task::spawn_blocking(move || st.rename_site_domain_safe(&id_cl, payload)).await;
+    match res {
+        Ok(Ok(outcome)) => {
+            let detail = outcome
+                .steps
+                .iter()
+                .find(|s| s.step == "preflight")
+                .map(|s| s.detail.clone())
+                .unwrap_or_else(|| format!("Renamed site to {}", outcome.site.domain));
             state.record_event(
                 "rename_site",
                 "site",
-                &site.domain,
+                &outcome.site.domain,
                 "Domain Renamed",
-                &format!("Renamed site to {}", site.domain),
+                &detail,
                 "info",
             );
-            Json(site).into_response()
+            let site_json = site_with_wp_flag(&state, &outcome.site);
+            Json(state::RenameSiteResult {
+                site: site_json,
+                steps: outcome.steps,
+                backup_filename: outcome.backup_filename,
+                warnings: outcome.warnings,
+            })
+            .into_response()
         }
-        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+        Ok(Err(err)) => {
+            let status = match err.kind {
+                state::RenameErrorKind::NotFound => StatusCode::NOT_FOUND,
+                state::RenameErrorKind::Conflict => StatusCode::CONFLICT,
+                state::RenameErrorKind::BadRequest => StatusCode::BAD_REQUEST,
+                state::RenameErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            (
+                status,
+                Json(serde_json::json!({
+                    "error": err.message,
+                    "rolled_back": err.rolled_back,
+                    "rollback_errors": err.rollback_errors,
+                    "steps": err.steps,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -5453,6 +5487,584 @@ mod task4_perf_tests {
         assert_eq!(proxy_reach["passed"], false);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod task8_rename_tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    struct TempCleanup(PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_rename_preflight_blocks_alias_collision_and_foreign_dir() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_t8_preflight_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _cleanup = TempCleanup(tmp.clone());
+        let sites_dir = tmp.join("sites");
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), sites_dir.clone()));
+
+        let site_a = state
+            .create_site_with_options("alpha.test", Some("static"), None, None, None, None)
+            .unwrap();
+        let site_b = state
+            .create_site_with_options("beta.test", Some("static"), None, None, None, None)
+            .unwrap();
+        state.add_site_alias(&site_a.id, "alias-on-a.test").unwrap();
+        state.add_site_alias(&site_b.id, "alias-on-b.test").unwrap();
+
+        let router = build_api_router(state.clone());
+
+        let post_preflight = |router: axum::Router, site_id: &str, body: serde_json::Value| {
+            let uri = format!("/sites/{}/domain/preflight", site_id);
+            async move {
+                let res = router
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(uri)
+                            .header("content-type", "application/json")
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), StatusCode::OK);
+                let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+            }
+        };
+
+        // 1. Collision with another site's primary domain
+        let r_dom = post_preflight(
+            router.clone(),
+            &site_b.id,
+            serde_json::json!({ "new_domain": "alpha.test" }),
+        )
+        .await;
+        assert_eq!(r_dom["valid"], false);
+        assert!(r_dom["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b.as_str().unwrap_or("").contains("already used")));
+
+        // 2. Collision with another site's alias
+        let r_alias = post_preflight(
+            router.clone(),
+            &site_b.id,
+            serde_json::json!({ "new_domain": "alias-on-a.test" }),
+        )
+        .await;
+        assert_eq!(r_alias["valid"], false);
+        assert!(r_alias["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b.as_str().unwrap_or("").contains("alias")));
+
+        // 3. No-op same domain
+        let r_same = post_preflight(
+            router.clone(),
+            &site_b.id,
+            serde_json::json!({ "new_domain": "BETA.TEST" }),
+        )
+        .await;
+        assert_eq!(r_same["valid"], false);
+
+        // 4. Invalid domain
+        let r_bad = post_preflight(
+            router.clone(),
+            &site_b.id,
+            serde_json::json!({ "new_domain": "bad domain!" }),
+        )
+        .await;
+        assert_eq!(r_bad["valid"], false);
+
+        // 5. Own alias is allowed with a removal warning
+        let r_own_alias = post_preflight(
+            router.clone(),
+            &site_b.id,
+            serde_json::json!({ "new_domain": "alias-on-b.test" }),
+        )
+        .await;
+        assert_eq!(r_own_alias["valid"], true);
+        assert!(r_own_alias["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("alias")));
+
+        // 6. Foreign directory on disk blocks when move_directory is true/default, allowed if move_directory=false
+        let foreign_dir = sites_dir.join("foreign.test");
+        std::fs::create_dir_all(&foreign_dir).unwrap();
+        std::fs::write(foreign_dir.join("index.html"), "foreign").unwrap();
+
+        let r_foreign = post_preflight(
+            router.clone(),
+            &site_b.id,
+            serde_json::json!({ "new_domain": "foreign.test" }),
+        )
+        .await;
+        assert_eq!(r_foreign["valid"], false);
+        assert!(r_foreign["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b.as_str().unwrap_or("").contains("already exists on disk")));
+
+        let r_keep_dir = post_preflight(
+            router,
+            &site_b.id,
+            serde_json::json!({ "new_domain": "foreign.test", "move_directory": false }),
+        )
+        .await;
+        assert_eq!(r_keep_dir["valid"], true);
+    }
+
+    #[tokio::test]
+    async fn test_rename_preflight_detects_custom_document_root() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_t8_custom_root_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _cleanup = TempCleanup(tmp.clone());
+        let sites_dir = tmp.join("sites");
+        let custom_dir = tmp.join("external_projects").join("client-portal");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        std::fs::write(custom_dir.join(".env"), "APP_URL=http://client.test\n").unwrap();
+        std::fs::write(
+            custom_dir.join("wp-config.php"),
+            "<?php\ndefine('MULTISITE', true);\ndefine('DOMAIN_CURRENT_SITE', 'client.test');\n",
+        )
+        .unwrap();
+        let _ = crate::xdebug::write_vscode_launch_config(&custom_dir, "client.test", 9003).unwrap();
+
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), sites_dir.clone()));
+        let site = state
+            .create_site_with_options(
+                "client.test",
+                Some("php"),
+                Some("8.3"),
+                Some(custom_dir.to_string_lossy().as_ref()),
+                None,
+                None,
+            )
+            .unwrap();
+
+        let router = build_api_router(state.clone());
+        let res = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sites/{}/domain/preflight", site.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "new_domain": "client-v2.test" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+
+        assert_eq!(body["valid"], true);
+        assert_eq!(body["is_custom_root"], true);
+        assert_eq!(body["default_move_directory"], false);
+        assert_eq!(body["wordpress_detected"], true);
+        assert_eq!(body["is_multisite"], true);
+        assert_eq!(body["env_file_detected"], true);
+        assert_eq!(body["impacts"]["has_vscode_launch"], true);
+        let warnings: Vec<&str> = body["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(warnings.iter().any(|w| w.contains("Custom document root")));
+        assert!(warnings.iter().any(|w| w.contains("Multisite")));
+
+        // Protected sites_dir directly as document_root must be blocked
+        let bad_site = state
+            .create_site_with_options(
+                "badroot.test",
+                Some("static"),
+                None,
+                Some(sites_dir.to_string_lossy().as_ref()),
+                None,
+                None,
+            )
+            .unwrap();
+        let blocked = state
+            .preflight_rename_site_domain(
+                &bad_site.id,
+                state::RenamePreflightRequest {
+                    new_domain: "goodroot.test".to_string(),
+                    move_directory: None,
+                },
+            )
+            .unwrap();
+        assert!(!blocked.valid);
+        assert!(blocked
+            .blockers
+            .iter()
+            .any(|b| b.contains("protected or root directory")));
+    }
+
+    #[tokio::test]
+    async fn test_rename_safe_moves_security_logs_backups_env_and_prunes_maps() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_t8_safe_move_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _cleanup = TempCleanup(tmp.clone());
+        let cfg_dir = tmp.join("cfg");
+        let sites_dir = tmp.join("sites");
+        let state = Arc::new(AppState::new_with_dirs(cfg_dir.clone(), sites_dir.clone()));
+
+        let site = state
+            .create_site_with_options("old-site.test", Some("static"), None, None, None, None)
+            .unwrap();
+        assert!(state.update_site_status(&site.id, "stopped"));
+        state.add_site_alias(&site.id, "new-site.test").unwrap();
+
+        let old_dir = state.site_dir(&site);
+        let new_dir = sites_dir.join("new-site.test");
+        std::fs::write(old_dir.join("index.html"), "<h1>old-site</h1>").unwrap();
+        std::fs::write(
+            old_dir.join(".env"),
+            "APP_NAME=Test\nAPP_URL=https://old-site.test:8443/app\napp.baseURL = 'http://old-site.test'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            old_dir.join("wp-config.php"),
+            "<?php\ndefine('WP_HOME', 'https://old-site.test:8443');\ndefine('WP_SITEURL', 'https://old-site.test:8443');\ndefine('DOMAIN_CURRENT_SITE', 'old-site.test');\n",
+        )
+        .unwrap();
+        let _ = crate::xdebug::write_vscode_launch_config(&old_dir, "old-site.test", 9003).unwrap();
+
+        // Password protection (plus warm cache)
+        state
+            .set_site_pass_protect("old-site.test", true, Some("admin"), Some("s3cr3t!"))
+            .unwrap();
+        assert!(state.get_site_pass_protect("old-site.test").is_some());
+
+        // Site logs (access, rotated error log, process log) + unrelated prefix site log
+        let logs_dir = crate::logging::logs_dir(&cfg_dir);
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        std::fs::write(logs_dir.join("old-site.test.access.log"), "GET /\n").unwrap();
+        std::fs::write(logs_dir.join("old-site.test.php_errors.log.1"), "warn\n").unwrap();
+        std::fs::write(logs_dir.join("old-site.test.proc-q1.log"), "worker\n").unwrap();
+        std::fs::write(logs_dir.join("old-site.test.extra.access.log"), "other\n").unwrap();
+
+        // Thumbnails
+        let thumb_dir = crate::cleanup::thumbnails_cache_dir(&cfg_dir);
+        std::fs::create_dir_all(&thumb_dir).unwrap();
+        std::fs::write(thumb_dir.join("old-site.test.bin"), b"PNGDATA").unwrap();
+        std::fs::write(thumb_dir.join("old-site.test.ct"), b"image/png").unwrap();
+
+        // Local backups + sidecar with site_id
+        let old_bdir = crate::backups::site_backups_dir_for(&sites_dir, "old-site.test");
+        std::fs::create_dir_all(&old_bdir).unwrap();
+        let old_zip = old_bdir.join("old-site.test-20261217-100000.zip");
+        let old_meta = old_bdir.join("old-site.test-20261217-100000.zip.meta.json");
+        std::fs::write(&old_zip, b"PKZIPDATA").unwrap();
+        std::fs::write(
+            &old_meta,
+            r#"{"site_id":"old-site.test","databases_included":1,"databases_expected":1}"#,
+        )
+        .unwrap();
+
+        // MailCatcher message tagged for old-site.test
+        let raw_mail = b"From: app@example.com\r\nTo: dev@localhost\r\nSubject: Hello\r\nX-DockPanel-Site: old-site.test\r\n\r\nHi\r\n";
+        state
+            .mail_catcher
+            .insert_raw_email("app@example.com", &["dev@localhost".to_string()], raw_mail, &[]);
+        assert_eq!(state.mail_catcher.count_for_site_domain("old-site.test"), 1);
+
+        // Warm runtime maps
+        state.record_site_traffic("old-site.test", "/", 200, 512, "127.0.0.1");
+        state.touch_site_activity("old-site.test");
+        let _ = state.domain_wake_lock("old-site.test");
+        let wp_snap = crate::wordpress::WpSiteSnapshot {
+            plugins: vec![],
+            themes: vec![],
+            features_status: serde_json::json!({}),
+            db_info: serde_json::json!({}),
+        };
+        state.insert_cached_wp_snapshot("old-site.test", wp_snap.clone());
+        state.insert_cached_wp_snapshot(&site.id, wp_snap);
+        let (hs_gen, _) = state.get_cached_health_summary_or_gen(&site.id);
+        state.insert_cached_health_summary(&site.id, hs_gen, serde_json::json!({ "ok": true }));
+        let metrics_gen_before = state
+            .metrics_overview_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation;
+
+        // Verify concurrent rename lock returns 409 Conflict
+        let router = build_api_router(state.clone());
+        {
+            let _held = state.try_acquire_rename_lock(&site.id).unwrap();
+            let conflict_res = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri(format!("/sites/{}/domain", site.id))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({ "new_domain": "new-site.test" }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(conflict_res.status(), StatusCode::CONFLICT);
+        }
+
+        // Perform full safe rename
+        let res = router
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/sites/{}/domain", site.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "new_domain": "new-site.test",
+                            "create_backup": false,
+                            "move_directory": true,
+                            "rewrite_urls": true,
+                            "regenerate_ssl": false
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["domain"], "new-site.test");
+        assert!(body["steps"].as_array().is_some_and(|a| !a.is_empty()));
+        assert_eq!(body["is_wordpress"], true);
+
+        // Directory & aliases
+        assert!(!old_dir.exists());
+        assert!(new_dir.join("index.html").is_file());
+        let updated_site = state.get_site(&site.id).unwrap();
+        assert_eq!(updated_site.domain, "new-site.test");
+        assert!(!updated_site.aliases.iter().any(|a| a == "new-site.test"));
+
+        // Security moved & cache refreshed
+        assert!(!cfg_dir.join("site_security").join("old-site.test.json").exists());
+        assert!(cfg_dir.join("site_security").join("new-site.test.json").is_file());
+        assert!(state.get_site_pass_protect("new-site.test").is_some());
+        assert!(!state
+            .site_security_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key("old-site.test"));
+
+        // Logs moved (without touching old-site.test.extra.access.log)
+        assert!(!logs_dir.join("old-site.test.access.log").exists());
+        assert!(logs_dir.join("new-site.test.access.log").is_file());
+        assert!(logs_dir.join("new-site.test.php_errors.log.1").is_file());
+        assert!(logs_dir.join("new-site.test.proc-q1.log").is_file());
+        assert!(logs_dir.join("old-site.test.extra.access.log").is_file());
+
+        // Thumbnails moved
+        assert!(!thumb_dir.join("old-site.test.bin").exists());
+        assert!(thumb_dir.join("new-site.test.bin").is_file());
+        assert!(thumb_dir.join("new-site.test.ct").is_file());
+
+        // Backups moved, re-prefixed, and sidecar site_id updated
+        assert!(!old_bdir.exists());
+        let new_bdir = crate::backups::site_backups_dir_for(&sites_dir, "new-site.test");
+        let new_zip = new_bdir.join("new-site.test-20261217-100000.zip");
+        let new_meta = new_bdir.join("new-site.test-20261217-100000.zip.meta.json");
+        assert!(new_zip.is_file());
+        assert!(new_meta.is_file());
+        let meta_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&new_meta).unwrap()).unwrap();
+        assert_eq!(meta_json["site_id"], "new-site.test");
+
+        // .env, wp-config.php, .vscode/launch.json rewritten
+        let env_txt = std::fs::read_to_string(new_dir.join(".env")).unwrap();
+        assert!(env_txt.contains("APP_URL=https://new-site.test:8443/app"));
+        assert!(env_txt.contains("app.baseURL = 'http://new-site.test'"));
+
+        let wp_txt = std::fs::read_to_string(new_dir.join("wp-config.php")).unwrap();
+        assert!(wp_txt.contains("https://new-site.test:8443"));
+        assert!(wp_txt.contains("'new-site.test'"));
+
+        let launch_txt =
+            std::fs::read_to_string(new_dir.join(".vscode").join("launch.json")).unwrap();
+        assert!(launch_txt.contains("DockPanel - new-site.test"));
+        assert!(!launch_txt.contains("DockPanel - old-site.test"));
+        let parsed_launch: serde_json::Value = serde_json::from_str(&launch_txt).unwrap();
+        let mappings = parsed_launch["configurations"][0]["pathMappings"]
+            .as_object()
+            .unwrap();
+        assert!(mappings.contains_key(&new_dir.to_string_lossy().to_string()));
+
+        // MailCatcher updated
+        assert_eq!(state.mail_catcher.count_for_site_domain("old-site.test"), 0);
+        assert_eq!(state.mail_catcher.count_for_site_domain("new-site.test"), 1);
+
+        // Runtime maps & caches pruned
+        assert!(!state
+            .site_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key("old-site.test"));
+        assert!(!state
+            .site_last_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key("old-site.test"));
+        assert!(!state
+            .wake_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key("old-site.test"));
+        assert!(state.get_cached_wp_snapshot("old-site.test").is_none());
+        assert!(state.get_cached_wp_snapshot(&site.id).is_none());
+        assert!(state.get_cached_health_summary_or_gen(&site.id).1.is_none());
+        assert!(
+            state
+                .metrics_overview_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .generation
+                > metrics_gen_before
+        );
+    }
+
+    #[tokio::test]
+    async fn test_rename_safe_rolls_back_on_error() {
+        let tmp = std::env::temp_dir().join(format!(
+            "dockpanel_t8_rollback_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _cleanup = TempCleanup(tmp.clone());
+        let cfg_dir = tmp.join("cfg");
+        let sites_dir = tmp.join("sites");
+        let state = Arc::new(AppState::new_with_dirs(cfg_dir.clone(), sites_dir.clone()));
+
+        let site = state
+            .create_site_with_options("rb-old.test", Some("static"), None, None, None, None)
+            .unwrap();
+        assert!(state.update_site_status(&site.id, "stopped"));
+        let old_dir = state.site_dir(&site);
+        let new_dir = sites_dir.join("rb-new.test");
+
+        let orig_env = "APP_URL=http://rb-old.test:8080\n";
+        let orig_wp = "<?php\ndefine('WP_HOME', 'http://rb-old.test');\ndefine('DOMAIN_CURRENT_SITE', 'rb-old.test');\n";
+        std::fs::write(old_dir.join("index.html"), "keep me").unwrap();
+        std::fs::write(old_dir.join(".env"), orig_env).unwrap();
+        std::fs::write(old_dir.join("wp-config.php"), orig_wp).unwrap();
+        let launch_path =
+            crate::xdebug::write_vscode_launch_config(&old_dir, "rb-old.test", 9003).unwrap();
+        let orig_launch = std::fs::read(&launch_path).unwrap();
+
+        state
+            .set_site_pass_protect("rb-old.test", true, Some("admin"), Some("pass1234"))
+            .unwrap();
+        let logs_dir = crate::logging::logs_dir(&cfg_dir);
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        std::fs::write(logs_dir.join("rb-old.test.access.log"), "orig log\n").unwrap();
+
+        let old_bdir = crate::backups::site_backups_dir_for(&sites_dir, "rb-old.test");
+        std::fs::create_dir_all(&old_bdir).unwrap();
+        let old_zip = old_bdir.join("rb-old.test-20261217-010000.zip");
+        let old_meta = old_bdir.join("rb-old.test-20261217-010000.zip.meta.json");
+        std::fs::write(&old_zip, b"PKBACKUP").unwrap();
+        let orig_meta = br#"{"site_id":"rb-old.test","databases_included":0,"databases_expected":0}"#;
+        std::fs::write(&old_meta, orig_meta).unwrap();
+
+        let raw_mail = b"From: app@example.com\r\nTo: dev@localhost\r\nSubject: RB\r\nX-DockPanel-Site: rb-old.test\r\n\r\nBody\r\n";
+        state
+            .mail_catcher
+            .insert_raw_email("app@example.com", &["dev@localhost".to_string()], raw_mail, &[]);
+
+        // Force failure at commit (Step 9) AFTER directory, security, logs, backups, .env,
+        // wp-config.php, launch.json, and mail_inbox have all been mutated.
+        let sites_json_path = cfg_dir.join("sites.json");
+        let _ = std::fs::remove_file(&sites_json_path);
+        std::fs::create_dir_all(&sites_json_path).unwrap();
+
+        let router = build_api_router(state.clone());
+        let res = router
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/sites/{}/domain", site.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "new_domain": "rb-new.test",
+                            "create_backup": false,
+                            "move_directory": true,
+                            "rewrite_urls": true,
+                            "regenerate_ssl": false
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["rolled_back"], true);
+        assert!(body["rollback_errors"].as_array().unwrap().is_empty());
+
+        // Everything restored to original state
+        assert!(old_dir.is_dir());
+        assert!(!new_dir.exists());
+        assert_eq!(std::fs::read_to_string(old_dir.join(".env")).unwrap(), orig_env);
+        assert_eq!(
+            std::fs::read_to_string(old_dir.join("wp-config.php")).unwrap(),
+            orig_wp
+        );
+        assert_eq!(std::fs::read(&launch_path).unwrap(), orig_launch);
+        assert!(cfg_dir.join("site_security").join("rb-old.test.json").is_file());
+        assert!(!cfg_dir.join("site_security").join("rb-new.test.json").exists());
+        assert!(logs_dir.join("rb-old.test.access.log").is_file());
+        assert!(!logs_dir.join("rb-new.test.access.log").exists());
+        assert!(old_zip.is_file());
+        assert_eq!(std::fs::read(&old_meta).unwrap(), orig_meta);
+        assert!(!crate::backups::site_backups_dir_for(&sites_dir, "rb-new.test").exists());
+        assert_eq!(state.mail_catcher.count_for_site_domain("rb-old.test"), 1);
+        assert_eq!(state.mail_catcher.count_for_site_domain("rb-new.test"), 0);
+
+        let restored_site = state.get_site(&site.id).unwrap();
+        assert_eq!(restored_site.domain, "rb-old.test");
+        assert_eq!(
+            restored_site.document_root,
+            old_dir.to_string_lossy().to_string()
+        );
+        assert!(state
+            .rename_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty());
     }
 }
 
