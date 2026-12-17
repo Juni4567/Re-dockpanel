@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::state::AppState;
 
-const ADMINER_PHP_URL: &str =
-    "https://github.com/vrana/adminer/releases/download/v4.8.1/adminer-4.8.1.php";
+const ADMINER_PHP_URL: &str = "https://www.adminer.org/latest.php";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminerSessionPayload {

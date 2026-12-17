@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const DEFAULT_XDEBUG_PORT: u16 = 9003;
 
@@ -23,6 +24,26 @@ pub fn is_xdebug_installed_for_php(php_exe: &Path) -> bool {
     xdebug_dll_path_for_php(php_exe)
         .map(|p| p.is_file())
         .unwrap_or(false)
+}
+
+/// Probes the installed Xdebug extension version for `php_exe` via `php -d zend_extension=...`.
+pub fn detect_xdebug_version(php_exe: &Path) -> Option<String> {
+    let dll = xdebug_dll_path_for_php(php_exe).filter(|p| p.is_file())?;
+    let mut cmd = std::process::Command::new(php_exe);
+    cmd.args([
+        "-d",
+        &format!("zend_extension={}", dll.to_string_lossy()),
+        "-r",
+        "echo phpversion('xdebug') ?: '';",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd.output().ok()?;
+    let txt = String::from_utf8_lossy(&out.stdout);
+    crate::component_updates::extract_version(&txt)
 }
 
 pub fn xdebug_profiles_dir(config_dir: &Path) -> PathBuf {
@@ -92,12 +113,24 @@ pub fn build_xdebug_download_urls(php_major_minor: &str, is_zts: bool, vs_tag: &
 }
 
 /// Ensures `ext/php_xdebug.dll` exists alongside `php_exe`, downloading the ABI-matched Windows
-/// DLL from `xdebug.org` on demand if missing.
-pub async fn ensure_xdebug_installed(php_exe: &Path) -> Result<PathBuf, String> {
+/// DLL from `xdebug.org` on demand (or forcing a fresh replacement when `force` is true), with
+/// streaming progress, cancellation, PE verification, and `.bak` rollback.
+pub async fn ensure_xdebug_installed_cancellable<F>(
+    php_exe: &Path,
+    force: bool,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(crate::downloads::DownloadProgress),
+{
     let dll_path = xdebug_dll_path_for_php(php_exe)
         .ok_or_else(|| "Invalid PHP executable path".to_string())?;
-    if dll_path.is_file() {
+    if !force && dll_path.is_file() {
         return Ok(dll_path);
+    }
+    if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        return Err("Installation cancelled by user".to_string());
     }
 
     let php_cl = php_exe.to_path_buf();
@@ -124,27 +157,45 @@ pub async fn ensure_xdebug_installed(php_exe: &Path) -> Result<PathBuf, String> 
         crate::cleanup::preflight_disk_space(ext_dir, 20 * 1024 * 1024, "Xdebug DLL download")?;
     }
 
+    let tmp_dll = crate::component_updates::sibling_with_suffix(&dll_path, ".tmp.download")?;
     let mut last_err = String::from("No matching Xdebug DLL found");
     for url in build_xdebug_download_urls(&ver, is_zts, &vs_tag) {
-        match crate::downloads::download_with_progress(&url, &dll_path, 90, |_| {}).await {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+            let _ = fs::remove_file(&tmp_dll);
+            return Err("Installation cancelled by user".to_string());
+        }
+        let _ = fs::remove_file(&tmp_dll);
+        match crate::downloads::download_with_progress_cancellable(
+            &url,
+            &tmp_dll,
+            90,
+            cancel_flag,
+            &mut on_progress,
+        )
+        .await
+        {
             Ok(bytes) if bytes > 50_000 => {
-                // Verify PE header ("MZ")
-                if let Ok(mut f) = fs::File::open(&dll_path) {
-                    use std::io::Read;
-                    let mut magic = [0u8; 2];
-                    if f.read_exact(&mut magic).is_ok() && magic == *b"MZ" {
-                        return Ok(dll_path);
+                if crate::component_updates::verify_pe_executable(&tmp_dll, 50_000).is_ok() {
+                    if let Err(e) =
+                        crate::component_updates::replace_file_with_rollback(&dll_path, &tmp_dll)
+                    {
+                        let _ = fs::remove_file(&tmp_dll);
+                        return Err(e);
                     }
+                    return Ok(dll_path);
                 }
-                let _ = fs::remove_file(&dll_path);
+                let _ = fs::remove_file(&tmp_dll);
                 last_err = format!("Downloaded file from {url} was not a valid Windows DLL");
             }
             Ok(_) => {
-                let _ = fs::remove_file(&dll_path);
+                let _ = fs::remove_file(&tmp_dll);
                 last_err = format!("Downloaded Xdebug DLL from {url} was unexpectedly small");
             }
             Err(e) => {
-                let _ = fs::remove_file(&dll_path);
+                let _ = fs::remove_file(&tmp_dll);
+                if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+                    return Err(e);
+                }
                 last_err = e;
             }
         }
@@ -156,6 +207,12 @@ pub async fn ensure_xdebug_installed(php_exe: &Path) -> Result<PathBuf, String> 
         vs_tag,
         last_err
     ))
+}
+
+/// Ensures `ext/php_xdebug.dll` exists alongside `php_exe`, downloading the ABI-matched Windows
+/// DLL from `xdebug.org` on demand if missing.
+pub async fn ensure_xdebug_installed(php_exe: &Path) -> Result<PathBuf, String> {
+    ensure_xdebug_installed_cancellable(php_exe, false, None, |_| {}).await
 }
 
 /// Builds per-site PHP CLI `-d` arguments enabling Xdebug cleanly with ZERO overhead when `off`.

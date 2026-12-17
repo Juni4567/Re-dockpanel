@@ -1383,6 +1383,22 @@ export default function Settings() {
         {/* Feature #9: Disk Cleanup / Desktop Storage, Cache & Auto-Cleanup */}
         {desktop ? (
         <>
+        <div className="bg-dark-800 rounded-lg border border-dark-500 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-xs font-medium text-dark-200 uppercase font-mono tracking-widest">
+              Local Modules &amp; Runtimes
+            </h3>
+            <p className="text-xs text-dark-300 mt-0.5">
+              Install, update, repair, or remove PHP branches, MariaDB, Redis, WP-CLI, Composer, Xdebug, mkcert, and cloudflared.
+            </p>
+          </div>
+          <Link
+            to="/system?tab=modules"
+            className="px-3.5 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium transition-colors shrink-0"
+          >
+            Manage all modules &rarr;
+          </Link>
+        </div>
         <DesktopRedisCard onMessage={setMessage} />
         <DesktopStorageCard
           autoCleanupSafeFiles={autoCleanupSafeFiles}
@@ -2909,21 +2925,21 @@ export default function Settings() {
           <div className="bg-dark-800 rounded-lg border border-dark-500 p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-1.5">
-                <h3 className="text-xs font-medium text-dark-200 uppercase font-mono tracking-widest">Updatable Components &amp; Tools</h3>
+                <h3 className="text-xs font-medium text-dark-200 uppercase font-mono tracking-widest">Modules &amp; Runtimes</h3>
                 <MetricInfoTip
-                  label="Updatable Desktop Components"
-                  description="Check upstream releases and update PHP patches, MariaDB, Redis, Cloudflared, mkcert, WP-CLI, Composer, and Adminer without reinstalling DockPanel Desktop."
+                  label="Unified Modules & Runtimes"
+                  description="Check upstream releases and install, update, or remove PHP patches, MariaDB, Redis, Xdebug, Cloudflared, mkcert, WP-CLI, Composer, and Adminer."
                 />
               </div>
               <p className="text-xs text-dark-300 mt-0.5">
-                Keep local PHP branches, MariaDB, Redis, WP-CLI, Composer, Cloudflared, mkcert, and Adminer up to date.
+                Keep local PHP branches, MariaDB, Redis, WP-CLI, Composer, Xdebug, Cloudflared, mkcert, and Adminer up to date.
               </p>
             </div>
             <Link
-              to="/system?tab=updates"
+              to="/system?tab=modules"
               className="px-3.5 py-1.5 bg-rust-500 hover:bg-rust-600 text-white rounded-lg text-xs font-medium transition-colors shrink-0"
             >
-              Open Components &amp; Updates &rarr;
+              Manage all modules &rarr;
             </Link>
           </div>
 
@@ -2934,8 +2950,8 @@ export default function Settings() {
                 <MetricInfoTip
                   label="Dynamic PHP Discovery"
                   description="Discovers live Windows PHP builds directly from windows.php.net so you are never locked to shipped versions."
-                  ctaLabel="Open Components & Updates"
-                  ctaTo="/system?tab=updates"
+                  ctaLabel="Manage all modules"
+                  ctaTo="/system?tab=modules"
                 />
               </div>
               <p className="text-xs text-dark-200 mt-0.5">Check available Windows PHP versions, install new ones with live logs, or set your default version for new sites</p>

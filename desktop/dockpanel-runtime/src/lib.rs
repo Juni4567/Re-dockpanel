@@ -62,6 +62,8 @@ pub struct RuntimeManifest {
     pub php: BTreeMap<String, PhpRuntimeEntry>,
     pub mariadb: MariadbRuntimeEntry,
     #[serde(default)]
+    pub tools: BTreeMap<String, String>,
+    #[serde(default)]
     pub sites: Vec<SiteRuntimeEntry>,
 }
 
@@ -513,6 +515,17 @@ fn write_cmd_shim(
             "@echo off\r\n\"{}\" --host={} --port={} --user={} %*\r\n",
             target_exe, host, port, user
         )
+    } else if matches!(name, "composer" | "wp") {
+        let php = resolve_php_for_invocation(manifest, None, None, None).ok_or_else(|| {
+            format!("Cannot write .cmd shim '{}': no PHP runtime configured", name)
+        })?;
+        if !is_safe_cmd_value(&php.php_exe) {
+            return Err(format!(
+                "Refusing to write .cmd shim '{}': unsafe characters in PHP path",
+                name
+            ));
+        }
+        format!("@echo off\r\n\"{}\" \"{}\" %*\r\n", php.php_exe, target_exe)
     } else {
         format!("@echo off\r\n\"{}\" %*\r\n", target_exe)
     };
@@ -537,7 +550,18 @@ fn is_managed_shim_filename(name: &str) -> bool {
     }
     if matches!(
         stem,
-        "dockpanel" | "php" | "mariadb" | "mysql" | "mariadb-dump" | "mysqldump"
+        "dockpanel"
+            | "php"
+            | "mariadb"
+            | "mysql"
+            | "mariadb-dump"
+            | "mysqldump"
+            | "composer"
+            | "wp"
+            | "redis-cli"
+            | "redis-server"
+            | "cloudflared"
+            | "mkcert"
     ) {
         return true;
     }
@@ -563,7 +587,8 @@ pub fn sync_agent_shims(
         desired.push(("dockpanel".to_string(), cli.to_string_lossy().to_string()));
     }
 
-    if let Some(default_php) = resolve_php_for_invocation(manifest, None, None, None) {
+    let default_php_opt = resolve_php_for_invocation(manifest, None, None, None);
+    if let Some(default_php) = default_php_opt {
         desired.push(("php".to_string(), default_php.php_exe.clone()));
     }
     for (ver, entry) in &manifest.php {
@@ -577,6 +602,14 @@ pub fn sync_agent_shims(
     if let Some(dump) = manifest.mariadb.dump_bin.as_deref().filter(|s| !s.is_empty()) {
         desired.push(("mariadb-dump".to_string(), dump.to_string()));
         desired.push(("mysqldump".to_string(), dump.to_string()));
+    }
+    for tool in ["composer", "wp", "redis-cli", "redis-server", "cloudflared", "mkcert"] {
+        if let Some(bin_path) = manifest.tools.get(tool).map(String::as_str).filter(|s| !s.trim().is_empty()) {
+            if matches!(tool, "composer" | "wp") && default_php_opt.is_none() {
+                continue;
+            }
+            desired.push((tool.to_string(), bin_path.to_string()));
+        }
     }
 
     let mut desired_files = BTreeSet::new();
@@ -856,7 +889,17 @@ pub fn detect_shim_role(argv0: &str) -> Option<String> {
 
     if matches!(
         stem,
-        "php" | "mariadb" | "mysql" | "mariadb-dump" | "mysqldump"
+        "php"
+            | "mariadb"
+            | "mysql"
+            | "mariadb-dump"
+            | "mysqldump"
+            | "composer"
+            | "wp"
+            | "redis-cli"
+            | "redis-server"
+            | "cloudflared"
+            | "mkcert"
     ) {
         return Some(stem.to_string());
     }
@@ -913,6 +956,7 @@ mod tests {
                 dump_bin: Some(root.join("bin/mariadb/11.4/bin/mariadb-dump.exe").to_string_lossy().to_string()),
                 data_dir: root.join("mariadb-data").to_string_lossy().to_string(),
             },
+            tools: BTreeMap::new(),
             sites: vec![SiteRuntimeEntry {
                 id: "site-1".to_string(),
                 domain: "shop.local".to_string(),
@@ -1049,7 +1093,45 @@ mod tests {
         assert_eq!(detect_shim_role(r"C:\Users\x\DockPanel\bin\shims\php83.exe").as_deref(), Some("php83"));
         assert_eq!(detect_shim_role("mysql.cmd").as_deref(), Some("mysql"));
         assert_eq!(detect_shim_role("mysqldump").as_deref(), Some("mysqldump"));
+        assert_eq!(detect_shim_role("composer.exe").as_deref(), Some("composer"));
+        assert_eq!(detect_shim_role("wp.cmd").as_deref(), Some("wp"));
+        assert_eq!(detect_shim_role("redis-cli.exe").as_deref(), Some("redis-cli"));
+        assert_eq!(detect_shim_role("redis-server").as_deref(), Some("redis-server"));
+        assert_eq!(detect_shim_role("cloudflared.exe").as_deref(), Some("cloudflared"));
+        assert_eq!(detect_shim_role("mkcert.exe").as_deref(), Some("mkcert"));
         assert_eq!(detect_shim_role("dockpanel-cli.exe"), None);
+    }
+
+    #[test]
+    fn test_sync_shims_creates_and_cleans_expanded_tool_shims() {
+        let tmp = std::env::temp_dir().join(format!("dp_rt_tools_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let shims = shims_dir_path(&tmp);
+        let mut manifest = sample_manifest(&tmp);
+        manifest.tools.insert("composer".to_string(), tmp.join("bin/php/composer.phar").to_string_lossy().to_string());
+        manifest.tools.insert("wp".to_string(), tmp.join("bin/php/wp-cli.phar").to_string_lossy().to_string());
+        manifest.tools.insert("redis-cli".to_string(), tmp.join("bin/redis/redis-cli.exe").to_string_lossy().to_string());
+        manifest.tools.insert("redis-server".to_string(), tmp.join("bin/redis/redis-server.exe").to_string_lossy().to_string());
+        manifest.tools.insert("cloudflared".to_string(), tmp.join("bin/tools/cloudflared.exe").to_string_lossy().to_string());
+        manifest.tools.insert("mkcert".to_string(), tmp.join("bin/tools/mkcert.exe").to_string_lossy().to_string());
+
+        let created = sync_agent_shims(&shims, None, &manifest).unwrap();
+        for name in ["composer", "wp", "redis-cli", "redis-server", "cloudflared", "mkcert"] {
+            assert!(shims.join(format!("{name}.cmd")).is_file(), "missing {name}.cmd");
+            assert!(created.iter().any(|c| c == name));
+        }
+        let wp_cmd = fs::read_to_string(shims.join("wp.cmd")).unwrap();
+        assert!(wp_cmd.contains("php.exe"));
+        assert!(wp_cmd.contains("wp-cli.phar"));
+
+        // Removing tools from manifest cleans up stale shims
+        manifest.tools.remove("wp");
+        manifest.tools.remove("mkcert");
+        sync_agent_shims(&shims, None, &manifest).unwrap();
+        assert!(!shims.join("wp.cmd").exists());
+        assert!(!shims.join("mkcert.cmd").exists());
+        assert!(shims.join("composer.cmd").is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

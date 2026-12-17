@@ -3121,6 +3121,43 @@ where
             },
         )
         .await?;
+
+        // Verify official WordPress Core SHA-1 when reachable, and always verify ZIP structure.
+        let wp_sha1_opt = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .user_agent(crate::downloads::desktop_user_agent())
+            .build()
+        {
+            Ok(client) => match client.get("https://wordpress.org/latest.zip.sha1").send().await {
+                Ok(resp) if resp.status().is_success() => resp
+                    .text()
+                    .await
+                    .ok()
+                    .and_then(|t| crate::downloads::parse_checksum_manifest(&t, "latest.zip")),
+                _ => None,
+            },
+            Err(_) => None,
+        };
+        let wp_zip_cl = wp_zip.clone();
+        let wp_verify = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            if let Some(ref expected_sha1) = wp_sha1_opt {
+                crate::downloads::verify_file_sha1(&wp_zip_cl, expected_sha1)?;
+            }
+            let f = fs::File::open(&wp_zip_cl)
+                .map_err(|e| format!("Failed opening downloaded WordPress archive: {e}"))?;
+            let mut archive = zip::ZipArchive::new(std::io::BufReader::new(f))
+                .map_err(|e| format!("Downloaded WordPress archive is corrupt: {e}"))?;
+            archive
+                .by_name("wordpress/wp-includes/version.php")
+                .map_err(|_| "Downloaded WordPress archive is missing wp-includes/version.php".to_string())?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("WordPress archive verification failed: {e}"))?;
+        if let Err(e) = wp_verify {
+            let _ = fs::remove_file(&wp_zip);
+            return Err(e);
+        }
     } else {
         let size_bytes = fs::metadata(&wp_zip).map(|m| m.len()).unwrap_or(0);
         on_progress(
@@ -3154,6 +3191,23 @@ where
                 },
             )
             .await?;
+            let sqlite_zip_cl = sqlite_zip.clone();
+            let sqlite_verify = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let f = fs::File::open(&sqlite_zip_cl)
+                    .map_err(|e| format!("Failed opening downloaded SQLite plugin archive: {e}"))?;
+                let mut archive = zip::ZipArchive::new(std::io::BufReader::new(f))
+                    .map_err(|e| format!("Downloaded SQLite plugin archive is corrupt: {e}"))?;
+                archive
+                    .by_name("sqlite-database-integration/load.php")
+                    .map_err(|_| "Downloaded SQLite plugin archive is missing load.php".to_string())?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| format!("SQLite plugin verification failed: {e}"))?;
+            if let Err(e) = sqlite_verify {
+                let _ = fs::remove_file(&sqlite_zip);
+                return Err(e);
+            }
         }
     }
     Ok(())

@@ -1999,3 +1999,324 @@ pub(crate) async fn desktop_agent_safe_rollback_handler(
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct ModuleActionQuery {
+    pub(crate) force: Option<String>,
+}
+
+impl ModuleActionQuery {
+    fn resolve_force(&self, default: bool, payload: Option<&serde_json::Value>) -> bool {
+        if let Some(raw) = self.force.as_deref().map(str::trim) {
+            if raw == "1" || raw.eq_ignore_ascii_case("true") {
+                return true;
+            }
+            if raw == "0" || raw.eq_ignore_ascii_case("false") {
+                return false;
+            }
+        }
+        if let Some(b) = payload.and_then(|p| p.get("force")).and_then(|v| v.as_bool()) {
+            return b;
+        }
+        default
+    }
+}
+
+pub(crate) async fn desktop_modules_list_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<RefreshQuery>,
+) -> Json<serde_json::Value> {
+    let snap = crate::component_updates::check_all_component_updates(&state, q.is_refresh()).await;
+    Json(serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({ "components": [] })))
+}
+
+async fn spawn_module_install_or_update(
+    state: Arc<AppState>,
+    module_id: String,
+    force: bool,
+) -> Response {
+    if !crate::component_updates::is_supported_module_id(&module_id) {
+        return json_err(StatusCode::NOT_FOUND, format!("Unsupported module id: {module_id}"));
+    }
+    if !crate::component_updates::missing_module_dependencies(&module_id).is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Install PHP first");
+    }
+
+    let install_id = uuid::Uuid::new_v4().to_string();
+    let (guard, cancel_flag) = match state.try_acquire_module_install(&module_id, &install_id) {
+        Ok(acquired) => acquired,
+        Err(msg) => return json_err(StatusCode::CONFLICT, msg),
+    };
+
+    let display = crate::component_updates::module_display_name(&module_id);
+    state.push_install_progress(
+        &install_id,
+        "prepare",
+        &format!("Preparing {}...", display),
+        "in_progress",
+        Some(2),
+        None,
+        false,
+    );
+
+    let bg_state = state.clone();
+    let bg_id = install_id.clone();
+    let bg_mod = module_id.clone();
+    let bg_disp = display.clone();
+
+    tokio::spawn(async move {
+        let _guard = guard;
+        let mut prepare_done = false;
+        let mut last_in_progress: Option<(String, String)> = None;
+        let res = crate::component_updates::install_or_update_module_with_progress(
+            &bg_state,
+            &bg_mod,
+            force,
+            Some(&cancel_flag),
+            |step, lbl, st, pct| {
+                if !prepare_done && step != "prepare" {
+                    prepare_done = true;
+                    bg_state.push_install_progress(
+                        &bg_id,
+                        "prepare",
+                        &format!("Prepared {}", bg_disp),
+                        "done",
+                        Some(5),
+                        None,
+                        false,
+                    );
+                } else if step == "prepare" && st == "done" {
+                    prepare_done = true;
+                }
+                if st == "in_progress" {
+                    last_in_progress = Some((step.to_string(), lbl.to_string()));
+                } else if last_in_progress.as_ref().is_some_and(|(s, _)| s == step) {
+                    last_in_progress = None;
+                }
+                bg_state.push_install_progress(&bg_id, step, lbl, st, pct, None, false);
+            },
+        )
+        .await;
+
+        if !prepare_done {
+            bg_state.push_install_progress(
+                &bg_id,
+                "prepare",
+                &format!("Prepared {}", bg_disp),
+                "done",
+                Some(5),
+                None,
+                false,
+            );
+        }
+
+        match res {
+            Ok(msg) => {
+                let _ = bg_state.sync_agent_exposure();
+                bg_state.record_event(
+                    "module_install",
+                    "system",
+                    &bg_mod,
+                    &format!("{} Ready", bg_disp),
+                    &msg,
+                    "success",
+                );
+                bg_state.push_install_progress(
+                    &bg_id,
+                    "complete",
+                    &msg,
+                    "done",
+                    Some(100),
+                    None,
+                    true,
+                );
+            }
+            Err(err) => {
+                let cancelled = cancel_flag.load(std::sync::atomic::Ordering::SeqCst);
+                if let Some((active_step, active_lbl)) = last_in_progress {
+                    bg_state.push_install_progress(
+                        &bg_id,
+                        &active_step,
+                        &active_lbl,
+                        "error",
+                        None,
+                        Some(&err),
+                        false,
+                    );
+                }
+                if cancelled {
+                    bg_state.push_install_progress(
+                        &bg_id,
+                        "cancel",
+                        "Operation cancelled",
+                        "error",
+                        None,
+                        None,
+                        false,
+                    );
+                }
+                let label = if cancelled {
+                    format!("{} cancelled", bg_disp)
+                } else {
+                    format!("{} failed", bg_disp)
+                };
+                bg_state.record_event(
+                    "module_install_error",
+                    "system",
+                    &bg_mod,
+                    &label,
+                    &err,
+                    if cancelled { "info" } else { "critical" },
+                );
+                bg_state.push_install_progress(
+                    &bg_id,
+                    "complete",
+                    &label,
+                    "error",
+                    None,
+                    Some(&err),
+                    true,
+                );
+            }
+        }
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "ok": true,
+            "install_id": install_id,
+            "module_id": module_id,
+        })),
+    )
+        .into_response()
+}
+
+pub(crate) async fn desktop_module_install_handler(
+    State(state): State<Arc<AppState>>,
+    Path(module_id): Path<String>,
+    Query(q): Query<ModuleActionQuery>,
+    payload: Option<Json<serde_json::Value>>,
+) -> Response {
+    let body_ref = payload.as_ref().map(|Json(v)| v);
+    let force = q.resolve_force(false, body_ref);
+    spawn_module_install_or_update(state, module_id, force).await
+}
+
+pub(crate) async fn desktop_module_update_handler(
+    State(state): State<Arc<AppState>>,
+    Path(module_id): Path<String>,
+    Query(q): Query<ModuleActionQuery>,
+    payload: Option<Json<serde_json::Value>>,
+) -> Response {
+    let body_ref = payload.as_ref().map(|Json(v)| v);
+    let force = q.resolve_force(true, body_ref);
+    spawn_module_install_or_update(state, module_id, force).await
+}
+
+pub(crate) async fn desktop_module_install_cancel_handler(
+    State(state): State<Arc<AppState>>,
+    Path(install_id): Path<String>,
+) -> Response {
+    match state.cancel_module_install(&install_id) {
+        Some(true) => {
+            state.push_install_progress(
+                &install_id,
+                "cancel",
+                "Cancelling operation and cleaning up partial files...",
+                "in_progress",
+                None,
+                None,
+                false,
+            );
+            Json(serde_json::json!({ "ok": true, "cancelled": true })).into_response()
+        }
+        Some(false) => json_err(StatusCode::CONFLICT, "Install job has already completed"),
+        None => json_err(StatusCode::NOT_FOUND, "Install job not found"),
+    }
+}
+
+pub(crate) async fn desktop_module_uninstall_handler(
+    State(state): State<Arc<AppState>>,
+    Path(module_id): Path<String>,
+) -> Response {
+    if !crate::component_updates::is_supported_module_id(&module_id) {
+        return json_err(StatusCode::NOT_FOUND, format!("Unsupported module id: {module_id}"));
+    }
+    let op_id = format!("uninstall-{}", uuid::Uuid::new_v4());
+    let (guard, _cancel) = match state.try_acquire_module_install(&module_id, &op_id) {
+        Ok(acquired) => acquired,
+        Err(msg) => return json_err(StatusCode::CONFLICT, msg),
+    };
+    let res = crate::component_updates::uninstall_module(&state, &module_id).await;
+    drop(guard);
+
+    match res {
+        Ok((freed_bytes, msg)) => {
+            state.record_event(
+                "module_uninstall",
+                "system",
+                &module_id,
+                "Module Removed",
+                &msg,
+                "success",
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "id": module_id,
+                "freed_bytes": freed_bytes,
+                "message": msg,
+            }))
+            .into_response()
+        }
+        Err((code, msg)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+            json_err(status, msg)
+        }
+    }
+}
+
+async fn desktop_module_service_action(
+    state: Arc<AppState>,
+    module_id: String,
+    action: &str,
+) -> Response {
+    match crate::component_updates::control_module_service(&state, &module_id, action).await {
+        Ok(val) => {
+            state.record_event(
+                &format!("module_{action}"),
+                "service",
+                &module_id,
+                &format!("{} {}", crate::component_updates::module_display_name(&module_id), action),
+                &format!("Module {} {}", module_id, action),
+                "info",
+            );
+            Json(val).into_response()
+        }
+        Err((code, msg)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+            json_err(status, msg)
+        }
+    }
+}
+
+pub(crate) async fn desktop_module_start_handler(
+    State(state): State<Arc<AppState>>,
+    Path(module_id): Path<String>,
+) -> Response {
+    desktop_module_service_action(state, module_id, "start").await
+}
+
+pub(crate) async fn desktop_module_stop_handler(
+    State(state): State<Arc<AppState>>,
+    Path(module_id): Path<String>,
+) -> Response {
+    desktop_module_service_action(state, module_id, "stop").await
+}
+
+pub(crate) async fn desktop_module_restart_handler(
+    State(state): State<Arc<AppState>>,
+    Path(module_id): Path<String>,
+) -> Response {
+    desktop_module_service_action(state, module_id, "restart").await
+}
+

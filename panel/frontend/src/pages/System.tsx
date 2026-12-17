@@ -14,7 +14,7 @@ export default function System() {
   const desktop = isDesktopApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const resolveTab = (raw: string | null): "updates" | "health" => {
-    if (desktop) return raw === "updates" ? "updates" : "health";
+    if (desktop) return raw === "updates" || raw === "modules" ? "updates" : "health";
     return raw === "health" ? "health" : "updates";
   };
   const [tab, setTab] = useState<"updates" | "health">(() => resolveTab(searchParams.get("tab")));
@@ -27,7 +27,7 @@ export default function System() {
   const selectTab = (next: "updates" | "health") => {
     setTab(next);
     const nextParams = new URLSearchParams(searchParams);
-    nextParams.set("tab", next);
+    nextParams.set("tab", desktop && next === "updates" ? "modules" : next);
     setSearchParams(nextParams, { replace: true });
   };
 
@@ -39,7 +39,7 @@ export default function System() {
         <div>
           <h1 className="page-header-title">System</h1>
           <p className="page-header-subtitle">
-            {desktop ? "Local Windows host health, resources, and runtime telemetry" : "System updates, services, and health monitoring"}
+            {desktop ? "Local Windows host health, modules, runtimes, and telemetry" : "System updates, services, and health monitoring"}
           </p>
         </div>
       </div>
@@ -53,7 +53,7 @@ export default function System() {
             desktop
               ? [
                   { key: "health" as const, label: "Host Health" },
-                  { key: "updates" as const, label: "Components & Updates" },
+                  { key: "updates" as const, label: "Modules" },
                 ]
               : [
                   { key: "updates" as const, label: "Updates" },
@@ -280,7 +280,7 @@ function HealthContent({ desktop, onOpenUpdates }: { desktop: boolean; onOpenUpd
               onClick={onOpenUpdates}
               className="px-3 py-1.5 bg-dark-800 hover:bg-dark-700 border border-dark-600 text-dark-100 rounded-lg text-xs font-medium"
             >
-              Components &amp; Updates &rarr;
+              Modules &amp; Runtimes &rarr;
             </button>
           )}
           <button

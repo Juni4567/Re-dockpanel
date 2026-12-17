@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
@@ -23,6 +24,8 @@ pub struct PhpReleaseEntry {
     pub branch: String,
     pub latest_patch: String,
     pub download_url: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
     pub eol: bool,
 }
 
@@ -38,6 +41,8 @@ pub struct ComponentUpdateItem {
     pub id: String,
     pub name: String,
     pub category: String,
+    #[serde(default)]
+    pub description: String,
     pub installed: bool,
     pub installed_version: Option<String>,
     pub latest_version: Option<String>,
@@ -47,7 +52,23 @@ pub struct ComponentUpdateItem {
     pub release_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_mb: Option<u64>,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    pub is_service: bool,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub removable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_use_reason: Option<String>,
 }
+
+pub type ComponentStatus = ComponentUpdateItem;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpstreamComponentsCatalog {
@@ -62,6 +83,8 @@ pub struct UpstreamComponentsCatalog {
     pub wp_cli: Option<(String, String)>,
     pub composer: Option<(String, String)>,
     pub adminer: Option<(String, String)>,
+    #[serde(default)]
+    pub xdebug: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +191,7 @@ pub fn parse_windows_php_releases_json(raw: &serde_json::Value) -> Vec<PhpReleas
 
         // Prefer NTS x64 zip build for CGI/CLI workers, fallback to TS x64
         let mut download_url: Option<String> = None;
+        let mut sha256: Option<String> = None;
         if let Some(map) = val.as_object() {
             let mut candidates: Vec<(&String, &serde_json::Value)> = map
                 .iter()
@@ -175,13 +199,16 @@ pub fn parse_windows_php_releases_json(raw: &serde_json::Value) -> Vec<PhpReleas
                 .collect();
             candidates.sort_by(|a, b| a.0.cmp(b.0)); // "nts-" sorts before "ts-"
             for (_, build) in candidates {
-                if let Some(zip_path) = build
-                    .get("zip")
-                    .and_then(|z| z.get("path"))
-                    .and_then(|p| p.as_str())
-                {
-                    download_url = Some(format!("https://windows.php.net/downloads/releases/{zip_path}"));
-                    break;
+                if let Some(zip_obj) = build.get("zip") {
+                    if let Some(zip_path) = zip_obj.get("path").and_then(|p| p.as_str()) {
+                        download_url = Some(format!("https://windows.php.net/downloads/releases/{zip_path}"));
+                        sha256 = zip_obj
+                            .get("sha256")
+                            .and_then(|s| s.as_str())
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+                        break;
+                    }
                 }
             }
         }
@@ -190,6 +217,7 @@ pub fn parse_windows_php_releases_json(raw: &serde_json::Value) -> Vec<PhpReleas
             branch: branch.clone(),
             latest_patch,
             download_url,
+            sha256,
             eol: false,
         });
     }
@@ -224,7 +252,7 @@ pub async fn get_php_release_catalog(data_dir: &Path, force_refresh: bool) -> (V
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent(format!("DockPanel-Desktop/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(crate::downloads::desktop_user_agent())
         .build()
         .unwrap_or_default();
 
@@ -263,6 +291,7 @@ pub async fn get_php_release_catalog(data_dir: &Path, force_refresh: bool) -> (V
             branch: (*b).to_string(),
             latest_patch: format!("{b}.0"),
             download_url: None,
+            sha256: None,
             eol: *eol,
         })
         .collect();
@@ -482,11 +511,11 @@ async fn fetch_upstream_components_catalog(
     let now = now_unix();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent(format!("DockPanel-Desktop/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(crate::downloads::desktop_user_agent())
         .build()
         .unwrap_or_default();
 
-    let (php_fut, mdb_fut, cf_fut, wp_fut, mkcert_fut, comp_fut, adminer_fut, redis_fut) = (
+    let (php_fut, mdb_fut, cf_fut, wp_fut, mkcert_fut, comp_fut, adminer_fut, redis_fut, xdebug_fut) = (
         get_php_release_catalog(data_dir, force_refresh),
         fetch_latest_mariadb_lts(&client),
         fetch_github_latest_tag(&client, "cloudflare/cloudflared"),
@@ -495,6 +524,7 @@ async fn fetch_upstream_components_catalog(
         fetch_latest_composer(&client),
         fetch_github_latest_tag(&client, "vrana/adminer"),
         fetch_github_latest_tag(&client, "redis-windows/redis-windows"),
+        fetch_github_latest_tag(&client, "xdebug/xdebug"),
     );
 
     let (
@@ -506,6 +536,7 @@ async fn fetch_upstream_components_catalog(
         latest_comp,
         latest_adminer,
         latest_redis,
+        latest_xdebug,
     ) = tokio::join!(
         php_fut,
         mdb_fut,
@@ -514,7 +545,8 @@ async fn fetch_upstream_components_catalog(
         mkcert_fut,
         comp_fut,
         adminer_fut,
-        redis_fut
+        redis_fut,
+        xdebug_fut
     );
 
     let any_tool_live = latest_mdb.is_some()
@@ -523,7 +555,8 @@ async fn fetch_upstream_components_catalog(
         || latest_mkcert.is_some()
         || latest_comp.is_some()
         || latest_adminer.is_some()
-        || latest_redis.is_some();
+        || latest_redis.is_some()
+        || latest_xdebug.is_some();
 
     let catalog = UpstreamComponentsCatalog {
         fetched_at_unix: now,
@@ -537,6 +570,7 @@ async fn fetch_upstream_components_catalog(
         wp_cli: latest_wp.or_else(|| stale.as_ref().and_then(|s| s.wp_cli.clone())),
         composer: latest_comp.or_else(|| stale.as_ref().and_then(|s| s.composer.clone())),
         adminer: latest_adminer.or_else(|| stale.as_ref().and_then(|s| s.adminer.clone())),
+        xdebug: latest_xdebug.or_else(|| stale.as_ref().and_then(|s| s.xdebug.clone())),
     };
 
     if php_source == "live" || any_tool_live {
@@ -546,8 +580,17 @@ async fn fetch_upstream_components_catalog(
     (catalog, php_source)
 }
 
+struct LocalModuleProbeCtx {
+    config_dir: PathBuf,
+    default_php_version: Option<String>,
+    sites: Vec<crate::state::LocalSite>,
+    mariadb_port: Option<u16>,
+    redis_port: Option<u16>,
+    active_tunnel_count: usize,
+}
+
 fn build_component_items_from_local(
-    config_dir: &Path,
+    ctx: &LocalModuleProbeCtx,
     catalog: &UpstreamComponentsCatalog,
 ) -> Vec<ComponentUpdateItem> {
     let mut components: Vec<ComponentUpdateItem> = Vec::new();
@@ -557,6 +600,9 @@ fn build_component_items_from_local(
         .cloned()
         .map(|e| (e.branch.clone(), e))
         .collect();
+
+    // Ensure any legacy composer.phar is migrated cleanly to ~/DockPanel/bin/php/composer.phar
+    let canonical_composer = crate::frameworks::ensure_canonical_composer_migrated();
 
     // 1. PHP branches (every installed branch + newest active upstream branch if not installed)
     let mut php_branches = discover_installed_php_branches();
@@ -577,10 +623,32 @@ fn build_component_items_from_local(
             (Some(inst), Some(lat)) => is_newer_version(lat, inst),
             _ => false,
         };
+        let sites_using: Vec<String> = ctx
+            .sites
+            .iter()
+            .filter(|s| s.runtime == "php" && s.php_version.trim() == branch)
+            .map(|s| s.domain.clone())
+            .collect();
+        let is_default = ctx
+            .default_php_version
+            .as_deref()
+            .is_some_and(|v| v.trim() == branch);
+        let in_use_reason = if !installed {
+            None
+        } else if is_default {
+            Some("Selected as Default PHP Version".to_string())
+        } else if !sites_using.is_empty() {
+            Some(format!("Used by {}", sites_using.join(", ")))
+        } else {
+            None
+        };
+        let removable = installed && in_use_reason.is_none();
+
         components.push(ComponentUpdateItem {
             id: format!("php:{branch}"),
             name: format!("PHP {branch}"),
-            category: "runtime".to_string(),
+            category: "runtimes".to_string(),
+            description: "PHP CLI & FastCGI runtime for local websites and tools.".to_string(),
             installed,
             installed_version: installed_ver.clone(),
             latest_version: latest_ver.clone(),
@@ -604,12 +672,23 @@ fn build_component_items_from_local(
             },
             release_url: Some("https://windows.php.net/download/".to_string()),
             note: None,
+            size_mb: Some(65),
+            requires: Vec::new(),
+            is_service: false,
+            running: false,
+            port: None,
+            removable,
+            in_use_reason,
         });
     }
 
     // 2. MariaDB
     let mdb_exe = crate::mariadb::find_mariadbd_binary();
     let mdb_installed = mdb_exe.is_some();
+    let mdb_managed = mdb_exe
+        .as_deref()
+        .map(crate::mariadb::is_managed_mariadb_binary)
+        .unwrap_or(false);
     let mdb_ver = mdb_exe
         .as_deref()
         .and_then(|p| detect_cli_version(p, &["--version"]));
@@ -620,19 +699,38 @@ fn build_component_items_from_local(
     components.push(ComponentUpdateItem {
         id: "mariadb".to_string(),
         name: "MariaDB Server".to_string(),
-        category: "database".to_string(),
+        category: "databases".to_string(),
+        description: "Open-source MySQL-compatible local SQL database server.".to_string(),
         installed: mdb_installed,
         installed_version: mdb_ver,
         latest_version: catalog.mariadb.as_ref().map(|x| x.0.clone()),
         update_available: mdb_upd,
-        updatable: !mdb_installed,
+        updatable: !mdb_installed || mdb_managed,
         detail: if mdb_installed {
-            "Bundled local SQL database server.".to_string()
+            if mdb_managed {
+                "Bundled local SQL database server.".to_string()
+            } else {
+                format!(
+                    "Using external MariaDB binary ({}).",
+                    mdb_exe
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                )
+            }
         } else {
             "Not installed yet — click Install to enable local databases.".to_string()
         },
         release_url: catalog.mariadb.as_ref().map(|x| x.1.clone()),
-        note: None,
+        note: (mdb_installed && !mdb_managed).then(|| "Externally managed".to_string()),
+        size_mb: Some(115),
+        requires: Vec::new(),
+        is_service: true,
+        running: ctx.mariadb_port.is_some(),
+        port: ctx.mariadb_port,
+        removable: mdb_installed && mdb_managed,
+        in_use_reason: (mdb_installed && !mdb_managed)
+            .then(|| "Externally managed MariaDB installation".to_string()),
     });
 
     // 3. Redis
@@ -658,7 +756,8 @@ fn build_component_items_from_local(
     components.push(ComponentUpdateItem {
         id: "redis".to_string(),
         name: "Redis Cache".to_string(),
-        category: "service".to_string(),
+        category: "caching".to_string(),
+        description: "In-memory object, session, and queue cache for WordPress & Laravel.".to_string(),
         installed: redis_installed,
         installed_version: redis_ver,
         latest_version: catalog.redis.as_ref().map(|x| x.0.clone()),
@@ -681,11 +780,23 @@ fn build_component_items_from_local(
         },
         release_url: catalog.redis.as_ref().map(|x| x.1.clone()),
         note: redis_note,
+        size_mb: Some(6),
+        requires: Vec::new(),
+        is_service: true,
+        running: ctx.redis_port.is_some(),
+        port: ctx.redis_port,
+        removable: redis_installed && redis_managed,
+        in_use_reason: (redis_installed && !redis_managed)
+            .then(|| "Externally managed Redis binary".to_string()),
     });
 
     // 4. cloudflared
     let cf_exe = crate::tunnels::find_cloudflared_binary();
     let cf_installed = cf_exe.is_some();
+    let cf_managed = cf_exe
+        .as_deref()
+        .map(crate::tunnels::is_managed_cloudflared_binary)
+        .unwrap_or(false);
     let cf_ver = cf_exe
         .as_deref()
         .and_then(|p| detect_cli_version(p, &["--version"]));
@@ -693,23 +804,42 @@ fn build_component_items_from_local(
         (Some(inst), Some(lat)) => is_newer_version(lat, inst),
         _ => false,
     };
+    let cf_in_use = if cf_installed && !cf_managed {
+        Some("Externally managed cloudflared binary".to_string())
+    } else if ctx.active_tunnel_count > 0 {
+        Some(format!("{} active Cloudflare tunnel running", ctx.active_tunnel_count))
+    } else {
+        None
+    };
     components.push(ComponentUpdateItem {
         id: "cloudflared".to_string(),
         name: "Cloudflare Tunnel (cloudflared)".to_string(),
-        category: "tool".to_string(),
+        category: "security".to_string(),
+        description: "Cloudflare Quick Tunnel daemon for instant HTTPS Live Preview URLs.".to_string(),
         installed: cf_installed,
         installed_version: cf_ver,
         latest_version: catalog.cloudflared.as_ref().map(|x| x.0.clone()),
         update_available: cf_upd,
-        updatable: true,
+        updatable: !cf_installed || cf_managed,
         detail: "Powers 1-click Live Preview sharing URLs.".to_string(),
         release_url: catalog.cloudflared.as_ref().map(|x| x.1.clone()),
-        note: None,
+        note: (cf_installed && !cf_managed).then(|| "Externally managed".to_string()),
+        size_mb: Some(38),
+        requires: Vec::new(),
+        is_service: false,
+        running: ctx.active_tunnel_count > 0,
+        port: None,
+        removable: cf_installed && cf_managed && ctx.active_tunnel_count == 0,
+        in_use_reason: cf_in_use,
     });
 
     // 5. mkcert
     let mk_exe = crate::ssl::find_mkcert_binary();
     let mk_installed = mk_exe.is_some();
+    let mk_managed = mk_exe
+        .as_deref()
+        .map(crate::ssl::is_managed_mkcert_binary)
+        .unwrap_or(false);
     let mk_ver = mk_exe
         .as_deref()
         .and_then(|p| detect_cli_version(p, &["-version"]));
@@ -720,24 +850,39 @@ fn build_component_items_from_local(
     components.push(ComponentUpdateItem {
         id: "mkcert".to_string(),
         name: "mkcert Local SSL CA".to_string(),
-        category: "tool".to_string(),
+        category: "security".to_string(),
+        description: "Local certificate authority issuing browser-trusted HTTPS certificates.".to_string(),
         installed: mk_installed,
         installed_version: mk_ver,
         latest_version: catalog.mkcert.as_ref().map(|x| x.0.clone()),
         update_available: mk_upd,
-        updatable: true,
+        updatable: !mk_installed || mk_managed,
         detail: "Issues browser-trusted local HTTPS certificates.".to_string(),
         release_url: catalog.mkcert.as_ref().map(|x| x.1.clone()),
-        note: None,
+        note: (mk_installed && !mk_managed).then(|| "Externally managed".to_string()),
+        size_mb: Some(5),
+        requires: Vec::new(),
+        is_service: false,
+        running: false,
+        port: None,
+        removable: mk_installed && mk_managed,
+        in_use_reason: (mk_installed && !mk_managed)
+            .then(|| "Externally managed mkcert binary".to_string()),
     });
+
+    let target_php = ctx
+        .default_php_version
+        .as_deref()
+        .and_then(crate::state::find_php_binary_exact)
+        .or_else(|| crate::state::find_php_binary(None));
 
     // 6. WP-CLI
     let wp_phar = crate::state::dockpanel_php_dir().map(|d| d.join("wp-cli.phar"));
     let wp_installed = wp_phar.as_ref().map(|p| p.is_file()).unwrap_or(false);
     let wp_ver = if wp_installed {
-        crate::state::find_php_binary(None).and_then(|php| {
+        target_php.as_deref().and_then(|php| {
             let phar = wp_phar.as_ref()?;
-            detect_cli_version(&php, &[&phar.to_string_lossy(), "--version"])
+            detect_cli_version(php, &[&phar.to_string_lossy(), "--version"])
         })
     } else {
         None
@@ -749,7 +894,8 @@ fn build_component_items_from_local(
     components.push(ComponentUpdateItem {
         id: "wp_cli".to_string(),
         name: "WP-CLI".to_string(),
-        category: "tool".to_string(),
+        category: "devtools".to_string(),
+        description: "Official WordPress command-line toolkit for updates, search-replace, and cron.".to_string(),
         installed: wp_installed,
         installed_version: wp_ver,
         latest_version: catalog.wp_cli.as_ref().map(|x| x.0.clone()),
@@ -758,15 +904,22 @@ fn build_component_items_from_local(
         detail: "WordPress command-line toolkit for updates, search-replace, and cron.".to_string(),
         release_url: catalog.wp_cli.as_ref().map(|x| x.1.clone()),
         note: None,
+        size_mb: Some(7),
+        requires: vec!["php".to_string()],
+        is_service: false,
+        running: false,
+        port: None,
+        removable: wp_installed,
+        in_use_reason: None,
     });
 
-    // 7. Composer
-    let comp_phar = crate::state::dockpanel_php_dir().map(|d| d.join("composer.phar"));
-    let comp_installed = comp_phar.as_ref().map(|p| p.is_file()).unwrap_or(false);
+    // 7. Composer (canonical ~/DockPanel/bin/php/composer.phar)
+    let comp_phar = canonical_composer.filter(|p| p.is_file());
+    let comp_installed = comp_phar.is_some();
     let comp_ver = if comp_installed {
-        crate::state::find_php_binary(None).and_then(|php| {
+        target_php.as_deref().and_then(|php| {
             let phar = comp_phar.as_ref()?;
-            detect_cli_version(&php, &[&phar.to_string_lossy(), "--version", "--no-ansi"])
+            detect_cli_version(php, &[&phar.to_string_lossy(), "--version", "--no-ansi"])
         })
     } else {
         None
@@ -778,7 +931,8 @@ fn build_component_items_from_local(
     components.push(ComponentUpdateItem {
         id: "composer".to_string(),
         name: "Composer".to_string(),
-        category: "tool".to_string(),
+        category: "devtools".to_string(),
+        description: "PHP dependency manager used for Laravel, Symfony, and CodeIgniter installs.".to_string(),
         installed: comp_installed,
         installed_version: comp_ver,
         latest_version: catalog.composer.as_ref().map(|x| x.0.clone()),
@@ -787,10 +941,66 @@ fn build_component_items_from_local(
         detail: "PHP dependency manager used for Laravel & CodeIgniter installs.".to_string(),
         release_url: catalog.composer.as_ref().map(|x| x.1.clone()),
         note: None,
+        size_mb: Some(3),
+        requires: vec!["php".to_string()],
+        is_service: false,
+        running: false,
+        port: None,
+        removable: comp_installed,
+        in_use_reason: None,
     });
 
-    // 8. Adminer
-    let adminer_path = crate::adminer::adminer_php_path(config_dir);
+    // 8. Xdebug
+    let xdebug_installed = target_php
+        .as_deref()
+        .map(crate::xdebug::is_xdebug_installed_for_php)
+        .unwrap_or(false);
+    let xdebug_ver = if xdebug_installed {
+        target_php
+            .as_deref()
+            .and_then(crate::xdebug::detect_xdebug_version)
+    } else {
+        None
+    };
+    let xdebug_upd = match (
+        xdebug_ver.as_deref(),
+        catalog.xdebug.as_ref().map(|x| x.0.as_str()),
+    ) {
+        (Some(inst), Some(lat)) => is_newer_version(lat, inst),
+        _ => false,
+    };
+    components.push(ComponentUpdateItem {
+        id: "xdebug".to_string(),
+        name: "Xdebug".to_string(),
+        category: "devtools".to_string(),
+        description: "Step debugger and profiler extension (ext/php_xdebug.dll) for VS Code & IDEs.".to_string(),
+        installed: xdebug_installed,
+        installed_version: xdebug_ver,
+        latest_version: catalog.xdebug.as_ref().map(|x| x.0.clone()),
+        update_available: xdebug_upd,
+        updatable: true,
+        detail: if xdebug_installed {
+            "ABI-matched Xdebug extension installed for active PHP runtime.".to_string()
+        } else {
+            "Step debugger & profiler DLL for PHP (auto-configures VS Code launch.json).".to_string()
+        },
+        release_url: catalog
+            .xdebug
+            .as_ref()
+            .map(|x| x.1.clone())
+            .or_else(|| Some("https://xdebug.org/".to_string())),
+        note: None,
+        size_mb: Some(2),
+        requires: vec!["php".to_string()],
+        is_service: false,
+        running: false,
+        port: None,
+        removable: xdebug_installed,
+        in_use_reason: None,
+    });
+
+    // 9. Adminer
+    let adminer_path = crate::adminer::adminer_php_path(&ctx.config_dir);
     let adminer_installed = adminer_path.is_file();
     let adminer_ver = if adminer_installed {
         std::fs::read_to_string(&adminer_path).ok().and_then(|txt| {
@@ -809,7 +1019,8 @@ fn build_component_items_from_local(
     components.push(ComponentUpdateItem {
         id: "adminer".to_string(),
         name: "Adminer SQL Manager".to_string(),
-        category: "database".to_string(),
+        category: "databases".to_string(),
+        description: "Lightweight single-file SQL browser for MariaDB & SQLite databases.".to_string(),
         installed: adminer_installed,
         installed_version: adminer_ver,
         latest_version: catalog.adminer.as_ref().map(|x| x.0.clone()),
@@ -818,14 +1029,21 @@ fn build_component_items_from_local(
         detail: "Lightweight web SQL browser for local MariaDB & SQLite databases.".to_string(),
         release_url: catalog.adminer.as_ref().map(|x| x.1.clone()),
         note: None,
+        size_mb: Some(1),
+        requires: vec!["php".to_string()],
+        is_service: false,
+        running: false,
+        port: None,
+        removable: adminer_installed,
+        in_use_reason: None,
     });
 
     components
 }
 
-/// Inspect all managed Desktop components (PHP branches, MariaDB, Redis, cloudflared, wp-cli, composer, mkcert, adminer)
-/// using a 24h cache for upstream release metadata while always probing local binary/version status fresh
-/// inside `spawn_blocking`.
+/// Inspect all managed Desktop modules (PHP branches, MariaDB, Redis, cloudflared, wp-cli, composer,
+/// xdebug, mkcert, adminer) using a 24h cache for upstream release metadata while always probing local
+/// binary/version status fresh inside `spawn_blocking`.
 pub async fn check_all_component_updates(
     state: &crate::state::AppState,
     force_refresh: bool,
@@ -849,12 +1067,25 @@ pub async fn check_all_component_updates(
         None => fetch_upstream_components_catalog(&state.config_dir, force_refresh, stale).await,
     };
 
-    let config_dir = state.config_dir.clone();
+    let settings = state.get_settings();
+    let active_tunnel_count = state
+        .active_tunnels
+        .lock()
+        .map(|g| g.len())
+        .unwrap_or(0);
+    let ctx = LocalModuleProbeCtx {
+        config_dir: state.config_dir.clone(),
+        default_php_version: settings.get("default_php_version").cloned(),
+        sites: state.list_sites(),
+        mariadb_port: state.get_mariadb_port(),
+        redis_port: crate::redis_service::get_redis_port(state),
+        active_tunnel_count,
+    };
     let checked_at = catalog.checked_at.clone();
     let fetched_at_unix = catalog.fetched_at_unix;
     let catalog_clone = catalog;
     let components = tokio::task::spawn_blocking(move || {
-        build_component_items_from_local(&config_dir, &catalog_clone)
+        build_component_items_from_local(&ctx, &catalog_clone)
     })
     .await
     .unwrap_or_default();
@@ -957,49 +1188,270 @@ pub(crate) fn verify_executable_exits_zero(
     Ok(())
 }
 
-/// Download a file to a temp path and atomically replace `target` with backup rollback.
-async fn download_replace(url: &str, target: &Path) -> Result<(), String> {
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create directory: {e}"))?;
-    }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .user_agent(format!("DockPanel-Desktop/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client.get(url).send().await.map_err(|e| format!("Download failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Upstream returned HTTP {}", resp.status()));
-    }
-    let bytes = resp.bytes().await.map_err(|e| format!("Failed reading download body: {e}"))?;
-    if bytes.len() < 1024 {
-        return Err("Downloaded file was unexpectedly small".to_string());
-    }
-    let tmp = sibling_with_suffix(target, ".tmp.download")?;
-    let bak = sibling_with_suffix(target, ".bak")?;
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("Failed writing temp file: {e}"))?;
+pub(crate) enum ExpectedChecksum {
+    None,
+    Sha256(String),
+    Sha512(String),
+}
 
+pub(crate) enum SmokeCheck {
+    PeExe { min_bytes: u64 },
+    PhpOrPhar { min_bytes: u64 },
+}
+
+pub(crate) fn verify_pe_executable(path: &Path, min_bytes: u64) -> Result<(), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Failed inspecting downloaded executable {}: {e}", path.display()))?;
+    if !meta.is_file() || meta.len() < min_bytes {
+        return Err(format!(
+            "Downloaded binary {} was unexpectedly small ({} bytes)",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let mut f = std::fs::File::open(path)
+        .map_err(|e| format!("Failed opening {}: {e}", path.display()))?;
+    use std::io::Read;
+    let mut magic = [0u8; 2];
+    if f.read_exact(&mut magic).is_err() || magic != *b"MZ" {
+        return Err(format!(
+            "Downloaded file {} failed Windows PE ('MZ') header check",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_php_or_phar_file(path: &Path, min_bytes: u64) -> Result<(), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Failed inspecting downloaded PHP/PHAR {}: {e}", path.display()))?;
+    if !meta.is_file() || meta.len() < min_bytes {
+        return Err(format!(
+            "Downloaded file {} was unexpectedly small ({} bytes)",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let mut f = std::fs::File::open(path)
+        .map_err(|e| format!("Failed opening {}: {e}", path.display()))?;
+    use std::io::Read;
+    let mut head = [0u8; 256];
+    let n = f.read(&mut head).unwrap_or(0);
+    let slice = &head[..n];
+    let ok = slice.starts_with(b"<?php")
+        || slice.starts_with(b"#!")
+        || slice.starts_with(b"PK\x03\x04")
+        || slice.windows(5).any(|w| w == b"<?php");
+    if !ok {
+        return Err(format!(
+            "Downloaded file {} failed PHP/PHAR integrity verification",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Atomically replaces `target` with `staged_file` using `<target>.bak` rollback.
+pub(crate) fn replace_file_with_rollback(target: &Path, staged_file: &Path) -> Result<(), String> {
+    let bak = sibling_with_suffix(target, ".bak")?;
     let had_target = target.exists();
     if had_target {
         if bak.exists() {
             let _ = std::fs::remove_file(&bak);
         }
         if let Err(e) = std::fs::rename(target, &bak) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("Failed backing up existing file {}: {e}", target.display()));
+            return Err(format!(
+                "Failed backing up existing file {}: {e}",
+                target.display()
+            ));
         }
     }
-    if let Err(e) = std::fs::rename(&tmp, target) {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = std::fs::rename(staged_file, target) {
         if had_target {
             let _ = std::fs::rename(&bak, target);
         }
-        return Err(format!("Failed replacing target file: {e}"));
+        return Err(format!("Failed replacing target file {}: {e}", target.display()));
     }
     if had_target {
         let _ = std::fs::remove_file(&bak);
     }
     Ok(())
+}
+
+/// Streams a download to a temp file, runs disk preflight, checksum verification, and smoke
+/// validation, and atomically replaces `target` with `.bak` rollback.
+async fn download_replace_verified<F>(
+    url: &str,
+    target: &Path,
+    preflight_bytes: u64,
+    label: &str,
+    checksum: ExpectedChecksum,
+    smoke: SmokeCheck,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(crate::downloads::DownloadProgress),
+{
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("Invalid target path {}", target.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("Could not create directory: {e}"))?;
+    crate::cleanup::preflight_disk_space(parent, preflight_bytes, label)?;
+
+    let tmp = sibling_with_suffix(target, ".tmp.download")?;
+    let _ = std::fs::remove_file(&tmp);
+
+    if let Err(e) = crate::downloads::download_with_progress_cancellable(
+        url,
+        &tmp,
+        180,
+        cancel_flag,
+        &mut on_progress,
+    )
+    .await
+    {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    let tmp_verify = tmp.clone();
+    let verify_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        match checksum {
+            ExpectedChecksum::None => {}
+            ExpectedChecksum::Sha256(ref exp) => {
+                crate::downloads::verify_file_sha256(&tmp_verify, exp)?;
+            }
+            ExpectedChecksum::Sha512(ref exp) => {
+                crate::downloads::verify_file_sha512(&tmp_verify, exp)?;
+            }
+        }
+        match smoke {
+            SmokeCheck::PeExe { min_bytes } => verify_pe_executable(&tmp_verify, min_bytes)?,
+            SmokeCheck::PhpOrPhar { min_bytes } => verify_php_or_phar_file(&tmp_verify, min_bytes)?,
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Verification task failed: {e}"))?;
+
+    if let Err(e) = verify_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    if let Err(e) = replace_file_with_rollback(target, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn fetch_optional_checksum_manifest(url: &str, filename: &str) -> Result<Option<String>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(crate::downloads::desktop_user_agent())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let Ok(resp) = client.get(url).send().await else {
+        return Ok(None);
+    };
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    let parsed = crate::downloads::parse_checksum_manifest(&text, filename);
+    if parsed.is_none() {
+        return Err(format!("Upstream checksum manifest at {} was invalid", url));
+    }
+    Ok(parsed)
+}
+
+async fn fetch_cloudflared_release_sha256() -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(crate::downloads::desktop_user_agent())
+        .build()
+        .ok()?;
+    let resp = client
+        .get("https://api.github.com/repos/cloudflare/cloudflared/releases/latest")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: serde_json::Value = resp.json().await.ok()?;
+    let body = val.get("body").and_then(|v| v.as_str())?;
+    if let Some(h) = crate::downloads::parse_checksum_manifest(body, "cloudflared-windows-amd64.exe")
+        .filter(|s| s.len() == 64)
+    {
+        return Some(h);
+    }
+    for line in body.lines() {
+        if line
+            .to_ascii_lowercase()
+            .contains("cloudflared-windows-amd64.exe")
+        {
+            for token in line.split(|c: char| !c.is_ascii_hexdigit()) {
+                if token.len() == 64 {
+                    return Some(token.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn is_supported_module_id(id: &str) -> bool {
+    if let Some(branch) = id.strip_prefix("php:") {
+        return crate::frameworks::validate_php_version(branch).is_ok();
+    }
+    matches!(
+        id,
+        "mariadb" | "redis" | "cloudflared" | "mkcert" | "wp_cli" | "composer" | "adminer" | "xdebug"
+    )
+}
+
+pub fn module_display_name(id: &str) -> String {
+    if let Some(branch) = id.strip_prefix("php:") {
+        return format!("PHP {branch}");
+    }
+    match id {
+        "mariadb" => "MariaDB Server".to_string(),
+        "redis" => "Redis Cache".to_string(),
+        "cloudflared" => "Cloudflare Tunnel".to_string(),
+        "mkcert" => "mkcert Local SSL CA".to_string(),
+        "wp_cli" => "WP-CLI".to_string(),
+        "composer" => "Composer".to_string(),
+        "adminer" => "Adminer SQL Manager".to_string(),
+        "xdebug" => "Xdebug".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub fn missing_module_dependencies(module_id: &str) -> Vec<&'static str> {
+    match module_id {
+        "wp_cli" | "composer" | "adminer" | "xdebug" => {
+            if crate::state::find_php_binary(None).is_none() {
+                vec!["php"]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub fn target_php_for_tools(state: &crate::state::AppState) -> Option<PathBuf> {
+    let default_ver = state
+        .get_settings()
+        .get("default_php_version")
+        .cloned();
+    default_ver
+        .as_deref()
+        .and_then(crate::state::find_php_binary_exact)
+        .or_else(|| crate::state::find_php_binary(None))
 }
 
 fn collect_live_worker_sites(
@@ -1044,29 +1496,65 @@ fn stop_adminer_if_running(state: &crate::state::AppState) -> bool {
     running
 }
 
-/// Perform an in-place install or update for a managed Desktop component.
-pub async fn update_component(
+/// Perform an in-place install, update, or forced repair for a managed Desktop module with
+/// live progress callbacks and cancellation support.
+pub async fn install_or_update_module_with_progress<F>(
     state: &std::sync::Arc<crate::state::AppState>,
     component_id: &str,
-) -> Result<String, String> {
+    force: bool,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str, &str, &str, Option<u8>),
+{
+    if !missing_module_dependencies(component_id).is_empty() {
+        return Err("Install PHP first".to_string());
+    }
+    if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        return Err("Installation cancelled by user".to_string());
+    }
+
     if let Some(branch) = component_id.strip_prefix("php:") {
         let clean = crate::frameworks::validate_php_version(branch)?;
         let base = crate::state::dockpanel_php_dir()
             .ok_or_else(|| "Could not determine DockPanel PHP runtimes directory".to_string())?;
         let dir = base.join(format!("php{clean}"));
+        if !force && dir.join("php.exe").is_file() {
+            on_progress(
+                "download",
+                &format!("PHP {} is already installed", clean),
+                "done",
+                Some(100),
+            );
+            return Ok(format!("PHP {clean} is already installed"));
+        }
         let staging = sibling_with_suffix(&dir, ".staging")?;
         if staging.exists() {
             std::fs::remove_dir_all(&staging)
                 .map_err(|e| format!("Failed clearing stale staging dir {}: {e}", staging.display()))?;
         }
 
-        if let Err(e) =
-            crate::frameworks::install_php_version_to_dir(&clean, &staging, |_, _, _, _| {}).await
+        if let Err(e) = crate::frameworks::install_php_version_to_dir_cancellable(
+            &clean,
+            &staging,
+            cancel_flag,
+            |_, lbl, st, pct| {
+                on_progress("download", lbl, st, pct);
+            },
+        )
+        .await
         {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(e);
         }
 
+        on_progress(
+            "verify",
+            &format!("Verifying PHP {clean} executable..."),
+            "in_progress",
+            Some(95),
+        );
         let staging_php = staging.join("php.exe");
         let verify_res = tokio::task::spawn_blocking(move || {
             verify_executable_exits_zero(&staging_php, &["-v"], "php.exe")
@@ -1086,6 +1574,8 @@ pub async fn update_component(
                 return Err(format!("Failed preserving php.ini: {e}"));
             }
         }
+        on_progress("verify", "PHP binary verified", "done", Some(97));
+        on_progress("install", "Activating PHP runtime...", "in_progress", Some(98));
 
         // Stop active PHP workers (site HTTP workers, PHP site background processes, and Adminer)
         // so Windows unlocks php{clean}\php.exe and DLLs before swap, remembering which ones were
@@ -1125,36 +1615,124 @@ pub async fn update_component(
         })
         .await;
         swap_res?;
+        on_progress("install", &format!("PHP {clean} activated"), "done", Some(100));
         return Ok(format!("PHP {clean} installed/updated to latest Windows build"));
     }
+
+    let format_dl = |name: &str, p: crate::downloads::DownloadProgress| -> String {
+        match p.total_bytes.filter(|t| *t > 0) {
+            Some(tot) => format!(
+                "Downloading {name}: {} / {} ({}%)",
+                crate::downloads::format_mb(p.downloaded_bytes),
+                crate::downloads::format_mb(tot),
+                p.percent.unwrap_or(0)
+            ),
+            None => format!(
+                "Downloading {name}: {} downloaded",
+                crate::downloads::format_mb(p.downloaded_bytes)
+            ),
+        }
+    };
 
     match component_id {
         "wp_cli" => {
             let base = crate::state::dockpanel_php_dir()
                 .ok_or_else(|| "Could not determine DockPanel PHP tools directory".to_string())?;
-            download_replace(
-                "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar",
-                &base.join("wp-cli.phar"),
+            let target = base.join("wp-cli.phar");
+            if !force && target.is_file() {
+                on_progress("download", "WP-CLI is already installed", "done", Some(100));
+                return Ok("WP-CLI is already installed".to_string());
+            }
+            on_progress("prepare", "Fetching WP-CLI SHA-512 checksum...", "done", Some(10));
+            let sha512 = fetch_optional_checksum_manifest(
+                "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar.sha512",
+                "wp-cli.phar",
             )
             .await?;
+            let checksum = match sha512 {
+                Some(h) if h.len() == 128 => ExpectedChecksum::Sha512(h),
+                Some(_) => return Err("WP-CLI SHA-512 digest length was invalid".to_string()),
+                None => ExpectedChecksum::None,
+            };
+            download_replace_verified(
+                "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar",
+                &target,
+                50 * 1024 * 1024,
+                "WP-CLI download",
+                checksum,
+                SmokeCheck::PhpOrPhar { min_bytes: 1_000_000 },
+                cancel_flag,
+                |p| on_progress("download", &format_dl("WP-CLI", p), "in_progress", p.percent),
+            )
+            .await?;
+            on_progress("download", "WP-CLI verified and installed", "done", Some(100));
             Ok("WP-CLI updated to latest release".to_string())
         }
         "composer" => {
-            let base = crate::state::dockpanel_php_dir()
-                .ok_or_else(|| "Could not determine DockPanel PHP tools directory".to_string())?;
-            download_replace(
-                "https://getcomposer.org/composer-stable.phar",
-                &base.join("composer.phar"),
+            on_progress("prepare", "Fetching Composer SHA-256 checksum...", "done", Some(10));
+            crate::frameworks::ensure_composer_phar_with_progress(
+                force,
+                cancel_flag,
+                |p| on_progress("download", &format_dl("Composer", p), "in_progress", p.percent),
             )
             .await?;
+            on_progress("download", "Composer verified and installed", "done", Some(100));
             Ok("Composer updated to latest stable release".to_string())
         }
         "adminer" => {
             let target = crate::adminer::adminer_php_path(&state.config_dir);
-            download_replace("https://www.adminer.org/latest.php", &target).await?;
+            if !force && target.is_file() {
+                on_progress("download", "Adminer is already installed", "done", Some(100));
+                return Ok("Adminer is already installed".to_string());
+            }
+            on_progress("prepare", "Checking Adminer download path...", "done", Some(10));
+            download_replace_verified(
+                "https://www.adminer.org/latest.php",
+                &target,
+                50 * 1024 * 1024,
+                "Adminer download",
+                ExpectedChecksum::None,
+                SmokeCheck::PhpOrPhar { min_bytes: 100_000 },
+                cancel_flag,
+                |p| on_progress("download", &format_dl("Adminer", p), "in_progress", p.percent),
+            )
+            .await?;
+            on_progress("download", "Adminer verified and installed", "done", Some(100));
             Ok("Adminer updated to latest release".to_string())
         }
+        "xdebug" => {
+            let php_exe = target_php_for_tools(state)
+                .ok_or_else(|| "Install PHP first".to_string())?;
+            on_progress("prepare", "Inspecting PHP ABI for Xdebug DLL...", "done", Some(15));
+            crate::xdebug::ensure_xdebug_installed_cancellable(
+                &php_exe,
+                force,
+                cancel_flag,
+                |p| on_progress("download", &format_dl("Xdebug", p), "in_progress", p.percent),
+            )
+            .await?;
+            on_progress("download", "Xdebug DLL verified and installed", "done", Some(100));
+            Ok("Xdebug installed/updated for PHP".to_string())
+        }
         "cloudflared" => {
+            if let Some(existing) = crate::tunnels::find_cloudflared_binary() {
+                if !crate::tunnels::is_managed_cloudflared_binary(&existing) {
+                    return Err(format!(
+                        "cloudflared is externally managed at {} and cannot be modified by DockPanel",
+                        existing.display()
+                    ));
+                }
+                if !force {
+                    on_progress("download", "cloudflared is already installed", "done", Some(100));
+                    return Ok("cloudflared is already installed".to_string());
+                }
+            }
+            on_progress("prepare", "Checking Cloudflare release checksum...", "done", Some(10));
+            let sha = fetch_cloudflared_release_sha256().await;
+            let checksum = sha
+                .map(ExpectedChecksum::Sha256)
+                .unwrap_or(ExpectedChecksum::None);
+
             let active_tunnels: Vec<(String, String)> = state
                 .list_sites()
                 .into_iter()
@@ -1165,9 +1743,15 @@ pub async fn update_component(
                 crate::tunnels::stop_all_tunnels(state);
             }
             let dir = crate::tunnels::tools_bin_dir();
-            if let Err(e) = download_replace(
+            if let Err(e) = download_replace_verified(
                 "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe",
                 &dir.join("cloudflared.exe"),
+                100 * 1024 * 1024,
+                "cloudflared download",
+                checksum,
+                SmokeCheck::PeExe { min_bytes: 5 * 1024 * 1024 },
+                cancel_flag,
+                |p| on_progress("download", &format_dl("cloudflared", p), "in_progress", p.percent),
             )
             .await
             {
@@ -1182,6 +1766,7 @@ pub async fn update_component(
                     restart_failures.push(format!("{domain}: {e}"));
                 }
             }
+            on_progress("download", "cloudflared verified and installed", "done", Some(100));
             if restart_failures.is_empty() {
                 Ok("cloudflared updated to latest release".to_string())
             } else {
@@ -1192,12 +1777,32 @@ pub async fn update_component(
             }
         }
         "mkcert" => {
+            if let Some(existing) = crate::ssl::find_mkcert_binary() {
+                if !crate::ssl::is_managed_mkcert_binary(&existing) {
+                    return Err(format!(
+                        "mkcert is externally managed at {} and cannot be modified by DockPanel",
+                        existing.display()
+                    ));
+                }
+                if !force {
+                    on_progress("download", "mkcert is already installed", "done", Some(100));
+                    return Ok("mkcert is already installed".to_string());
+                }
+            }
+            on_progress("prepare", "Preparing mkcert download...", "done", Some(10));
             let dir = crate::tunnels::tools_bin_dir();
-            download_replace(
+            download_replace_verified(
                 "https://dl.filippo.io/mkcert/latest?for=windows/amd64",
                 &dir.join("mkcert.exe"),
+                50 * 1024 * 1024,
+                "mkcert download",
+                ExpectedChecksum::None,
+                SmokeCheck::PeExe { min_bytes: 500_000 },
+                cancel_flag,
+                |p| on_progress("download", &format_dl("mkcert", p), "in_progress", p.percent),
             )
             .await?;
+            on_progress("download", "mkcert verified and installed", "done", Some(100));
             Ok("mkcert updated to latest release".to_string())
         }
         "redis" => {
@@ -1209,14 +1814,284 @@ pub async fn update_component(
                     ));
                 }
             }
-            let _ = crate::redis_service::install_or_update_redis(state, true).await?;
+            let _ = crate::redis_service::install_or_update_redis_with_progress(
+                state,
+                force,
+                cancel_flag,
+                |step, lbl, pct| on_progress(step, lbl, "in_progress", pct),
+            )
+            .await?;
+            on_progress("install", "Redis runtime verified and installed", "done", Some(100));
             Ok("Redis installed/updated to latest release".to_string())
         }
         "mariadb" => {
-            let _ = crate::mariadb::install_mariadb_with_progress(|_, _, _, _| {}).await?;
-            Ok("MariaDB installed".to_string())
+            let _ = crate::mariadb::install_mariadb_with_options(
+                Some(state),
+                force,
+                cancel_flag,
+                |step, lbl, pct, _| on_progress(step, lbl, "in_progress", pct),
+            )
+            .await?;
+            on_progress("mariadb_extract", "MariaDB runtime verified", "done", Some(100));
+            Ok("MariaDB installed/updated".to_string())
         }
         _ => Err(format!("Unsupported component id: {component_id}")),
+    }
+}
+
+/// Perform an in-place install or update for a managed Desktop component.
+pub async fn update_component(
+    state: &std::sync::Arc<crate::state::AppState>,
+    component_id: &str,
+) -> Result<String, String> {
+    install_or_update_module_with_progress(state, component_id, true, None, |_, _, _, _| {}).await
+}
+
+/// Safely uninstalls a DockPanel-managed module, stopping its background service first and
+/// blocking with `409` if in use, selected as default, or externally managed.
+pub async fn uninstall_module(
+    state: &std::sync::Arc<crate::state::AppState>,
+    component_id: &str,
+) -> Result<(u64, String), (u16, String)> {
+    if let Some(branch) = component_id.strip_prefix("php:") {
+        let st = state.clone();
+        let br = branch.to_string();
+        let freed = tokio::task::spawn_blocking(move || crate::frameworks::uninstall_php_version(&st, &br))
+            .await
+            .map_err(|e| (500u16, e.to_string()))??;
+        return Ok((freed, format!("Removed PHP {branch}")));
+    }
+
+    match component_id {
+        "mariadb" => {
+            let Some(bin) = crate::mariadb::find_mariadbd_binary() else {
+                return Err((404, "MariaDB is not installed".to_string()));
+            };
+            if !crate::mariadb::is_managed_mariadb_binary(&bin) {
+                return Err((
+                    409,
+                    "MariaDB is externally managed and cannot be uninstalled by DockPanel"
+                        .to_string(),
+                ));
+            }
+            let st = state.clone();
+            let freed = tokio::task::spawn_blocking(move || -> Result<u64, (u16, String)> {
+                st.stop_mariadb();
+                let dir = crate::mariadb::mariadb_base_dir();
+                if !dir.is_dir() {
+                    return Err((404, "MariaDB directory not found".to_string()));
+                }
+                let size = crate::mariadb::dir_size_bytes(&dir);
+                std::fs::remove_dir_all(&dir).map_err(|e| {
+                    (
+                        500,
+                        format!("Failed removing MariaDB folder ({}): {}", dir.display(), e),
+                    )
+                })?;
+                st.set_startup_phase(Some("not_installed"), None, None, None);
+                let _ = st.sync_agent_exposure();
+                Ok(size)
+            })
+            .await
+            .map_err(|e| (500u16, e.to_string()))??;
+            Ok((freed, "MariaDB binaries removed (database data preserved)".to_string()))
+        }
+        "redis" => {
+            let Some(bin) = crate::redis_service::find_redis_binary() else {
+                return Err((404, "Redis is not installed".to_string()));
+            };
+            if !crate::redis_service::is_managed_redis_binary(&bin) {
+                return Err((
+                    409,
+                    "Redis is externally managed and cannot be uninstalled by DockPanel"
+                        .to_string(),
+                ));
+            }
+            let st = state.clone();
+            let freed = tokio::task::spawn_blocking(move || -> Result<u64, (u16, String)> {
+                crate::redis_service::stop_redis(&st);
+                let dir = crate::redis_service::redis_base_dir();
+                if !dir.is_dir() {
+                    return Err((404, "Redis directory not found".to_string()));
+                }
+                let size = crate::mariadb::dir_size_bytes(&dir);
+                std::fs::remove_dir_all(&dir).map_err(|e| {
+                    (
+                        500,
+                        format!("Failed removing Redis folder ({}): {}", dir.display(), e),
+                    )
+                })?;
+                let _ = st.sync_agent_exposure();
+                Ok(size)
+            })
+            .await
+            .map_err(|e| (500u16, e.to_string()))??;
+            Ok((freed, "Removed Redis Cache".to_string()))
+        }
+        "wp_cli" => {
+            let path = crate::state::dockpanel_php_dir()
+                .map(|d| d.join("wp-cli.phar"))
+                .ok_or_else(|| (500u16, "Could not locate DockPanel PHP tools directory".to_string()))?;
+            if !path.is_file() {
+                return Err((404, "WP-CLI is not installed".to_string()));
+            }
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            std::fs::remove_file(&path).map_err(|e| (500, format!("Failed removing WP-CLI: {e}")))?;
+            let _ = state.sync_agent_exposure();
+            Ok((size, "Removed WP-CLI".to_string()))
+        }
+        "composer" => {
+            let canonical = crate::frameworks::canonical_composer_phar_path()
+                .ok_or_else(|| (500u16, "Could not locate DockPanel PHP tools directory".to_string()))?;
+            let legacy = crate::frameworks::legacy_composer_phar_path();
+            if !canonical.is_file() && !legacy.as_ref().is_some_and(|p| p.is_file()) {
+                return Err((404, "Composer is not installed".to_string()));
+            }
+            let mut size = 0u64;
+            if canonical.is_file() {
+                size += std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+                std::fs::remove_file(&canonical)
+                    .map_err(|e| (500, format!("Failed removing Composer: {e}")))?;
+            }
+            if let Some(leg) = legacy {
+                if leg.is_file() {
+                    let _ = std::fs::remove_file(&leg);
+                }
+            }
+            let _ = state.sync_agent_exposure();
+            Ok((size, "Removed Composer".to_string()))
+        }
+        "adminer" => {
+            crate::adminer::stop_adminer_worker(state);
+            let path = crate::adminer::adminer_php_path(&state.config_dir);
+            if !path.is_file() {
+                return Err((404, "Adminer is not installed".to_string()));
+            }
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            std::fs::remove_file(&path)
+                .map_err(|e| (500, format!("Failed removing Adminer: {e}")))?;
+            Ok((size, "Removed Adminer SQL Manager".to_string()))
+        }
+        "cloudflared" => {
+            let active_count = state
+                .active_tunnels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len();
+            if active_count > 0 {
+                return Err((
+                    409,
+                    "Stop active Cloudflare tunnels before uninstalling cloudflared".to_string(),
+                ));
+            }
+            let managed = crate::tunnels::cloudflared_binary_path();
+            if !managed.is_file() {
+                if crate::tunnels::find_cloudflared_binary().is_some() {
+                    return Err((
+                        409,
+                        "cloudflared is externally managed and cannot be uninstalled by DockPanel"
+                            .to_string(),
+                    ));
+                }
+                return Err((404, "cloudflared is not installed".to_string()));
+            }
+            let size = std::fs::metadata(&managed).map(|m| m.len()).unwrap_or(0);
+            std::fs::remove_file(&managed)
+                .map_err(|e| (500, format!("Failed removing cloudflared: {e}")))?;
+            let _ = state.sync_agent_exposure();
+            Ok((size, "Removed cloudflared".to_string()))
+        }
+        "mkcert" => {
+            let managed = crate::tunnels::tools_bin_dir().join("mkcert.exe");
+            if !managed.is_file() {
+                if crate::ssl::find_mkcert_binary().is_some() {
+                    return Err((
+                        409,
+                        "mkcert is externally managed and cannot be uninstalled by DockPanel"
+                            .to_string(),
+                    ));
+                }
+                return Err((404, "mkcert is not installed".to_string()));
+            }
+            let size = std::fs::metadata(&managed).map(|m| m.len()).unwrap_or(0);
+            std::fs::remove_file(&managed)
+                .map_err(|e| (500, format!("Failed removing mkcert: {e}")))?;
+            let _ = state.sync_agent_exposure();
+            Ok((size, "Removed mkcert".to_string()))
+        }
+        "xdebug" => {
+            let Some(php_exe) = target_php_for_tools(state) else {
+                return Err((404, "No PHP installation found".to_string()));
+            };
+            let Some(dll) = crate::xdebug::xdebug_dll_path_for_php(&php_exe) else {
+                return Err((404, "Xdebug DLL path could not be resolved".to_string()));
+            };
+            if !dll.is_file() {
+                return Err((404, "Xdebug is not installed".to_string()));
+            }
+            let size = std::fs::metadata(&dll).map(|m| m.len()).unwrap_or(0);
+            std::fs::remove_file(&dll)
+                .map_err(|e| (500, format!("Failed removing Xdebug DLL: {e}. Stop running PHP sites first.")))?;
+            Ok((size, "Removed Xdebug".to_string()))
+        }
+        _ => Err((404, format!("Unsupported module id: {component_id}"))),
+    }
+}
+
+/// Controls a managed background service module (`start` / `stop` / `restart`).
+pub async fn control_module_service(
+    state: &std::sync::Arc<crate::state::AppState>,
+    component_id: &str,
+    action: &str,
+) -> Result<serde_json::Value, (u16, String)> {
+    match (component_id, action) {
+        ("mariadb", "start") => {
+            let st = state.clone();
+            let port = tokio::task::spawn_blocking(move || st.start_mariadb())
+                .await
+                .map_err(|e| (500u16, e.to_string()))?
+                .map_err(|e| (400u16, e))?;
+            Ok(serde_json::json!({ "ok": true, "running": true, "port": port }))
+        }
+        ("mariadb", "stop") => {
+            let st = state.clone();
+            tokio::task::spawn_blocking(move || st.stop_mariadb())
+                .await
+                .map_err(|e| (500u16, e.to_string()))?;
+            Ok(serde_json::json!({ "ok": true, "running": false }))
+        }
+        ("mariadb", "restart") => {
+            let st = state.clone();
+            let port = tokio::task::spawn_blocking(move || -> Result<u16, String> {
+                st.stop_mariadb();
+                st.start_mariadb()
+            })
+            .await
+            .map_err(|e| (500u16, e.to_string()))?
+            .map_err(|e| (400u16, e))?;
+            Ok(serde_json::json!({ "ok": true, "running": true, "port": port }))
+        }
+        ("redis", "start") => {
+            let status = crate::redis_service::start_redis(state)
+                .await
+                .map_err(|e| (502u16, e))?;
+            Ok(serde_json::json!({ "ok": true, "running": status.running, "port": status.port }))
+        }
+        ("redis", "stop") => {
+            crate::redis_service::stop_redis(state);
+            Ok(serde_json::json!({ "ok": true, "running": false }))
+        }
+        ("redis", "restart") => {
+            crate::redis_service::stop_redis(state);
+            let status = crate::redis_service::start_redis(state)
+                .await
+                .map_err(|e| (502u16, e))?;
+            Ok(serde_json::json!({ "ok": true, "running": status.running, "port": status.port }))
+        }
+        _ => Err((
+            400,
+            format!("Module '{}' does not support service action '{}'", component_id, action),
+        )),
     }
 }
 
@@ -1275,6 +2150,7 @@ mod tests {
             branch: "9.0".to_string(),
             latest_patch: "9.0.0".to_string(),
             download_url: Some("https://windows.php.net/downloads/releases/php-9.0.0.zip".to_string()),
+            sha256: None,
             eol: false,
         }];
         let merged_with_live = merge_php_versions_with_local(&live, &["8.6".to_string()], false);
@@ -1351,6 +2227,7 @@ mod tests {
                 branch: "8.4".to_string(),
                 latest_patch: "8.4.9".to_string(),
                 download_url: None,
+                sha256: None,
                 eol: false,
             }],
             mariadb: Some(("11.8.1".to_string(), "https://mariadb.org/".to_string())),
@@ -1360,6 +2237,7 @@ mod tests {
             wp_cli: None,
             composer: None,
             adminer: Some(("5.0.0".to_string(), "https://www.adminer.org/".to_string())),
+            xdebug: None,
         };
         save_upstream_catalog_cache(&config_dir, &catalog);
 

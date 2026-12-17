@@ -1016,8 +1016,12 @@ pub(crate) async fn mariadb_status_handler(State(state): State<Arc<AppState>>) -
     }))
 }
 
-pub(crate) async fn mariadb_install_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+pub(crate) async fn mariadb_install_handler(State(state): State<Arc<AppState>>) -> Response {
     let install_id = uuid::Uuid::new_v4().to_string();
+    let (guard, cancel_flag) = match state.try_acquire_module_install("mariadb", &install_id) {
+        Ok(acquired) => acquired,
+        Err(msg) => return json_err(StatusCode::CONFLICT, msg),
+    };
     state.push_install_progress(
         &install_id,
         "mariadb_resolve",
@@ -1031,9 +1035,15 @@ pub(crate) async fn mariadb_install_handler(State(state): State<Arc<AppState>>) 
     let bg_state = state.clone();
     let iid = install_id.clone();
     tokio::spawn(async move {
-        match mariadb::install_mariadb_with_progress(|step, lbl, pct, msg| {
-            bg_state.push_install_progress(&iid, step, lbl, "in_progress", pct, msg.as_deref(), false);
-        })
+        let _guard = guard;
+        match mariadb::install_mariadb_with_options(
+            Some(&bg_state),
+            false,
+            Some(&cancel_flag),
+            |step, lbl, pct, msg| {
+                bg_state.push_install_progress(&iid, step, lbl, "in_progress", pct, msg.as_deref(), false);
+            },
+        )
         .await
         {
             Ok(ver) => {
@@ -1122,6 +1132,7 @@ pub(crate) async fn mariadb_install_handler(State(state): State<Arc<AppState>>) 
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "ok": true, "install_id": install_id })),
     )
+        .into_response()
 }
 
 pub(crate) async fn mariadb_start_handler(State(state): State<Arc<AppState>>) -> Response {

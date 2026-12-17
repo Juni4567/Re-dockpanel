@@ -108,9 +108,20 @@ fn is_valid_mkcert_binary(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
+/// Returns `true` if `path` is the DockPanel-managed `mkcert.exe` inside `tools_bin_dir()`.
+pub fn is_managed_mkcert_binary(path: &Path) -> bool {
+    let managed = crate::tunnels::tools_bin_dir().join("mkcert.exe");
+    if let (Ok(a), Ok(b)) = (path.canonicalize(), managed.canonicalize()) {
+        return a == b;
+    }
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .eq_ignore_ascii_case(&managed.to_string_lossy().replace('/', "\\"))
+}
+
 /// Locates real `mkcert.exe` beside the current binary, in dev installer/bin, Program Files, or PATH.
 pub fn find_mkcert_binary() -> Option<PathBuf> {
-    // Prefer user-writable updated binary in %LOCALAPPDATA%\DockPanel\bin\mkcert.exe
+    // Prefer user-writable updated binary in ~/DockPanel/bin/tools/mkcert.exe (tools_bin_dir())
     let managed = crate::tunnels::tools_bin_dir().join("mkcert.exe");
     if is_valid_mkcert_binary(&managed) {
         return Some(managed);

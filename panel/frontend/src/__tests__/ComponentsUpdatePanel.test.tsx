@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { ComponentsUpdateView } from "../components/ComponentsUpdatePanel";
 
 describe("ComponentsUpdatePanel", () => {
-  it("renders installed vs latest component versions and Update/Install actions", () => {
+  it("renders category tabs with counts, search bar, dependency hints, and Update/Install actions", () => {
     const html = renderToStaticMarkup(
       React.createElement(
         MemoryRouter,
@@ -24,40 +24,67 @@ describe("ComponentsUpdatePanel", () => {
               {
                 id: "php:8.4",
                 name: "PHP 8.4",
-                category: "runtime",
+                category: "runtimes",
+                description: "PHP CLI & FastCGI runtime.",
                 installed: true,
                 installed_version: "8.4.5",
                 latest_version: "8.4.6",
                 update_available: true,
                 updatable: true,
                 detail: "Patch update available (8.4.5 → 8.4.6).",
+                size_mb: 65,
+                removable: false,
+                in_use_reason: "Selected as Default PHP Version",
               },
               {
                 id: "wp_cli",
                 name: "WP-CLI",
-                category: "tool",
+                category: "devtools",
+                description: "WordPress CLI toolkit.",
                 installed: false,
                 installed_version: null,
                 latest_version: "2.12.0",
                 update_available: false,
                 updatable: true,
                 detail: "WordPress CLI toolkit.",
+                size_mb: 7,
+                requires: ["php"],
+              },
+              {
+                id: "xdebug",
+                name: "Xdebug",
+                category: "devtools",
+                description: "PHP step debugger.",
+                installed: false,
+                installed_version: null,
+                latest_version: "3.4.2",
+                update_available: false,
+                updatable: true,
+                detail: "Step debugger DLL.",
+                size_mb: 2,
+                requires: ["php"],
               },
             ],
           },
-        })
-      )
+        }),
+      ),
     );
 
-    expect(html).toContain("Managed Runtimes &amp; Components");
+    expect(html).toContain("Modules &amp; Runtimes");
     expect(html).toContain("1 update available");
-    expect(html).toContain("v8.4.5");
-    expect(html).toContain("Latest: v8.4.6");
+    expect(html).toContain("Runtimes");
+    expect(html).toContain("Dev Tools");
+    expect(html).toContain("Caching &amp; Search");
+    expect(html).toContain("Security &amp; Tunnels");
+    expect(html).toContain("Filter modules...");
+    expect(html).toContain("v8.4.5 → v8.4.6");
+    expect(html).toContain("~65 MB");
+    expect(html).toContain("Requires: PHP");
     expect(html).toContain("Update");
     expect(html).toContain("Install");
   });
 
-  it("renders note when present and Installed (manual upgrade) badge for non-updatable mariadb", () => {
+  it("filters by initialCategory and initialSearch, and disables Install when PHP is missing", () => {
     const html = renderToStaticMarkup(
       React.createElement(
         MemoryRouter,
@@ -66,6 +93,8 @@ describe("ComponentsUpdatePanel", () => {
           loading: false,
           refreshing: false,
           updatingId: null,
+          initialCategory: "devtools",
+          initialSearch: "xdebug",
           onRefresh: () => {},
           onUpdate: () => {},
           snapshot: {
@@ -76,18 +105,84 @@ describe("ComponentsUpdatePanel", () => {
               {
                 id: "mariadb",
                 name: "MariaDB Server",
-                category: "database",
+                category: "databases",
+                installed: true,
+                installed_version: "11.4.5",
+                latest_version: "11.8.1",
+                update_available: false,
+                updatable: false,
+                detail: "Bundled local SQL database server.",
+                is_service: true,
+                running: true,
+                port: 3306,
+              },
+              {
+                id: "xdebug",
+                name: "Xdebug",
+                category: "devtools",
+                installed: false,
+                installed_version: null,
+                latest_version: "3.4.2",
+                update_available: false,
+                updatable: true,
+                detail: "Step debugger DLL.",
+                requires: ["php"],
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    expect(html).toContain("Xdebug");
+    expect(html).not.toContain("MariaDB Server");
+    expect(html).toContain("Install PHP first before installing Xdebug");
+  });
+
+  it("renders running service badges, external notes, and SSE install modal with ProvisionLog + Cancel", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(ComponentsUpdateView, {
+          loading: false,
+          refreshing: false,
+          updatingId: "wp_cli",
+          activeJob: {
+            id: "wp_cli",
+            name: "WP-CLI",
+            action: "install",
+            installId: "job-sse-123",
+          },
+          jobDone: false,
+          onRefresh: () => {},
+          onUpdate: () => {},
+          onServiceAction: () => {},
+          onUninstall: () => {},
+          onCancelJob: () => {},
+          snapshot: {
+            checked_at: "2026-12-16T20:00:00Z",
+            source: "cache",
+            updates_available: 0,
+            components: [
+              {
+                id: "mariadb",
+                name: "MariaDB Server",
+                category: "databases",
                 installed: true,
                 installed_version: "11.4.5",
                 latest_version: "11.8.1",
                 update_available: true,
                 updatable: false,
                 detail: "Bundled local SQL database server.",
+                is_service: true,
+                running: true,
+                port: 3306,
               },
               {
                 id: "redis",
                 name: "Redis Cache",
-                category: "service",
+                category: "caching",
                 installed: true,
                 installed_version: "7.2.4",
                 latest_version: "8.0.0",
@@ -95,14 +190,21 @@ describe("ComponentsUpdatePanel", () => {
                 updatable: false,
                 detail: "Local Redis object & queue cache.",
                 note: "Externally managed",
+                is_service: true,
+                running: false,
               },
             ],
           },
-        })
-      )
+        }),
+      ),
     );
 
     expect(html).toContain("Installed (manual upgrade)");
     expect(html).toContain("Externally managed");
+    expect(html).toContain("Running");
+    expect(html).toContain(":3306");
+    expect(html).toContain("Stopped");
+    expect(html).toContain("Installing WP-CLI");
+    expect(html).toContain("Cancel");
   });
 });

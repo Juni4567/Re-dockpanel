@@ -119,17 +119,35 @@ export default function PhpVersionPicker({
     setError("");
     setUpdatingPatch(true);
     try {
-      const res = await api.post<{ message?: string }>(`/desktop/components/php:${selected.version}/update`, {});
-      setNotice(res?.message || `Updated PHP ${selected.version}`);
-      await load(true);
+      const res = await api.post<{ install_id?: string; message?: string }>(
+        `/desktop/modules/${encodeURIComponent(`php:${selected.version}`)}/update`,
+        {},
+      );
+      if (res?.install_id) {
+        setInstallId(res.install_id);
+      } else {
+        setNotice(res?.message || `Updated PHP ${selected.version}`);
+        await load(true);
+        setUpdatingPatch(false);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : `Failed to update PHP ${selected.version}`);
-    } finally {
       setUpdatingPatch(false);
     }
   };
 
-  const handleInstalled = async () => {
+  const handleInstalled = async (okArg?: boolean, errDetail?: string) => {
+    if (updatingPatch) {
+      setUpdatingPatch(false);
+      setInstallId(null);
+      if (okArg === false) {
+        setError(errDetail || `Failed to update PHP ${value}`);
+      } else {
+        setNotice(`Updated PHP ${value}`);
+        await load(true);
+      }
+      return;
+    }
     const fresh = await load(false);
     if (fresh === null) return;
     const now = fresh.find((x) => x.version === installing);
@@ -215,8 +233,8 @@ export default function PhpVersionPicker({
             catalogSource ? `Catalog source: ${catalogSource}` : "Supports 1-click install of any listed branch.",
             "Installed branches show their exact patch release and flag available security updates.",
           ]}
-          ctaLabel={desktop ? "All Component Updates" : undefined}
-          ctaTo={desktop ? "/system?tab=updates" : undefined}
+          ctaLabel={desktop ? "Manage all modules" : undefined}
+          ctaTo={desktop ? "/system?tab=modules" : undefined}
         />
       </div>
 
@@ -275,7 +293,8 @@ export default function PhpVersionPicker({
         <div className="mt-2">
           <ProvisionLog
             sseUrl={`/api/services/install/${installId}/log`}
-            onComplete={handleInstalled}
+            title={updatingPatch ? `Updating PHP ${value}...` : undefined}
+            onComplete={(ok, errDetail) => void handleInstalled(ok, errDetail)}
           />
         </div>
       )}

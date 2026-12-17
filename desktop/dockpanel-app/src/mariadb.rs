@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -390,11 +391,22 @@ pub fn select_mariadb_port(preferred: u16) -> u16 {
     crate::state::find_available_loopback_port().unwrap_or(3307)
 }
 
-/// Resolves the latest MariaDB LTS Windows x64 ZIP URL from mariadb.org REST API.
-pub async fn resolve_mariadb_download_url() -> Result<(String, String), String> {
+/// Returns `true` if `path` resides inside DockPanel's managed `mariadb_base_dir()`.
+pub fn is_managed_mariadb_binary(path: &Path) -> bool {
+    let base = mariadb_base_dir();
+    if let (Ok(canon_path), Ok(canon_base)) = (path.canonicalize(), base.canonicalize()) {
+        return canon_path.starts_with(&canon_base);
+    }
+    let p_str = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let b_str = base.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    !b_str.is_empty() && (p_str == b_str || p_str.starts_with(&format!("{b_str}\\")))
+}
+
+/// Resolves the latest MariaDB LTS Windows x64 ZIP URL and optional SHA-256 from mariadb.org REST API.
+pub async fn resolve_mariadb_download_info() -> Result<(String, String, Option<String>), String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
-        .user_agent("DockPanel-Desktop/2.249.0")
+        .user_agent(crate::downloads::desktop_user_agent())
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -427,11 +439,18 @@ pub async fn resolve_mariadb_download_url() -> Result<(String, String), String> 
                             .get("file_download_url")
                             .and_then(|s| s.as_str())
                             .unwrap_or("");
+                        let sha256 = f
+                            .get("checksum")
+                            .and_then(|c| c.get("sha256sum"))
+                            .or_else(|| f.get("sha256sum"))
+                            .and_then(|s| s.as_str())
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
                         if !dl.is_empty()
                             && fname.ends_with("-winx64.zip")
                             && (os.eq_ignore_ascii_case("Windows") || pkg.contains("ZIP"))
                         {
-                            return Ok((ver, dl.to_string()));
+                            return Ok((ver, dl.to_string(), sha256));
                         }
                     }
                 }
@@ -440,6 +459,12 @@ pub async fn resolve_mariadb_download_url() -> Result<(String, String), String> 
     }
 
     Err("Could not resolve official MariaDB Windows ZIP URL from downloads.mariadb.org".to_string())
+}
+
+/// Resolves the latest MariaDB LTS Windows x64 ZIP URL from mariadb.org REST API.
+pub async fn resolve_mariadb_download_url() -> Result<(String, String), String> {
+    let (ver, url, _) = resolve_mariadb_download_info().await?;
+    Ok((ver, url))
 }
 
 /// Initializes MariaDB grant tables if not yet present in `data_dir`.
@@ -476,14 +501,33 @@ pub fn ensure_data_dir_initialized(data_dir: &Path, port: u16) -> Result<(), Str
     Ok(())
 }
 
-/// Downloads & extracts portable MariaDB with live byte/percentage updates via callback.
-pub async fn install_mariadb_with_progress<F>(mut progress: F) -> Result<String, String>
+/// Downloads, verifies, stages, and swaps portable MariaDB with rollback protection.
+/// User databases live outside `bin/mariadb` in `<sites_dir>/.dockpanel-db/mariadb-data` and
+/// are never touched; if a legacy `bin/mariadb/data` folder exists, it is preserved across swaps.
+pub async fn install_mariadb_with_options<F>(
+    state_opt: Option<&crate::state::AppState>,
+    force: bool,
+    cancel_flag: Option<&AtomicBool>,
+    mut progress: F,
+) -> Result<String, String>
 where
     F: FnMut(&str, &str, Option<u8>, Option<String>),
 {
-    if find_mariadbd_binary().is_some() {
-        progress("mariadb", "Portable MariaDB is already installed", Some(100), None);
-        return Ok("MariaDB ready".to_string());
+    if let Some(existing) = find_mariadbd_binary() {
+        if !is_managed_mariadb_binary(&existing) {
+            return Err(format!(
+                "MariaDB is externally managed at {} and cannot be modified by DockPanel",
+                existing.display()
+            ));
+        }
+        if !force {
+            progress("mariadb", "Portable MariaDB is already installed", Some(100), None);
+            return Ok("MariaDB ready".to_string());
+        }
+    }
+
+    if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        return Err("Installation cancelled by user".to_string());
     }
 
     progress(
@@ -492,36 +536,51 @@ where
         Some(5),
         None,
     );
-    let (version, url) = resolve_mariadb_download_url().await?;
+    let (version, url, expected_sha256) = resolve_mariadb_download_info().await?;
+    if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        return Err("Installation cancelled by user".to_string());
+    }
 
     let dest = mariadb_base_dir();
-    crate::cleanup::preflight_disk_space(&dest, 600 * 1024 * 1024, "Portable MariaDB installation")?;
+    let dest_parent = dest
+        .parent()
+        .ok_or_else(|| format!("Invalid MariaDB directory: {}", dest.display()))?;
+    fs::create_dir_all(dest_parent)
+        .map_err(|e| format!("Failed creating MariaDB parent dir: {}", e))?;
+    crate::cleanup::preflight_disk_space(dest_parent, 600 * 1024 * 1024, "Portable MariaDB installation")?;
 
     let zip_path = crate::cleanup::canonical_download_cache_dir()
         .join(format!("mariadb-{}-winx64.zip", version));
 
     let label_prefix = format!("Downloading MariaDB {} (open-source)", version);
-    if !zip_path.is_file()
-        || fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0) < 20_000_000
-    {
-        if let Err(e) = crate::downloads::download_with_progress(&url, &zip_path, 300, |p| {
-            let pct = p.percent.unwrap_or(0);
-            let txt = match p.total_bytes {
-                Some(tot) => format!(
-                    "{}: {} / {} ({}%)",
-                    label_prefix,
-                    crate::downloads::format_mb(p.downloaded_bytes),
-                    crate::downloads::format_mb(tot),
-                    pct
-                ),
-                None => format!(
-                    "{}: {} downloaded",
-                    label_prefix,
-                    crate::downloads::format_mb(p.downloaded_bytes)
-                ),
-            };
-            progress("mariadb_download", &txt, p.percent, None);
-        })
+    let use_cached = !force
+        && zip_path.is_file()
+        && fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0) >= 20_000_000;
+    if !use_cached {
+        if let Err(e) = crate::downloads::download_with_progress_cancellable(
+            &url,
+            &zip_path,
+            300,
+            cancel_flag,
+            |p| {
+                let pct = p.percent.unwrap_or(0);
+                let txt = match p.total_bytes {
+                    Some(tot) => format!(
+                        "{}: {} / {} ({}%)",
+                        label_prefix,
+                        crate::downloads::format_mb(p.downloaded_bytes),
+                        crate::downloads::format_mb(tot),
+                        pct
+                    ),
+                    None => format!(
+                        "{}: {} downloaded",
+                        label_prefix,
+                        crate::downloads::format_mb(p.downloaded_bytes)
+                    ),
+                };
+                progress("mariadb_download", &txt, p.percent, None);
+            },
+        )
         .await
         {
             let _ = fs::remove_file(&zip_path);
@@ -536,37 +595,121 @@ where
         );
     }
 
+    if let Some(ref expected) = expected_sha256 {
+        progress(
+            "mariadb_verify",
+            "Verifying MariaDB archive SHA-256 checksum...",
+            Some(75),
+            None,
+        );
+        let zc = zip_path.clone();
+        let exp = expected.clone();
+        let verify_res = tokio::task::spawn_blocking(move || crate::downloads::verify_file_sha256(&zc, &exp))
+            .await
+            .map_err(|e| format!("Checksum task failed: {e}"))?;
+        if let Err(e) = verify_res {
+            let _ = fs::remove_file(&zip_path);
+            return Err(e);
+        }
+    }
+
+    if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        let _ = fs::remove_file(&zip_path);
+        return Err("Installation cancelled by user".to_string());
+    }
+
     progress(
         "mariadb_extract",
-        "Extracting & slimming MariaDB runtime binaries...",
+        "Extracting, slimming & verifying MariaDB runtime in staging...",
         Some(80),
         None,
     );
 
-    fs::create_dir_all(&dest).map_err(|e| format!("Failed creating MariaDB dir: {}", e))?;
+    let staging = crate::component_updates::sibling_with_suffix(&dest, ".staging")?;
+    if staging.exists() {
+        fs::remove_dir_all(&staging)
+            .map_err(|e| format!("Failed clearing stale staging dir {}: {}", staging.display(), e))?;
+    }
+
     let zip_clone = zip_path.clone();
-    let dest_clone = dest.clone();
-    let extract_res = tokio::task::spawn_blocking(move || {
-        crate::files::unzip_to_dir_native(&zip_clone, &dest_clone).map(|_| ())
+    let staging_clone = staging.clone();
+    let stage_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        crate::files::unzip_to_dir_native(&zip_clone, &staging_clone)?;
+        let _ = slim_mariadb_installation(&staging_clone);
+        let daemon = find_exe_in_tree(&staging_clone, &["mariadbd.exe", "mysqld.exe"])
+            .ok_or_else(|| "mariadbd.exe was not found in extracted archive".to_string())?;
+        crate::component_updates::verify_executable_exits_zero(
+            &daemon,
+            &["--version"],
+            "mariadbd.exe",
+        )?;
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?;
-    if let Err(e) = extract_res {
-        let _ = fs::remove_file(&zip_path);
+    let _ = fs::remove_file(&zip_path);
+    if let Err(e) = stage_res {
+        let _ = fs::remove_dir_all(&staging);
         return Err(e);
     }
 
-    // Delete the ~90 MB ZIP archive immediately after successful extraction and strip test/dev bloat
-    let _ = fs::remove_file(&zip_path);
-    let _ = slim_mariadb_installation(&dest);
+    // Stop running MariaDB daemon cleanly before atomic directory swap
+    let was_running = if let Some(state) = state_opt {
+        let running = state.get_mariadb_port().is_some();
+        if running {
+            progress("mariadb_swap", "Stopping MariaDB daemon for safe upgrade...", Some(90), None);
+            let st_cl = state.clone();
+            let _ = tokio::task::spawn_blocking(move || st_cl.stop_mariadb()).await;
+        }
+        running
+    } else {
+        false
+    };
+
+    // Preserve any legacy `data/` directory inside `bin/mariadb` just in case
+    let legacy_inner_data = dest.join("data");
+    if legacy_inner_data.is_dir() && !staging.join("data").exists() {
+        let _ = copy_dir_recursive_verified(&legacy_inner_data, &staging.join("data"));
+    }
+
+    let swap_res = crate::component_updates::swap_dir_with_rollback(&dest, &staging);
+    if swap_res.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+        if was_running {
+            if let Some(state) = state_opt {
+                let st_cl = state.clone();
+                let _ = tokio::task::spawn_blocking(move || st_cl.start_mariadb()).await;
+            }
+        }
+        swap_res?;
+    }
+
+    if was_running {
+        if let Some(state) = state_opt {
+            progress("mariadb_start", "Restarting MariaDB daemon...", Some(96), None);
+            let st_cl = state.clone();
+            let _ = tokio::task::spawn_blocking(move || st_cl.start_mariadb())
+                .await
+                .map_err(|e| format!("MariaDB updated, but failed to restart: {e}"))?
+                .map_err(|e| format!("MariaDB updated, but failed to restart: {e}"))?;
+        }
+    }
 
     progress(
         "mariadb_extract",
-        &format!("MariaDB {} extracted and initialized", version),
+        &format!("MariaDB {} extracted and verified", version),
         Some(100),
         None,
     );
     Ok(version)
+}
+
+/// Downloads & extracts portable MariaDB with live byte/percentage updates via callback.
+pub async fn install_mariadb_with_progress<F>(progress: F) -> Result<String, String>
+where
+    F: FnMut(&str, &str, Option<u8>, Option<String>),
+{
+    install_mariadb_with_options(None, false, None, progress).await
 }
 
 /// Strips non-runtime test suites, C headers, static `.lib` archives, debug `.pdb` files, and

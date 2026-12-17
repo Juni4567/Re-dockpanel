@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,6 +84,29 @@ pub fn select_redis_windows_asset(assets: &[(String, String)]) -> Option<(String
     all.first().map(|entry| (*entry).clone())
 }
 
+/// Selects the matching `.sha256` release asset for `zip_name` if published by `redis-windows`.
+pub fn select_redis_checksum_asset(
+    assets: &[(String, String)],
+    zip_name: &str,
+) -> Option<(String, String)> {
+    let expected = format!("{zip_name}.sha256").to_ascii_lowercase();
+    if let Some(exact) = assets
+        .iter()
+        .find(|(name, _)| name.to_ascii_lowercase() == expected)
+    {
+        return Some(exact.clone());
+    }
+    assets
+        .iter()
+        .find(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".sha256")
+                && lower.contains("msys2")
+                && (lower.contains("x64") || lower.contains("amd64"))
+        })
+        .cloned()
+}
+
 fn normalize_components(path: &Path) -> Option<Vec<String>> {
     let mut out = Vec::new();
     for comp in path.components() {
@@ -126,10 +150,10 @@ pub fn is_managed_redis_binary(path: &Path) -> bool {
     !b_comps.is_empty() && p_comps.len() >= b_comps.len() && p_comps[..b_comps.len()] == b_comps[..]
 }
 
-async fn fetch_latest_redis_windows_zip_url() -> Result<String, String> {
+async fn fetch_latest_redis_windows_release() -> Result<(String, String, Option<String>), String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent(format!("DockPanel-Desktop/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(crate::downloads::desktop_user_agent())
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -169,11 +193,11 @@ async fn fetch_latest_redis_windows_zip_url() -> Result<String, String> {
         })
         .unwrap_or_default();
 
-    select_redis_windows_asset(&assets)
-        .map(|(_, url)| url)
-        .ok_or_else(|| {
-            "No standalone msys2 .zip asset found in latest redis-windows release".to_string()
-        })
+    let (zip_name, zip_url) = select_redis_windows_asset(&assets).ok_or_else(|| {
+        "No standalone msys2 .zip asset found in latest redis-windows release".to_string()
+    })?;
+    let sha_url = select_redis_checksum_asset(&assets, &zip_name).map(|(_, u)| u);
+    Ok((zip_name, zip_url, sha_url))
 }
 
 /// Flattens a single nested top-level directory inside `dir` (so `redis-server.exe` and
@@ -210,7 +234,18 @@ pub fn flatten_single_top_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-async fn download_and_stage_redis(force: bool) -> Result<PathBuf, String> {
+async fn download_and_stage_redis_cancellable<F>(
+    force: bool,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(&str, &str, Option<u8>),
+{
+    if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        return Err("Installation cancelled by user".to_string());
+    }
+
     let dest = redis_base_dir();
     let parent = dest
         .parent()
@@ -219,13 +254,14 @@ async fn download_and_stage_redis(force: bool) -> Result<PathBuf, String> {
         .map_err(|e| format!("Failed creating Redis parent dir {}: {e}", parent.display()))?;
     crate::cleanup::preflight_disk_space(parent, 50 * 1024 * 1024, "Portable Redis installation")?;
 
-    let download_url = match fetch_latest_redis_windows_zip_url().await {
-        Ok(url) => url,
+    on_progress("resolve", "Resolving latest portable Redis Windows build...", Some(5));
+    let (zip_name, download_url, checksum_url) = match fetch_latest_redis_windows_release().await {
+        Ok(res) => res,
         Err(e) => {
             if force {
                 return Err(e);
             }
-            PORTABLE_REDIS_ZIP_URL.to_string()
+            ("Redis-x64-5.0.14.1.zip".to_string(), PORTABLE_REDIS_ZIP_URL.to_string(), None)
         }
     };
 
@@ -236,12 +272,79 @@ async fn download_and_stage_redis(force: bool) -> Result<PathBuf, String> {
     }
 
     let zip_path = crate::cleanup::canonical_download_cache_dir().join("dockpanel-redis-win64.zip");
-    if let Err(e) = crate::downloads::download_with_progress(&download_url, &zip_path, 120, |_| {}).await
+    if let Err(e) = crate::downloads::download_with_progress_cancellable(
+        &download_url,
+        &zip_path,
+        120,
+        cancel_flag,
+        |p| {
+            let pct = p.percent.map(|v| ((v as u16 * 80) / 100).max(5) as u8);
+            let txt = match p.total_bytes.filter(|t| *t > 0) {
+                Some(tot) => format!(
+                    "Downloading Redis: {} / {} ({}%)",
+                    crate::downloads::format_mb(p.downloaded_bytes),
+                    crate::downloads::format_mb(tot),
+                    p.percent.unwrap_or(0)
+                ),
+                None => format!(
+                    "Downloading Redis: {} downloaded",
+                    crate::downloads::format_mb(p.downloaded_bytes)
+                ),
+            };
+            on_progress("download", &txt, pct);
+        },
+    )
+    .await
     {
         let _ = std::fs::remove_file(&zip_path);
         return Err(format!("Failed downloading portable Redis: {e}"));
     }
 
+    if let Some(sha_url) = checksum_url {
+        on_progress("verify", "Verifying Redis SHA-256 checksum...", Some(85));
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent(crate::downloads::desktop_user_agent())
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let resp = client.get(&sha_url).send().await.map_err(|e| {
+            let _ = std::fs::remove_file(&zip_path);
+            format!("Failed downloading Redis checksum asset: {e}")
+        })?;
+        if !resp.status().is_success() {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err(format!(
+                "Failed fetching Redis checksum asset: HTTP {}",
+                resp.status()
+            ));
+        }
+        let sha_txt = resp.text().await.map_err(|e| {
+            let _ = std::fs::remove_file(&zip_path);
+            format!("Failed reading Redis checksum asset: {e}")
+        })?;
+        let expected_sha = crate::downloads::parse_checksum_manifest(&sha_txt, &zip_name)
+            .ok_or_else(|| {
+                let _ = std::fs::remove_file(&zip_path);
+                format!("Could not parse SHA-256 digest from Redis checksum file for {zip_name}")
+            })?;
+        let zc = zip_path.clone();
+        let verify_res = tokio::task::spawn_blocking(move || {
+            crate::downloads::verify_file_sha256(&zc, &expected_sha)
+        })
+        .await
+        .map_err(|e| format!("Redis checksum verification failed: {e}"))?;
+        if let Err(e) = verify_res {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err(e);
+        }
+    }
+
+    if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
+        let _ = std::fs::remove_file(&zip_path);
+        return Err("Installation cancelled by user".to_string());
+    }
+
+    on_progress("install", "Extracting and verifying Redis runtime...", Some(92));
     let zc = zip_path.clone();
     let sc = staging.clone();
     let prepare_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
@@ -274,8 +377,17 @@ async fn download_and_stage_redis(force: bool) -> Result<PathBuf, String> {
 }
 
 /// Installs or updates DockPanel's managed Redis runtime from `redis-windows/redis-windows`,
-/// staging and verifying the new binary before atomically swapping `redis_base_dir()`.
-pub async fn install_or_update_redis(state: &Arc<AppState>, force: bool) -> Result<PathBuf, String> {
+/// staging and verifying the new binary (including `.sha256` verification when published) before
+/// atomically swapping `redis_base_dir()`.
+pub async fn install_or_update_redis_with_progress<F>(
+    state: &Arc<AppState>,
+    force: bool,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(&str, &str, Option<u8>),
+{
     if let Some(existing) = find_redis_binary() {
         if !is_managed_redis_binary(&existing) {
             return Err(format!(
@@ -288,7 +400,7 @@ pub async fn install_or_update_redis(state: &Arc<AppState>, force: bool) -> Resu
         }
     }
 
-    let staging = download_and_stage_redis(force).await?;
+    let staging = download_and_stage_redis_cancellable(force, cancel_flag, &mut on_progress).await?;
     let dest = redis_base_dir();
     let was_running = get_redis_port(state).is_some();
     if was_running {
@@ -313,13 +425,19 @@ pub async fn install_or_update_redis(state: &Arc<AppState>, force: bool) -> Resu
     find_redis_binary().ok_or_else(|| "redis-server.exe was not found after installation".to_string())
 }
 
+/// Installs or updates DockPanel's managed Redis runtime from `redis-windows/redis-windows`,
+/// staging and verifying the new binary before atomically swapping `redis_base_dir()`.
+pub async fn install_or_update_redis(state: &Arc<AppState>, force: bool) -> Result<PathBuf, String> {
+    install_or_update_redis_with_progress(state, force, None, |_, _, _| {}).await
+}
+
 /// Downloads & extracts a portable Windows Redis binary on demand,
 /// deleting the installer ZIP immediately after extraction.
 pub async fn ensure_redis_installed() -> Result<PathBuf, String> {
     if let Some(existing) = find_redis_binary() {
         return Ok(existing);
     }
-    let staging = download_and_stage_redis(false).await?;
+    let staging = download_and_stage_redis_cancellable(false, None, |_, _, _| {}).await?;
     let dest = redis_base_dir();
     if let Err(e) = crate::component_updates::swap_dir_with_rollback(&dest, &staging) {
         let _ = std::fs::remove_dir_all(&staging);

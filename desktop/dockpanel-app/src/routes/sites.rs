@@ -1513,8 +1513,33 @@ pub(crate) async fn desktop_component_update_apply_handler(
     State(state): State<Arc<AppState>>,
     Path(component_id): Path<String>,
 ) -> Response {
-    match crate::component_updates::update_component(&state, &component_id).await {
+    if !crate::component_updates::is_supported_module_id(&component_id) {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            format!("Unsupported component id: {component_id}"),
+        );
+    }
+    if !crate::component_updates::missing_module_dependencies(&component_id).is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Install PHP first");
+    }
+    let op_id = format!("sync-{}", uuid::Uuid::new_v4());
+    let (guard, cancel_flag) = match state.try_acquire_module_install(&component_id, &op_id) {
+        Ok(acquired) => acquired,
+        Err(msg) => return json_err(StatusCode::CONFLICT, msg),
+    };
+    let res = crate::component_updates::install_or_update_module_with_progress(
+        &state,
+        &component_id,
+        true,
+        Some(&cancel_flag),
+        |_, _, _, _| {},
+    )
+    .await;
+    drop(guard);
+
+    match res {
         Ok(msg) => {
+            let _ = state.sync_agent_exposure();
             state.record_event(
                 "component_update",
                 "system",
@@ -1791,6 +1816,12 @@ pub(crate) async fn php_install_handler(
     };
 
     let install_id = uuid::Uuid::new_v4().to_string();
+    let module_key = format!("php:{}", version);
+    let (guard, cancel_flag) = match state.try_acquire_module_install(&module_key, &install_id) {
+        Ok(acquired) => acquired,
+        Err(msg) => return json_err(StatusCode::CONFLICT, msg),
+    };
+
     state.push_php_install_step(
         &install_id,
         serde_json::json!({
@@ -1806,6 +1837,7 @@ pub(crate) async fn php_install_handler(
     let bg_ver = version.clone();
 
     tokio::spawn(async move {
+        let _guard = guard;
         if let Some(existing) = state::find_php_binary_exact(&bg_ver) {
             bg_state.push_php_install_step(
                 &bg_id,
@@ -1848,7 +1880,15 @@ pub(crate) async fn php_install_handler(
             false,
         );
 
-        match frameworks::ensure_php_version_installed(&bg_ver, |_, _, _, _| {}).await {
+        match frameworks::ensure_php_version_installed_cancellable(
+            &bg_ver,
+            Some(&cancel_flag),
+            |_, lbl, st, pct| {
+                bg_state.push_install_progress(&bg_id, "download", lbl, st, pct, None, false);
+            },
+        )
+        .await
+        {
             Ok(exe_path) => {
                 let exe_out = exe_path.to_string_lossy().to_string();
                 let _ = bg_state.sync_agent_exposure();

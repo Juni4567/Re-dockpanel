@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use crate::router::RouterConfig;
 
@@ -112,6 +113,66 @@ pub struct PhpInstallJob {
     pub steps: Vec<serde_json::Value>,
     pub done: bool,
     pub updated_at: Option<std::time::Instant>,
+}
+
+/// RAII guard that holds an exclusive per-module install/update/uninstall lock
+/// and cleans up the active set and cancel flag on drop.
+pub struct ModuleInstallGuard {
+    module_id: String,
+    install_id: String,
+    active_module_installs: Arc<Mutex<HashSet<String>>>,
+    install_cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+}
+
+impl ModuleInstallGuard {
+    pub fn try_acquire(
+        active_module_installs: Arc<Mutex<HashSet<String>>>,
+        install_cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+        module_id: &str,
+        install_id: &str,
+    ) -> Result<(Self, Arc<AtomicBool>), String> {
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut active = active_module_installs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !active.insert(module_id.to_string()) {
+                return Err(format!("Operation already in progress for {}", module_id));
+            }
+        }
+        {
+            let mut flags = install_cancel_flags
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            flags.insert(install_id.to_string(), cancel_flag.clone());
+        }
+        Ok((
+            Self {
+                module_id: module_id.to_string(),
+                install_id: install_id.to_string(),
+                active_module_installs,
+                install_cancel_flags,
+            },
+            cancel_flag,
+        ))
+    }
+}
+
+impl Drop for ModuleInstallGuard {
+    fn drop(&mut self) {
+        let mut active = self
+            .active_module_installs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        active.remove(&self.module_id);
+        drop(active);
+
+        let mut flags = self
+            .install_cancel_flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        flags.remove(&self.install_id);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -289,6 +350,8 @@ pub struct AppState {
     pub adminer_worker: Arc<Mutex<Option<crate::adminer::AdminerWorker>>>,
     pub mariadb_process: Arc<Mutex<Option<(std::process::Child, u16)>>>,
     pub php_installs: Arc<Mutex<HashMap<String, PhpInstallJob>>>,
+    pub active_module_installs: Arc<Mutex<HashSet<String>>>,
+    pub install_cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     pub install_progress_notify: Arc<tokio::sync::Notify>,
     pub notifications: Arc<Mutex<Vec<LocalNotification>>>,
     pub activity_log: Arc<Mutex<Vec<LocalActivity>>>,
@@ -1030,6 +1093,8 @@ impl AppState {
             adminer_worker: Arc::new(Mutex::new(None)),
             mariadb_process: Arc::new(Mutex::new(None)),
             php_installs: Arc::new(Mutex::new(HashMap::new())),
+            active_module_installs: Arc::new(Mutex::new(HashSet::new())),
+            install_cancel_flags: Arc::new(Mutex::new(HashMap::new())),
             install_progress_notify: Arc::new(tokio::sync::Notify::new()),
             notifications: Arc::new(Mutex::new(Vec::new())),
             activity_log: Arc::new(Mutex::new(Vec::new())),
@@ -1461,6 +1526,44 @@ impl AppState {
             job.updated_at = Some(std::time::Instant::now());
         }
         self.install_progress_notify.notify_waiters();
+    }
+
+    pub fn try_acquire_module_install(
+        &self,
+        module_id: &str,
+        install_id: &str,
+    ) -> Result<(ModuleInstallGuard, Arc<AtomicBool>), String> {
+        ModuleInstallGuard::try_acquire(
+            self.active_module_installs.clone(),
+            self.install_cancel_flags.clone(),
+            module_id,
+            install_id,
+        )
+    }
+
+    /// Signals cancellation for an active install job.
+    /// Returns `Some(true)` if an active flag was tripped, `Some(false)` if the job already completed,
+    /// or `None` if `install_id` is unknown.
+    pub fn cancel_module_install(&self, install_id: &str) -> Option<bool> {
+        let flag = {
+            let flags = self
+                .install_cancel_flags
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            flags.get(install_id).cloned()
+        };
+        if let Some(f) = flag {
+            f.store(true, Ordering::SeqCst);
+            return Some(true);
+        }
+        let known_done = {
+            let jobs = self
+                .php_installs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            jobs.get(install_id).map(|j| j.done)
+        };
+        known_done.map(|_| false)
     }
 
     pub fn push_install_progress(
@@ -4942,6 +5045,35 @@ return false;
         let mdb_port = self.get_mariadb_port();
         let (client_bin, dump_bin) = crate::mariadb::find_mariadb_client_binaries();
 
+        let mut tools = BTreeMap::new();
+        if let Some(comp) = crate::frameworks::find_composer_binary().filter(|p| p.is_file()) {
+            tools.insert("composer".to_string(), comp.to_string_lossy().to_string());
+        }
+        if let Some(wp) = dockpanel_php_dir().map(|d| d.join("wp-cli.phar")).filter(|p| p.is_file()) {
+            tools.insert("wp".to_string(), wp.to_string_lossy().to_string());
+        }
+        if let Some(redis_srv) = crate::redis_service::find_redis_binary().filter(|p| p.is_file()) {
+            tools.insert("redis-server".to_string(), redis_srv.to_string_lossy().to_string());
+            let cli_cand = crate::redis_service::redis_base_dir().join("redis-cli.exe");
+            let cli = if cli_cand.is_file() {
+                Some(cli_cand)
+            } else {
+                redis_srv
+                    .parent()
+                    .map(|d| d.join("redis-cli.exe"))
+                    .filter(|p| p.is_file())
+            };
+            if let Some(cli_bin) = cli {
+                tools.insert("redis-cli".to_string(), cli_bin.to_string_lossy().to_string());
+            }
+        }
+        if let Some(cf) = crate::tunnels::find_cloudflared_binary().filter(|p| p.is_file()) {
+            tools.insert("cloudflared".to_string(), cf.to_string_lossy().to_string());
+        }
+        if let Some(mk) = crate::ssl::find_mkcert_binary().filter(|p| p.is_file()) {
+            tools.insert("mkcert".to_string(), mk.to_string_lossy().to_string());
+        }
+
         let active_port = self.get_router_config().active_port;
         let ssl_port = self.get_ssl_port();
         let sites_list = self.list_sites();
@@ -4983,6 +5115,7 @@ return false;
                 dump_bin: dump_bin.map(|p| p.to_string_lossy().to_string()),
                 data_dir: self.get_mariadb_data_dir().to_string_lossy().to_string(),
             },
+            tools,
             sites,
         }
     }
@@ -5566,6 +5699,42 @@ mod tests {
         let persisted = fs::read_to_string(temp_dir.join("config").join("sites.json")).unwrap();
         assert!(persisted.contains("dp_appdb"));
         assert!(!persisted.contains("supersecret123456"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_module_install_guard_prevents_concurrent_and_releases_on_drop() {
+        let temp_dir = std::env::temp_dir().join(format!("dockpanel_mod_guard_{}", uuid::Uuid::new_v4()));
+        let state = AppState::new_with_dirs(temp_dir.join("config"), temp_dir.join("sites"));
+
+        {
+            let (guard, cancel_flag) = state
+                .try_acquire_module_install("php:8.4", "job-1")
+                .expect("first lock acquisition should succeed");
+            assert!(!cancel_flag.load(Ordering::SeqCst));
+
+            // Concurrent acquisition for the same module must fail
+            let dup = state.try_acquire_module_install("php:8.4", "job-2");
+            assert!(dup.is_err());
+            assert!(dup.err().unwrap().contains("already in progress"));
+
+            // Different module ID can run concurrently
+            let (_other_guard, _) = state
+                .try_acquire_module_install("redis", "job-3")
+                .expect("different module should acquire cleanly");
+
+            // Cancelling job-1 flips its AtomicBool
+            assert_eq!(state.cancel_module_install("job-1"), Some(true));
+            assert!(cancel_flag.load(Ordering::SeqCst));
+            drop(guard);
+        }
+
+        // After drop, lock and cancel flag are released so re-acquisition succeeds
+        assert_eq!(state.cancel_module_install("job-1"), None);
+        let (_reacquired, _) = state
+            .try_acquire_module_install("php:8.4", "job-4")
+            .expect("lock should be released on Drop");
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

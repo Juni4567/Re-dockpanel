@@ -2203,6 +2203,39 @@ fn main() {
             }
             "mariadb" | "mysql" => exec_mariadb_client(&manifest, false, rest, false),
             "mariadb-dump" | "mysqldump" => exec_mariadb_client(&manifest, true, rest, false),
+            "composer" | "wp" => {
+                let phar = manifest
+                    .tools
+                    .get(role.as_str())
+                    .filter(|s| Path::new(s.as_str()).is_file())
+                    .ok_or_else(|| {
+                        CliError::not_found(format!(
+                            "{} is not installed. Install it from DockPanel Desktop -> System -> Modules.",
+                            role
+                        ))
+                    })?;
+                let mut php_args = Vec::with_capacity(rest.len() + 1);
+                php_args.push(phar.clone());
+                php_args.extend(rest.iter().cloned());
+                exec_php(&manifest, None, &php_args, cwd.as_deref(), false)
+            }
+            "redis-cli" | "redis-server" | "cloudflared" | "mkcert" => {
+                let bin = manifest
+                    .tools
+                    .get(role.as_str())
+                    .filter(|s| Path::new(s.as_str()).is_file())
+                    .ok_or_else(|| {
+                        CliError::not_found(format!(
+                            "{} is not installed. Install it from DockPanel Desktop -> System -> Modules.",
+                            role
+                        ))
+                    })?;
+                Ok((
+                    String::new(),
+                    String::new(),
+                    spawn_inherit_and_exit(bin, rest, cwd.as_deref()),
+                ))
+            }
             _ => Err(CliError::usage(format!("Unsupported shim role '{}'", role))),
         };
         match res {
@@ -2677,6 +2710,7 @@ mod tests {
                 dump_bin: Some(r"C:\DockPanel\bin\mariadb\11.4\bin\mariadb-dump.exe".to_string()),
                 data_dir: r"C:\DockPanel\mariadb-data".to_string(),
             },
+            tools: BTreeMap::new(),
             sites: vec![SiteRuntimeEntry {
                 id: "s1".to_string(),
                 domain: "demo.local".to_string(),

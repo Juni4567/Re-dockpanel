@@ -32,6 +32,17 @@ pub fn cloudflared_binary_path() -> PathBuf {
     tools_bin_dir().join("cloudflared.exe")
 }
 
+/// Returns `true` if `path` is the DockPanel-managed `cloudflared.exe` inside `tools_bin_dir()`.
+pub fn is_managed_cloudflared_binary(path: &Path) -> bool {
+    let managed = cloudflared_binary_path();
+    if let (Ok(a), Ok(b)) = (path.canonicalize(), managed.canonicalize()) {
+        return a == b;
+    }
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .eq_ignore_ascii_case(&managed.to_string_lossy().replace('/', "\\"))
+}
+
 pub fn find_cloudflared_binary() -> Option<PathBuf> {
     let managed = cloudflared_binary_path();
     if managed.is_file() {
