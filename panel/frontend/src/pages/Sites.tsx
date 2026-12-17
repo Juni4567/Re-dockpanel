@@ -1010,7 +1010,7 @@ export default function Sites() {
           <p className="page-header-subtitle">Manage your websites and applications</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {isAdmin && filteredSites.length > 0 && (
+          {isAdmin && (
             <label className="flex items-center gap-2 text-sm text-dark-200 select-none cursor-pointer">
               <input
                 type="checkbox"

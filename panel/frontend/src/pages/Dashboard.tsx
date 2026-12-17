@@ -269,6 +269,16 @@ function tempColor(temp: number): string {
   return "text-danger-400";
 }
 
+export function formatOnboardingHeading(branding: {
+  panelName?: string;
+  hideBranding?: boolean;
+}): string {
+  if (branding.hideBranding) return "Welcome";
+  const trimmed = (branding.panelName ?? "").trim();
+  if (!trimmed || trimmed === "DockPanel") return "Welcome to Re-DockPanel";
+  return `Welcome to ${trimmed}`;
+}
+
 export default function Dashboard() {
   // Which machine this page is describing. Every REST read below carries the
   // selection in `X-Server-Id` (attached by the fetch wrapper in `api.ts`); the
@@ -286,7 +296,6 @@ export default function Dashboard() {
   // way on #51, twice, by an operator who was testing a client account.
   const { user } = useAuth();
   const branding = useBranding();
-  const brandName = branding.hideBranding ? "" : branding.panelName;
   const isAdmin = user?.role === "admin";
   const desktop = isDesktopApp();
 
@@ -1235,7 +1244,7 @@ export default function Dashboard() {
           <div className="mb-6 bg-dark-800 border border-dark-500 rounded-lg p-5 animate-fade-up">
             <div className="flex items-center justify-between mb-1">
               <h3 className="text-sm font-bold text-dark-50 typewriter inline-block">
-                {`Welcome to ${brandName || "Re-DockPanel"}`}
+                {formatOnboardingHeading(branding)}
               </h3>
               <div className="flex items-center gap-3">
                 <button onClick={toggleCollapse} className="text-dark-300 hover:text-dark-200 text-xs shrink-0">Collapse</button>

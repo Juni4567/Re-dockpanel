@@ -68,8 +68,15 @@ describe("Desktop onboarding & Sites ergonomics", () => {
     expect(sitesSrc).toContain("Scan Local Folders");
     expect(sitesSrc).not.toContain("Scan Default Websites Directory");
 
-    // "All sites" bulk checkbox guarded behind filteredSites.length
-    expect(sitesSrc).toMatch(/isAdmin\s*&&\s*filteredSites\.length\s*>\s*0[\s\S]{0,600}All sites/);
+    // "All sites" admin scope toggle must NOT be gated on filteredSites.length
+    const allSitesStart = sitesSrc.indexOf("{isAdmin && (");
+    const allSitesEnd = sitesSrc.indexOf("</label>", allSitesStart);
+    expect(allSitesStart).toBeGreaterThan(-1);
+    const allSitesBlock = sitesSrc.slice(allSitesStart, allSitesEnd);
+    expect(allSitesBlock).toContain("checked={allSites}");
+    expect(allSitesBlock).toContain("All sites");
+    expect(allSitesBlock).not.toContain("filteredSites.length");
+    expect(sitesSrc).not.toMatch(/filteredSites\.length[\s\S]{0,600}checked=\{allSites\}/);
 
     // Desktop-guarded empty state and runtime hint copy
     expect(sitesSrc).toMatch(/isDesktopApp\(\)\s*\?\s*"Local PHP runtime/);
@@ -102,5 +109,22 @@ describe("Desktop onboarding & Sites ergonomics", () => {
     expect(openHtml).toContain('aria-modal="true"');
     expect(openHtml).toContain("Create Site");
     expect(openHtml).toContain("Site Domain Input");
+  });
+
+  it("formats Dashboard onboarding heading with Re-DockPanel fallback and hideBranding suppression", async () => {
+    const { formatOnboardingHeading } = await import("../pages/Dashboard");
+
+    expect(formatOnboardingHeading({ panelName: "DockPanel", hideBranding: false })).toBe(
+      "Welcome to Re-DockPanel"
+    );
+    expect(formatOnboardingHeading({ panelName: "", hideBranding: false })).toBe(
+      "Welcome to Re-DockPanel"
+    );
+    expect(formatOnboardingHeading({ panelName: "AcmeHost", hideBranding: false })).toBe(
+      "Welcome to AcmeHost"
+    );
+    expect(formatOnboardingHeading({ panelName: "DockPanel", hideBranding: true })).toBe(
+      "Welcome"
+    );
   });
 });
