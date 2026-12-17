@@ -191,7 +191,7 @@ function FieldDiffTable({ fields }: { fields: FieldDiff[] }) {
               <td className="px-2 py-1 font-mono text-dark-300">
                 {f.field}
                 {f.sensitive && (
-                  <span className="text-dark-600 ml-1" title="secret — compared by presence only">🔒</span>
+                  <span className="text-dark-400 ml-1" title="secret — compared by presence only">🔒</span>
                 )}
               </td>
               <td className="px-2 py-1 text-dark-400 break-all">{fmtDriftVal(f.reference)}</td>
@@ -1407,7 +1407,7 @@ export default function Telemetry() {
                                     <div className="mb-1">
                                       <span className="text-dark-400">Missing here: </span>
                                       {sv.only_reference.map(id => (
-                                        <span key={id} className="inline-block bg-warn-500/10 text-warn-500 rounded px-1.5 py-0.5 mr-1 mb-1 font-mono break-all">
+                                        <span key={id} className="inline-block bg-warn-500/10 text-warn-400 rounded px-1.5 py-0.5 mr-1 mb-1 font-mono break-all">
                                           {id}
                                         </span>
                                       ))}
@@ -1417,7 +1417,7 @@ export default function Telemetry() {
                                     <div className="mb-1">
                                       <span className="text-dark-400">Only here: </span>
                                       {sv.only_here.map(id => (
-                                        <span key={id} className="inline-block bg-accent-500/10 text-accent-500 rounded px-1.5 py-0.5 mr-1 mb-1 font-mono break-all">
+                                        <span key={id} className="inline-block bg-accent-500/10 text-accent-400 rounded px-1.5 py-0.5 mr-1 mb-1 font-mono break-all">
                                           {id}
                                         </span>
                                       ))}
@@ -1510,7 +1510,7 @@ export default function Telemetry() {
           </div>
         )}
         {updateState?.state === "rolled_back" && (
-          <div className="text-sm text-warn-500">
+          <div className="text-sm text-warn-400">
             Health check failed; rolled back to v{updateState.attempted_version
               ? config.current_version
               : "previous"}
@@ -1553,7 +1553,7 @@ export default function Telemetry() {
                 <label htmlFor="dp-telemetry-2" className="text-xs text-dark-400 mb-1 block">Endpoint URL (HTTPS required)</label>
                 <input id="dp-telemetry-2" type="url" value={endpoint} onChange={e => setEndpoint(e.target.value)}
                   placeholder="https://telemetry.example.com/collect"
-                  className="w-full bg-dark-900 border border-dark-600 rounded-lg px-3 py-2 text-sm text-dark-200 placeholder:text-dark-500 focus:outline-none focus:border-rust-500" />
+                  className="w-full bg-dark-900 border border-dark-600 rounded-lg px-3 py-2 text-sm text-dark-200 placeholder:text-dark-400 focus:outline-none focus:border-rust-500" />
               </div>
 
               <div className="flex items-center gap-2">

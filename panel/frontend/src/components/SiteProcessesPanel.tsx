@@ -186,14 +186,14 @@ export default function SiteProcessesPanel({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Worker name (e.g. Queue Worker)"
-            className="w-48 bg-dark-900 border border-dark-600 rounded-lg px-3 py-1.5 text-xs text-dark-100 placeholder-dark-500 focus:outline-none focus:border-rust-500"
+            className="w-48 bg-dark-900 border border-dark-600 rounded-lg px-3 py-1.5 text-xs text-dark-100 placeholder-dark-400 focus:outline-none focus:border-rust-500"
           />
           <input
             type="text"
             value={command}
             onChange={(e) => setCommand(e.target.value)}
             placeholder="php artisan queue:work --tries=3"
-            className="flex-1 min-w-[220px] bg-dark-900 border border-dark-600 rounded-lg px-3 py-1.5 text-xs font-mono text-dark-100 placeholder-dark-500 focus:outline-none focus:border-rust-500"
+            className="flex-1 min-w-[220px] bg-dark-900 border border-dark-600 rounded-lg px-3 py-1.5 text-xs font-mono text-dark-100 placeholder-dark-400 focus:outline-none focus:border-rust-500"
           />
           <button
             type="submit"
@@ -220,7 +220,7 @@ export default function SiteProcessesPanel({
                         <span
                           className={`w-2 h-2 rounded-full ${
                             isRunning
-                              ? "bg-emerald-400 animate-pulse"
+                              ? "bg-rust-400 animate-pulse"
                               : p.status === "crashed"
                               ? "bg-danger-400"
                               : "bg-dark-500"
@@ -242,7 +242,7 @@ export default function SiteProcessesPanel({
                         className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
                           isRunning
                             ? "bg-warn-500/15 text-warn-300 border-warn-500/30 hover:bg-warn-500/25"
-                            : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25"
+                            : "bg-rust-500/15 text-rust-300 border-rust-500/30 hover:bg-rust-500/25"
                         }`}
                       >
                         {busyId === p.id ? "..." : isRunning ? "Stop" : "Start"}

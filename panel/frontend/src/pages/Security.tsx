@@ -1305,7 +1305,7 @@ export default function Security() {
                                   )}
                                 </div>
                                 {f.remediation && (
-                                  <p className="text-xs text-rust-500 mt-1 inline-flex items-center gap-1">
+                                  <p className="text-xs text-rust-400 mt-1 inline-flex items-center gap-1">
                                     {f.remediation}
                                     {(() => {
                                       // Malware findings get Quarantine + Delete buttons
@@ -1460,7 +1460,7 @@ export default function Security() {
                           <td colSpan={6} className="px-5 py-2">
                             <button
                               onClick={() => setSshExpanded((s) => ({ ...s, [g.key]: !expanded }))}
-                              className="text-xs font-mono text-rust-400 hover:text-rust-500 transition-colors"
+                              className="text-xs font-mono text-rust-400 hover:text-rust-300 transition-colors"
                             >
                               {expanded
                                 ? `Show fewer from ${g.name}`

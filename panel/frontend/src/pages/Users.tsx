@@ -249,7 +249,7 @@ export default function Users() {
                 <tr key={user.id} className={`table-row-hover ${user.role === "suspended" ? "opacity-60" : ""}`}>
                   <td className="px-5 py-4">
                     <div className="flex items-center gap-3">
-                      <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-medium ${user.role === "suspended" ? "bg-dark-600 text-dark-400" : "bg-rust-500/15 text-rust-500"}`}>{user.email[0].toUpperCase()}</div>
+                      <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-medium ${user.role === "suspended" ? "bg-dark-600 text-dark-400" : "bg-rust-500/15 text-rust-400"}`}>{user.email[0].toUpperCase()}</div>
                       <div className="flex items-center gap-2">
                         <span className="text-sm text-dark-50 font-mono">{user.email}</span>
                         {user.role === "suspended" && (
@@ -332,7 +332,7 @@ export default function Users() {
               <div key={user.id} className={`px-4 py-3 ${user.role === "suspended" ? "opacity-60" : ""}`}>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-medium shrink-0 ${user.role === "suspended" ? "bg-dark-600 text-dark-400" : "bg-rust-500/15 text-rust-500"}`}>{user.email[0].toUpperCase()}</div>
+                    <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-medium shrink-0 ${user.role === "suspended" ? "bg-dark-600 text-dark-400" : "bg-rust-500/15 text-rust-400"}`}>{user.email[0].toUpperCase()}</div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="text-sm text-dark-50 font-mono block truncate">{user.email}</span>

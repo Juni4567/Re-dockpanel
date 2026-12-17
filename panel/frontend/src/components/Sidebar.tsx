@@ -1,5 +1,5 @@
 import { Link, NavLink, useNavigate } from "react-router-dom";
-import { useLayoutState, badgeCount } from "../hooks/useLayoutState";
+import { useLayoutState, badgeCount, isLightTheme } from "../hooks/useLayoutState";
 import { useBranding } from "../context/BrandingContext";
 import { useServer } from "../context/ServerContext";
 import { Icon } from "../data/icons";
@@ -80,7 +80,7 @@ interface SidebarProps {
 export default function Sidebar({ showHeader = false, flatNav = false }: SidebarProps) {
   const state = useLayoutState();
   const branding = useBranding();
-  const isLight = state.theme === "clean" || state.theme === "arctic";
+  const isLight = isLightTheme(state.theme);
   const isDesktop = isDesktopApp();
   const asideRef = useRef<HTMLElement>(null);
   const closeSidebar = useCallback(() => state.setSidebarOpen(false), [state.setSidebarOpen]);

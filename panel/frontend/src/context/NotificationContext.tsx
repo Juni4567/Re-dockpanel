@@ -903,8 +903,8 @@ export function NotificationCard({
                   </span>
 
                   {item.meta?.live && (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-rust-500/15 text-rust-300 border border-rust-500/30">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rust-400 animate-pulse" />
                       {item.meta.confirmedByServer ? "Verified" : "Live"}
                     </span>
                   )}

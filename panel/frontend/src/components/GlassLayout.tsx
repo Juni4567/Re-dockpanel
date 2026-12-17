@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type FocusEvent } from "react";
 import { NavLink, Link, useNavigate } from "react-router-dom";
-import { useLayoutState, badgeCount } from "../hooks/useLayoutState";
+import { useLayoutState, badgeCount, isLightTheme } from "../hooks/useLayoutState";
 import { useServer } from "../context/ServerContext";
 import { useBranding } from "../context/BrandingContext";
 import { Icon } from "../data/icons";
@@ -24,7 +24,7 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
     setSidebarOpen,
     visibleGroups,
   } = useLayoutState();
-  const isLight = theme === "clean" || theme === "arctic";
+  const isLight = isLightTheme(theme);
   const isDesktop = isDesktopApp();
   const branding = useBranding();
   const { servers, activeServer, setActiveServerId } = useServer();

@@ -28,7 +28,7 @@ export default function VerifyEmail() {
   }, [token]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-dark-950 px-4">
+    <main className="min-h-screen flex items-center justify-center bg-dark-950 px-4">
       <div className="w-full max-w-sm">
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-14 h-14 bg-rust-500 rounded-xl mb-4">
@@ -39,7 +39,7 @@ export default function VerifyEmail() {
               <rect x="18" y="18" width="10" height="10" rx="2" opacity="0.5" />
             </svg>
           </div>
-          <h1 className="text-base font-bold text-rust-500 uppercase font-mono tracking-widest">DockPanel</h1>
+          <h1 className="text-base font-bold text-rust-400 uppercase font-mono tracking-widest">DockPanel</h1>
         </div>
 
         <div className="bg-dark-800 rounded-lg border border-dark-600 p-6 space-y-4">
@@ -64,6 +64,6 @@ export default function VerifyEmail() {
           </Link>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

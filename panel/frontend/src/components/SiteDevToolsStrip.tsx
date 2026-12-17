@@ -293,7 +293,7 @@ export default function SiteDevToolsStrip({
                 onClick={handleToggleStagingSafe}
                 className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors ${
                   stagingSafe
-                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                    ? "bg-rust-500/15 text-rust-300 border-rust-500/40"
                     : "bg-dark-700 hover:bg-dark-600 text-dark-200 border-dark-600"
                 }`}
                 title="Blocks outbound external HTTP webhooks & payment gateways and disables search indexing via mu-plugin"

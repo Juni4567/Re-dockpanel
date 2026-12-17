@@ -137,7 +137,7 @@ export default function Servers() {
         <div className="flex items-center gap-2">
           <button
             onClick={() => { setCreating(!creating); setInstallScript(null); setError(""); }}
-            className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors"
+            className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-600 transition-colors"
           >
             + Add Server
           </button>
@@ -206,7 +206,7 @@ export default function Servers() {
             </div>
           </div>
           <div className="flex gap-3">
-            <button onClick={handleCreate} disabled={!form.name.trim()} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+            <button onClick={handleCreate} disabled={!form.name.trim()} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
               Create Server
             </button>
             <button onClick={() => setCreating(false)} className="px-4 py-2 bg-dark-700 text-dark-200 rounded-lg text-sm hover:bg-dark-600 transition-colors">
@@ -303,7 +303,7 @@ export default function Servers() {
                   </div>
                 </div>
                 <div className="flex gap-2">
-                  <button onClick={() => handleEdit(s.id)} className="px-3 py-1.5 bg-rust-500 text-white rounded text-xs font-bold hover:bg-rust-400 transition-colors">Save</button>
+                  <button onClick={() => handleEdit(s.id)} className="px-3 py-1.5 bg-rust-500 text-white rounded text-xs font-bold hover:bg-rust-600 transition-colors">Save</button>
                   <button onClick={() => setEditing(null)} className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs hover:bg-dark-600 transition-colors">Cancel</button>
                 </div>
               </div>

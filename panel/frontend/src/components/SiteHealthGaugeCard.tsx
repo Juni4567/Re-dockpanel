@@ -60,18 +60,18 @@ function RadialScoreGauge({
     score == null
       ? "stroke-dark-600"
       : safeScore >= 85
-        ? "stroke-emerald-400"
+        ? "stroke-rust-400"
         : safeScore >= 60
-          ? "stroke-amber-400"
+          ? "stroke-warn-400"
           : "stroke-danger-400";
 
   const textColor =
     score == null
       ? "text-dark-400"
       : safeScore >= 85
-        ? "text-emerald-400"
+        ? "text-rust-400"
         : safeScore >= 60
-          ? "text-amber-300"
+          ? "text-warn-300"
           : "text-danger-400";
 
   return (
@@ -281,7 +281,7 @@ export default function SiteHealthGaugeCard({
             </button>
           </div>
           {liveProbe && (
-            <span className={`text-[11px] font-mono ${liveProbe.healthy ? "text-emerald-400" : "text-danger-400"}`}>
+            <span className={`text-[11px] font-mono ${liveProbe.healthy ? "text-rust-400" : "text-danger-400"}`}>
               Probe: {liveProbe.status > 0 ? liveProbe.status : "ERR"} · {liveProbe.response_time_ms}ms
             </span>
           )}
@@ -302,8 +302,8 @@ export default function SiteHealthGaugeCard({
                       aria-hidden="true"
                       className={`mt-0.5 w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
                         chk.passed
-                          ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                          : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                          ? "bg-rust-500/15 text-rust-400 border border-rust-500/30"
+                          : "bg-warn-500/15 text-warn-300 border border-warn-500/30"
                       }`}
                     >
                       {chk.passed ? "✓" : "!"}

@@ -355,7 +355,7 @@ export default function IncidentManagement({ embedded = false }: { embedded?: bo
               </div>
               <div className="flex justify-end">
                 <button onClick={postUpdate}
-                  className="px-4 py-2 bg-accent-500 text-white rounded-lg text-sm font-medium font-mono hover:bg-accent-600">Post Update</button>
+                  className="px-4 py-2 bg-accent-600 text-white rounded-lg text-sm font-medium font-mono hover:bg-accent-700">Post Update</button>
               </div>
             </div>
           )}

@@ -16,6 +16,29 @@ import { subscribeNotificationStream } from "./NotificationContext";
 
 const themeOrder = ["terminal", "midnight", "ember", "arctic", "clean", "clean-dark"] as const;
 
+export const LIGHT_THEMES = new Set<string>(["arctic", "clean", "sandstone", "paper"]);
+
+export function isLightTheme(theme: string): boolean {
+  return LIGHT_THEMES.has(theme);
+}
+
+export const THEME_META_COLOR: Record<string, string> = {
+  terminal: "#09090b",
+  midnight: "#050a18",
+  ember: "#100e0d",
+  "clean-dark": "#0d1117",
+  arctic: "#ffffff",
+  clean: "#ffffff",
+};
+
+export function updateMetaThemeColor(theme: string): void {
+  if (typeof document === "undefined") return;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute("content", THEME_META_COLOR[theme] || (isLightTheme(theme) ? "#ffffff" : "#050a18"));
+  }
+}
+
 export const THEME_CHANGE_EVENT = "dp-theme-change";
 export const NOTIF_CHANGE_EVENT = "dp-notif-change";
 
@@ -36,7 +59,8 @@ export function applyTheme(t: string): void {
   localStorage.setItem("dp-theme", t);
   const root = document.documentElement;
   root.setAttribute("data-theme", t);
-  root.setAttribute("data-color-scheme", t === "clean" || t === "arctic" ? "light" : "dark");
+  root.setAttribute("data-color-scheme", isLightTheme(t) ? "light" : "dark");
+  updateMetaThemeColor(t);
   window.dispatchEvent(new Event(THEME_CHANGE_EVENT));
 }
 

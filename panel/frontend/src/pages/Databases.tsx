@@ -1293,7 +1293,7 @@ function AdvancedDatabaseManager({
                     value={tableSearch}
                     onChange={(e) => setTableSearch(e.target.value)}
                     placeholder="Filter tables..."
-                    className="w-full bg-dark-900 border border-dark-600 rounded px-2.5 py-1 text-xs font-mono text-dark-100 placeholder-dark-500 focus:outline-none focus:border-rust-500"
+                    className="w-full bg-dark-900 border border-dark-600 rounded px-2.5 py-1 text-xs font-mono text-dark-100 placeholder-dark-400 focus:outline-none focus:border-rust-500"
                   />
                   {tableSearch && (
                     <button
@@ -1512,7 +1512,7 @@ function AdvancedDatabaseManager({
                         }
                       }}
                       placeholder="e.g. status = 'active' OR id > 100"
-                      className="flex-1 min-w-[200px] bg-dark-900 border border-dark-600 rounded px-2.5 py-1 text-xs font-mono text-dark-100 placeholder-dark-500 focus:outline-none focus:border-dark-400"
+                      className="flex-1 min-w-[200px] bg-dark-900 border border-dark-600 rounded px-2.5 py-1 text-xs font-mono text-dark-100 placeholder-dark-400 focus:outline-none focus:border-dark-400"
                     />
                     <button
                       onClick={() => {
@@ -1600,7 +1600,7 @@ function AdvancedDatabaseManager({
                           <tbody className="divide-y divide-dark-700/60 font-mono text-xs">
                             {browseRows.rows.map((row, rIdx) => (
                               <tr key={rIdx} className="hover:bg-dark-700/30 transition-colors">
-                                <td className="px-3 py-2 text-[10px] text-dark-500 font-mono">
+                                <td className="px-3 py-2 text-[10px] text-dark-400 font-mono">
                                   {browsePage * pageSize + rIdx + 1}
                                 </td>
                                 {row.map((val, cIdx) => {
@@ -1643,7 +1643,7 @@ function AdvancedDatabaseManager({
                                             type="button"
                                             onClick={handleSaveCell}
                                             disabled={savingCell}
-                                            className="p-1 text-emerald-400 hover:text-emerald-300 transition-colors"
+                                            className="p-1 text-rust-400 hover:text-rust-300 transition-colors"
                                             title="Save (Enter)"
                                           >
                                             ✓
@@ -1658,9 +1658,9 @@ function AdvancedDatabaseManager({
                                           </button>
                                         </div>
                                       ) : val === "\\N" ? (
-                                        <span className="text-dark-500 italic text-[10px]">NULL</span>
+                                        <span className="text-dark-400 italic text-[10px]">NULL</span>
                                       ) : val === "" ? (
-                                        <span className="text-dark-600 italic text-[10px]">(empty)</span>
+                                        <span className="text-dark-400 italic text-[10px]">(empty)</span>
                                       ) : (
                                         <span className="inline-flex items-center gap-1.5 max-w-full">
                                           <span className="truncate">{val}</span>
@@ -1897,7 +1897,7 @@ function AdvancedDatabaseManager({
                               <span className="text-dark-100 font-semibold">{fk[srcTableIdx]}</span>
                               <span className="text-dark-400">.</span>
                               <span className="text-rust-400">{fk[srcColIdx]}</span>
-                              <span className="text-dark-500">&rarr;</span>
+                              <span className="text-dark-400">&rarr;</span>
                               <span className="text-dark-100 font-semibold">{fk[tgtTableIdx]}</span>
                               <span className="text-dark-400">.</span>
                               <span className="text-rust-400">{fk[tgtColIdx]}</span>
@@ -1925,7 +1925,7 @@ function AdvancedDatabaseManager({
                     <span className="text-xs uppercase font-mono tracking-wider text-dark-300 font-semibold">
                       Query Editor
                     </span>
-                    <span className="text-[10px] text-dark-500 font-mono">(Ctrl+Enter to Run)</span>
+                    <span className="text-[10px] text-dark-400 font-mono">(Ctrl+Enter to Run)</span>
                   </div>
 
                   {/* Preset Query Snippets */}
@@ -1953,7 +1953,7 @@ function AdvancedDatabaseManager({
                   value={sqlQuery}
                   onChange={(e) => setSqlQuery(e.target.value)}
                   onKeyDown={handleSqlKeyDown}
-                  className="w-full h-36 bg-dark-900 border border-dark-600 rounded-lg p-3 text-xs font-mono text-dark-100 resize-y focus:outline-none focus:border-rust-500 placeholder-dark-600"
+                  className="w-full h-36 bg-dark-900 border border-dark-600 rounded-lg p-3 text-xs font-mono text-dark-100 resize-y focus:outline-none focus:border-rust-500 placeholder-dark-400"
                   placeholder="SELECT * FROM table WHERE ... ;"
                   spellCheck={false}
                 />
@@ -1991,7 +1991,7 @@ function AdvancedDatabaseManager({
                     value={snippetLabel}
                     onChange={(e) => setSnippetLabel(e.target.value)}
                     placeholder="Save snippet name..."
-                    className="w-44 bg-dark-900 border border-dark-600 rounded px-2 py-1 text-[11px] text-dark-100 placeholder-dark-500 focus:outline-none focus:border-rust-500"
+                    className="w-44 bg-dark-900 border border-dark-600 rounded px-2 py-1 text-[11px] text-dark-100 placeholder-dark-400 focus:outline-none focus:border-rust-500"
                   />
                   <button
                     type="button"
@@ -2047,7 +2047,7 @@ function AdvancedDatabaseManager({
                   <table className="w-full text-left font-mono text-xs">
                     <thead>
                       <tr className="border-b border-dark-600 bg-dark-900/80 sticky top-0">
-                        <th className="px-3 py-2 text-[10px] text-dark-500 w-10">#</th>
+                        <th className="px-3 py-2 text-[10px] text-dark-400 w-10">#</th>
                         {sqlResult.columns.map((c, i) => (
                           <th key={i} className="px-3 py-2 text-dark-200 font-semibold whitespace-nowrap">
                             {c}
@@ -2058,11 +2058,11 @@ function AdvancedDatabaseManager({
                     <tbody className="divide-y divide-dark-700/60">
                       {sqlResult.rows.map((row, rIdx) => (
                         <tr key={rIdx} className="hover:bg-dark-700/30">
-                          <td className="px-3 py-1.5 text-[10px] text-dark-500">{rIdx + 1}</td>
+                          <td className="px-3 py-1.5 text-[10px] text-dark-400">{rIdx + 1}</td>
                           {row.map((cell, cIdx) => (
                             <td key={cIdx} className="px-3 py-1.5 text-dark-200 whitespace-nowrap max-w-sm truncate" title={cell}>
                               {cell === "" || cell === "\N" ? (
-                                <span className="text-dark-500 italic text-[10px]">NULL</span>
+                                <span className="text-dark-400 italic text-[10px]">NULL</span>
                               ) : (
                                 cell
                               )}

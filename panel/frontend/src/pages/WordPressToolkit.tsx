@@ -470,7 +470,7 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
                 value={srSearch}
                 onChange={(e) => setSrSearch(e.target.value)}
                 placeholder="e.g. http://old-domain.com"
-                className="w-full bg-dark-700 border border-dark-500 text-dark-100 text-sm rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-rust-500 focus:border-rust-500 placeholder:text-dark-500"
+                className="w-full bg-dark-700 border border-dark-500 text-dark-100 text-sm rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-rust-500 focus:border-rust-500 placeholder:text-dark-400"
               />
             </div>
             <div>
@@ -480,7 +480,7 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
                 value={srReplace}
                 onChange={(e) => setSrReplace(e.target.value)}
                 placeholder="e.g. https://new-domain.com"
-                className="w-full bg-dark-700 border border-dark-500 text-dark-100 text-sm rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-rust-500 focus:border-rust-500 placeholder:text-dark-500"
+                className="w-full bg-dark-700 border border-dark-500 text-dark-100 text-sm rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-rust-500 focus:border-rust-500 placeholder:text-dark-400"
               />
             </div>
             <label className="flex items-center gap-2 cursor-pointer select-none">
@@ -548,7 +548,7 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
                   type={showPassword ? "text" : "password"}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full bg-dark-900 border border-dark-500 text-dark-100 text-sm rounded px-3 py-2 pr-10 focus:outline-none focus:ring-1 focus:ring-rust-500 focus:border-rust-500 placeholder:text-dark-500"
+                  className="w-full bg-dark-900 border border-dark-500 text-dark-100 text-sm rounded px-3 py-2 pr-10 focus:outline-none focus:ring-1 focus:ring-rust-500 focus:border-rust-500 placeholder:text-dark-400"
                 />
                 <button
                   type="button"
@@ -1004,9 +1004,9 @@ export default function WordPressToolkit() {
               {
                 key: "clean" as const,
                 title: "Up-to-Date",
-                activeBorder: "border-emerald-500/50 ring-1 ring-emerald-500/25",
+                activeBorder: "border-rust-500/50 ring-1 ring-rust-500/25",
                 value: cleanSites,
-                valueClass: "text-emerald-400",
+                valueClass: "text-rust-400",
                 subtitle:
                   sites.length > 0
                     ? `${Math.round((cleanSites / sites.length) * 100)}% of fleet clean`

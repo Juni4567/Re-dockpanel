@@ -1717,7 +1717,7 @@ function ServerMailAdmin() {
                         <div className="space-y-3">
                           <div className={`px-3 py-2 rounded text-xs font-medium border ${
                             diagnostics.ok
-                              ? "bg-emerald-950/30 border-emerald-800/40 text-emerald-300"
+                              ? "bg-rust-500/10 border-rust-500/30 text-rust-300"
                               : "bg-warn-500/10 border-warn-500/30 text-warn-300"
                           }`}>
                             {diagnostics.ok
@@ -1727,11 +1727,11 @@ function ServerMailAdmin() {
                           <div className="divide-y divide-dark-700 border border-dark-700 rounded overflow-hidden">
                             {diagnostics.server_checks.map((chk) => (
                               <div key={chk.id} className="p-3 bg-dark-950/50 flex items-start gap-3 text-xs">
-                                <span className={`mt-0.5 w-2.5 h-2.5 rounded-full shrink-0 ${chk.ok ? "bg-emerald-400" : "bg-danger-400"}`} />
+                                <span className={`mt-0.5 w-2.5 h-2.5 rounded-full shrink-0 ${chk.ok ? "bg-rust-400" : "bg-danger-400"}`} />
                                 <div className="min-w-0 flex-1 space-y-1">
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="font-medium text-dark-100">{chk.label}</span>
-                                    <span className={`text-[10px] font-mono uppercase ${chk.ok ? "text-emerald-400" : "text-danger-400"}`}>
+                                    <span className={`text-[10px] font-mono uppercase ${chk.ok ? "text-rust-400" : "text-danger-400"}`}>
                                       {chk.ok ? "Pass" : "Fail"}
                                     </span>
                                   </div>
@@ -1798,7 +1798,7 @@ function ServerMailAdmin() {
                           <button
                             type="submit"
                             disabled={testingLogin || !testLoginEmail.trim() || !testLoginPassword}
-                            className="w-full px-3 py-1.5 bg-accent-600 hover:bg-accent-500 text-white rounded text-xs font-medium disabled:opacity-50"
+                            className="w-full px-3 py-1.5 bg-accent-600 hover:bg-accent-700 text-white rounded text-xs font-medium disabled:opacity-50"
                           >
                             {testingLogin ? "Testing..." : "Test Login"}
                           </button>
@@ -1807,7 +1807,7 @@ function ServerMailAdmin() {
                       {testLoginResult && (
                         <div className={`px-3 py-2 rounded text-xs border ${
                           testLoginResult.authenticated
-                            ? "bg-emerald-950/30 border-emerald-800/40 text-emerald-300"
+                            ? "bg-rust-500/10 border-rust-500/30 text-rust-300"
                             : "bg-danger-500/10 border-danger-500/30 text-danger-300"
                         }`}>
                           <span className="font-semibold">

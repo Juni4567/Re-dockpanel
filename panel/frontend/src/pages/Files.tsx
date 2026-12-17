@@ -1017,7 +1017,7 @@ export default function Files() {
       )}
 
       {successMessage && (
-        <div className="mb-4 px-4 py-3 bg-emerald-500/10 text-emerald-400 rounded-lg border border-emerald-500/20 text-sm">
+        <div className="mb-4 px-4 py-3 bg-rust-500/10 text-rust-400 rounded-lg border border-rust-500/20 text-sm">
           {successMessage}
         </div>
       )}
@@ -1473,7 +1473,7 @@ export default function Files() {
                   </span>
                 )}
                 {saveSuccess && !isDirty && (
-                  <span className="text-emerald-400 font-semibold text-[11px] animate-fade-in">
+                  <span className="text-rust-400 font-semibold text-[11px] animate-fade-in">
                     ✓ Saved
                   </span>
                 )}

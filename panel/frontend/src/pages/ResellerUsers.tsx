@@ -109,7 +109,7 @@ export default function ResellerUsers() {
         <button
           type="button"
           onClick={() => { setCreating(!creating); setError(""); }}
-          className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors"
+          className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-600 transition-colors"
         >
           + Create User
         </button>
@@ -162,7 +162,7 @@ export default function ResellerUsers() {
             </div>
           </div>
           <div className="flex gap-3">
-            <button onClick={handleCreate} disabled={!email.trim() || !password} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+            <button onClick={handleCreate} disabled={!email.trim() || !password} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
               Create
             </button>
             <button onClick={() => setCreating(false)} className="px-4 py-2 bg-dark-700 text-dark-200 rounded-lg text-sm hover:bg-dark-600 transition-colors">

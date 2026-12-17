@@ -70,7 +70,7 @@ export function ComponentsUpdateView({
               ]}
             />
             {updatesCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-rust-500/15 border border-rust-500/30 text-rust-300">
                 {updatesCount} update{updatesCount === 1 ? "" : "s"} available
               </span>
             )}
@@ -124,7 +124,7 @@ export function ComponentsUpdateView({
                       Installed (manual upgrade)
                     </span>
                   ) : comp.update_available ? (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-rust-500/15 border border-rust-500/30 text-rust-300">
                       Update Available
                     </span>
                   ) : comp.installed ? (
@@ -137,7 +137,7 @@ export function ComponentsUpdateView({
                     </span>
                   )}
                   {comp.note && (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-warn-500/15 border border-warn-500/30 text-warn-300">
                       {comp.note}
                     </span>
                   )}
@@ -164,7 +164,7 @@ export function ComponentsUpdateView({
                     onClick={() => onUpdate(comp.id, comp.name)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${
                       comp.update_available
-                        ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                        ? "bg-rust-500 hover:bg-rust-600 text-white"
                         : !comp.installed
                           ? "bg-rust-500/15 hover:bg-rust-500/25 border border-rust-500/30 text-rust-300"
                           : "bg-dark-700 hover:bg-dark-600 text-dark-200"

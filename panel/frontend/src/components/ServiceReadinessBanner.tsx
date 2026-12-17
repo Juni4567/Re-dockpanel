@@ -32,14 +32,14 @@ function statusIndicator(status: string): {
   switch (status) {
     case "ready":
       return {
-        dot: "bg-emerald-400",
+        dot: "bg-rust-400",
         chip: "text-dark-200 hover:text-dark-50 hover:bg-dark-800/90 border-dark-700/80",
         label: "Ready",
       };
     case "starting":
       return {
-        dot: "bg-amber-400 animate-ping",
-        chip: "text-amber-200 bg-amber-500/10 border-amber-500/30",
+        dot: "bg-warn-400 animate-ping",
+        chip: "text-warn-300 bg-warn-500/10 border-warn-500/30",
         label: "Starting...",
       };
     case "error":
@@ -208,7 +208,7 @@ export function ServiceReadinessView({
         aria-live="polite"
         className="fixed bottom-3 right-3 z-30 pointer-events-auto"
       >
-        <div className="inline-flex items-center rounded-full bg-dark-900/90 border border-emerald-500/30 text-emerald-300 shadow-lg backdrop-blur-sm">
+        <div className="inline-flex items-center rounded-full bg-dark-900/90 border border-rust-500/30 text-rust-300 shadow-lg backdrop-blur-sm">
           <button
             type="button"
             onClick={() => setPopoverOpen((v) => !v)}
@@ -216,7 +216,7 @@ export function ServiceReadinessView({
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-l-full text-[11px] font-mono hover:bg-dark-800 transition-colors"
             title={data.summary}
           >
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            <span className="w-1.5 h-1.5 rounded-full bg-rust-400" />
             System Ready ({readyCount}/{totalCount})
           </button>
           <button
@@ -247,7 +247,7 @@ export function ServiceReadinessView({
       aria-live="polite"
       className={`relative border-b px-4 lg:px-6 py-1.5 transition-colors ${
         data.initializing
-          ? "bg-amber-500/10 border-amber-500/30"
+          ? "bg-warn-500/10 border-warn-500/30"
           : needsMariaDbStart
           ? "bg-warn-500/10 border-warn-500/30"
           : "bg-dark-900/75 border-dark-700/70"
@@ -265,19 +265,19 @@ export function ServiceReadinessView({
             title="Inspect local services"
           >
             {data.initializing ? (
-              <span className="w-3.5 h-3.5 border-2 border-amber-400 border-t-transparent rounded-full animate-spin shrink-0" />
+              <span className="w-3.5 h-3.5 border-2 border-warn-400 border-t-transparent rounded-full animate-spin shrink-0" />
             ) : needsMariaDbStart ? (
               <span className="w-2 h-2 rounded-full bg-warn-400 shrink-0" />
             ) : (
-              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+              <span className="w-2 h-2 rounded-full bg-rust-400 shrink-0" />
             )}
             <span
               className={`font-semibold whitespace-nowrap ${
                 data.initializing
-                  ? "text-amber-200"
+                  ? "text-warn-300"
                   : needsMariaDbStart
                   ? "text-warn-300"
-                  : "text-emerald-300"
+                  : "text-rust-300"
               }`}
             >
               {data.initializing

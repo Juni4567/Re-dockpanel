@@ -152,7 +152,7 @@ export default function ResellerDashboard() {
 
       {/* Quick Actions */}
       <div className="flex gap-3">
-        <Link to="/reseller/users" className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors">
+        <Link to="/reseller/users" className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-600 transition-colors">
           Manage Users
         </Link>
         <Link to="/sites" className="px-4 py-2 bg-dark-700 text-dark-200 rounded-lg text-sm hover:bg-dark-600 transition-colors">

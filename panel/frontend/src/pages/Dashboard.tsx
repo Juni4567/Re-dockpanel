@@ -1282,7 +1282,7 @@ export default function Dashboard() {
                   </div>
                   <p className="text-[10px] text-dark-300 leading-relaxed mb-2">{step.description}</p>
                   {!step.check() && (
-                    <span className="text-[10px] text-rust-500 font-medium">Start &rarr;</span>
+                    <span className="text-[10px] text-rust-400 font-medium">Start &rarr;</span>
                   )}
                 </Link>
               ))}

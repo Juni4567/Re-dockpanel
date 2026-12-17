@@ -220,11 +220,11 @@ export default function PhpVersionPicker({
         />
       </div>
 
-      {notice && <p className="mt-1.5 text-xs text-emerald-400">{notice}</p>}
+      {notice && <p className="mt-1.5 text-xs text-rust-400">{notice}</p>}
 
       {desktop && selected?.installed && selected.update_available && selected.latest_patch && !installing && (
-        <div className="mt-2 px-3 py-2 bg-emerald-500/10 border border-emerald-500/30 rounded-lg flex items-center justify-between gap-2 flex-wrap">
-          <span className="text-xs text-emerald-300">
+        <div className="mt-2 px-3 py-2 bg-rust-500/10 border border-rust-500/30 rounded-lg flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-xs text-rust-300">
             PHP {selected.version} patch update available:{" "}
             <strong className="font-mono">{selected.installed_patch} → {selected.latest_patch}</strong>
           </span>
@@ -232,7 +232,7 @@ export default function PhpVersionPicker({
             type="button"
             disabled={updatingPatch}
             onClick={() => void handleUpdatePatch()}
-            className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+            className="px-2.5 py-1 rounded bg-rust-500 hover:bg-rust-600 text-white text-xs font-semibold transition-colors disabled:opacity-50"
           >
             {updatingPatch ? "Updating..." : `Update to ${selected.latest_patch}`}
           </button>

@@ -99,12 +99,12 @@ export default function DirectoryDbSelector({
 
     const baseClasses = active
       ? isMismatch
-        ? "bg-amber-500/20 border-amber-500/50 text-amber-200"
-        : "bg-emerald-500/20 border-emerald-500/50 text-emerald-200"
+        ? "bg-warn-500/20 border-warn-500/50 text-warn-300"
+        : "bg-rust-500/20 border-rust-500/50 text-rust-300"
       : isMismatch
-      ? "bg-amber-500/5 border-amber-500/30 text-amber-300/90 hover:border-amber-400"
+      ? "bg-warn-500/5 border-warn-500/30 text-warn-400 hover:border-warn-400"
       : isMatch
-      ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-200 hover:border-emerald-400"
+      ? "bg-rust-500/10 border-rust-500/35 text-rust-300 hover:border-rust-400"
       : "bg-dark-900 border-dark-600 text-dark-200 hover:border-dark-400";
 
     const metaParts: string[] = [];
@@ -136,12 +136,12 @@ export default function DirectoryDbSelector({
           </span>
         )}
         {isMatch && (
-          <span className="px-1.5 py-0.2 rounded text-[10px] font-sans font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+          <span className="px-1.5 py-0.2 rounded text-[10px] font-sans font-semibold bg-rust-500/20 text-rust-300 border border-rust-500/30">
             Suggested Match
           </span>
         )}
         {isMismatch && (
-          <span className="px-1.5 py-0.2 rounded text-[10px] font-sans font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+          <span className="px-1.5 py-0.2 rounded text-[10px] font-sans font-semibold bg-warn-500/20 text-warn-300 border border-warn-500/30">
             Different Site?
           </span>
         )}
@@ -202,7 +202,7 @@ export default function DirectoryDbSelector({
 
       {/* Mismatch Alert Banner if selected DB appears to belong to a different site */}
       {selectedLocalDb && selectedLocalDb.matches_site === false && (
-        <div className="px-2.5 py-2 rounded-md bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex items-center justify-between gap-2 flex-wrap">
+        <div className="px-2.5 py-2 rounded-md bg-warn-500/10 border border-warn-500/35 text-[11px] text-warn-300 flex items-center justify-between gap-2 flex-wrap">
           <div>
             <span className="font-semibold">Heads up:</span>{" "}
             <span>
@@ -217,7 +217,7 @@ export default function DirectoryDbSelector({
                 onSelectLocalDb(null);
                 setShowDirectoryBrowser(true);
               }}
-              className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-medium"
+              className="px-2 py-0.5 rounded bg-warn-500/20 hover:bg-warn-500/30 border border-warn-500/40 text-warn-300 font-medium"
             >
               Choose Another Database
             </button>
@@ -227,7 +227,7 @@ export default function DirectoryDbSelector({
 
       {/* Selected external / directory dump readout if not already visible in above list */}
       {selectedLocalDb && !folderPaths.has(selectedLocalDb.path) && (
-        <div className="px-2.5 py-1.5 rounded bg-emerald-500/10 border border-emerald-500/35 text-[11px] font-mono text-emerald-200 flex items-center justify-between gap-2 flex-wrap">
+        <div className="px-2.5 py-1.5 rounded bg-rust-500/10 border border-rust-500/35 text-[11px] font-mono text-rust-300 flex items-center justify-between gap-2 flex-wrap">
           <span className="truncate" title={selectedLocalDb.path}>
             Selected from directory: {selectedLocalDb.relative_path} ({formatDbBytesShort(selectedLocalDb.size_bytes)})
           </span>

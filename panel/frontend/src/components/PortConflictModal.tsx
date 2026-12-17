@@ -144,11 +144,11 @@ export default function PortConflictModal({
       bodyClassName="p-6 space-y-5"
     >
       {/* Warning Badge */}
-        <div className="p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-lg flex items-start gap-3">
-          <span className="text-amber-400 text-base leading-none mt-0.5" aria-hidden="true">
+        <div className="p-3.5 bg-warn-500/10 border border-warn-500/20 rounded-lg flex items-start gap-3">
+          <span className="text-warn-400 text-base leading-none mt-0.5" aria-hidden="true">
             ⚠️
           </span>
-          <p className="text-xs text-amber-200 leading-relaxed">
+          <p className="text-xs text-warn-300 leading-relaxed">
             Port {preferredPort} is currently in use by {processLabel} (PID {pidLabel}).
           </p>
         </div>
@@ -158,7 +158,7 @@ export default function PortConflictModal({
           <label
             className={`block p-4 rounded-lg border cursor-pointer transition-colors ${
               action === "use_port"
-                ? "bg-dark-800 border-amber-500/50"
+                ? "bg-dark-800 border-warn-500/50"
                 : "bg-dark-800/50 border-dark-700 hover:border-dark-600"
             }`}
           >
@@ -169,7 +169,7 @@ export default function PortConflictModal({
                 value="use_port"
                 checked={action === "use_port"}
                 onChange={() => setAction("use_port")}
-                className="mt-1 text-amber-500 focus:ring-amber-500 bg-dark-900 border-dark-600"
+                className="mt-1 text-warn-500 focus:ring-warn-500 bg-dark-900 border-dark-600"
               />
               <div className="flex-1 space-y-2.5">
                 <div>
@@ -191,7 +191,7 @@ export default function PortConflictModal({
                       setAction("use_port");
                       setSelectedPort(Number(e.target.value));
                     }}
-                    className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-100 font-mono focus:outline-none focus:border-amber-500"
+                    className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-100 font-mono focus:outline-none focus:border-warn-500"
                   >
                     {alternatives.map((port) => (
                       <option key={port} value={port}>
@@ -209,7 +209,7 @@ export default function PortConflictModal({
             <label
               className={`block p-4 rounded-lg border cursor-pointer transition-colors ${
                 action === "stop_process"
-                  ? "bg-dark-800 border-amber-500/50"
+                  ? "bg-dark-800 border-warn-500/50"
                   : "bg-dark-800/50 border-dark-700 hover:border-dark-600"
               }`}
             >
@@ -220,7 +220,7 @@ export default function PortConflictModal({
                   value="stop_process"
                   checked={action === "stop_process"}
                   onChange={() => setAction("stop_process")}
-                  className="mt-1 text-amber-500 focus:ring-amber-500 bg-dark-900 border-dark-600"
+                  className="mt-1 text-warn-500 focus:ring-warn-500 bg-dark-900 border-dark-600"
                 />
                 <div className="flex-1">
                   <span className="text-sm font-medium text-dark-100 block">
@@ -237,7 +237,7 @@ export default function PortConflictModal({
           {error && (
             <div
               role="alert"
-              className="p-3 bg-red-950/40 border border-red-800/50 rounded-lg text-xs text-red-300"
+              className="p-3 bg-danger-500/10 border border-danger-500/30 rounded-lg text-xs text-danger-400"
             >
               {error}
             </div>

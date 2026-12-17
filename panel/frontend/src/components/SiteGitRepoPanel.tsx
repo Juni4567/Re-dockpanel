@@ -260,7 +260,7 @@ export default function SiteGitRepoPanel({
                   !status.git_available
                     ? "bg-danger-500/15 text-danger-300 border-danger-500/30"
                     : status.initialized
-                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                    ? "bg-rust-500/15 text-rust-300 border-rust-500/30"
                     : "bg-dark-700 text-dark-300 border-dark-600"
                 }`}
               >

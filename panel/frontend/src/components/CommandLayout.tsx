@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { useLayoutState, badgeCount } from "../hooks/useLayoutState";
+import { useLayoutState, badgeCount, isLightTheme } from "../hooks/useLayoutState";
 import { useBranding } from "../context/BrandingContext";
 import { Icon } from "../data/icons";
 import { isDesktopApp, getCommandShortcutLabel } from "../utils/desktop";
@@ -32,7 +32,7 @@ export function CommandSidebarChrome({
 export function CommandHeaderChrome({ showHeader }: { showHeader: boolean }) {
   const state = useLayoutState();
   const branding = useBranding();
-  const isLight = state.theme === "clean" || state.theme === "arctic";
+  const isLight = isLightTheme(state.theme);
   const isDesktop = isDesktopApp();
 
   if (showHeader) {

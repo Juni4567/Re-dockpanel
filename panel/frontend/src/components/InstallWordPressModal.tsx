@@ -103,7 +103,7 @@ export default function InstallWordPressModal({
       titleId="install-wp-title"
       title={
         <span className="flex items-center gap-3">
-          <span className="w-9 h-9 rounded-lg bg-[#0073aa]/20 border border-[#0073aa]/40 flex items-center justify-center text-[#38bdf8] shrink-0">
+          <span className="w-9 h-9 rounded-lg bg-accent-500/15 border border-accent-500/30 flex items-center justify-center text-accent-400 shrink-0">
             <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 10-10S17.514 2 12 2zm0 2c1.67 0 3.214.52 4.488 1.401L5.401 16.488A7.957 7.957 0 0 1 4 12c0-4.411 3.589-8 8-8zm0 16c-1.67 0-3.214-.52-4.488-1.401L18.599 7.512A7.957 7.957 0 0 1 20 12c0 4.411-3.589 8-8 8z" />
             </svg>

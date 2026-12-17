@@ -36,7 +36,7 @@ export default function ResetPassword() {
 
   if (!token) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-dark-950 px-4">
+      <main className="min-h-screen flex items-center justify-center bg-dark-950 px-4">
         <div className="bg-dark-800 rounded-lg border border-dark-600 p-6 max-w-sm w-full">
           <div className="bg-danger-500/10 text-danger-400 text-sm px-4 py-3 rounded-lg border border-danger-500/20">
             Invalid reset link. Please request a new one.
@@ -48,7 +48,7 @@ export default function ResetPassword() {
             Request New Link
           </Link>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -71,10 +71,10 @@ export default function ResetPassword() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-dark-950 px-4">
+    <main className="min-h-screen flex items-center justify-center bg-dark-950 px-4">
       <div className="w-full max-w-sm">
         <div className="text-center mb-8">
-          <h1 className="text-base font-bold text-rust-500 uppercase font-mono tracking-widest">DockPanel</h1>
+          <h1 className="text-base font-bold text-rust-400 uppercase font-mono tracking-widest">DockPanel</h1>
           <p className="text-dark-200 text-sm mt-1">Enter your new password below</p>
         </div>
 
@@ -131,6 +131,6 @@ export default function ResetPassword() {
           </form>
         )}
       </div>
-    </div>
+    </main>
   );
 }

@@ -1,6 +1,6 @@
 import { useState, useEffect, lazy, Suspense } from "react";
 import { Link, Navigate, Outlet, useLocation } from "react-router-dom";
-import { LayoutStateProvider, useLayoutState } from "../context/LayoutStateContext";
+import { LayoutStateProvider, useLayoutState, isLightTheme } from "../context/LayoutStateContext";
 import { useServer } from "../context/ServerContext";
 import { GlobalNotificationBanner } from "../context/NotificationContext";
 import CommandPalette from "./CommandPalette";
@@ -25,7 +25,7 @@ function LayoutShellInner({ layout }: { layout: string }) {
   const state = useLayoutState();
   const { activeServerId } = useServer();
   const location = useLocation();
-  const isLight = state.theme === "clean" || state.theme === "arctic";
+  const isLight = isLightTheme(state.theme);
 
   const [showHeader, setShowHeader] = useState(
     () => localStorage.getItem("dp-show-header") === "true"
@@ -69,7 +69,7 @@ function LayoutShellInner({ layout }: { layout: string }) {
       {/* Skip to content */}
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:absolute focus:z-[100] focus:top-2 focus:left-2 focus:px-4 focus:py-2 focus:bg-accent-600 focus:text-dark-50 focus:rounded-lg"
+        className="sr-only focus:not-sr-only focus:absolute focus:z-[100] focus:top-2 focus:left-2 focus:px-4 focus:py-2 focus:bg-accent-600 focus:text-white focus:rounded-lg"
       >
         Skip to main content
       </a>

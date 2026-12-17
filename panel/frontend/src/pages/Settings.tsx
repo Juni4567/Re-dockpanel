@@ -12,6 +12,7 @@ import DesktopS3BackupCard from "../components/DesktopS3BackupCard";
 import { isDesktopApp } from "../utils/desktop";
 import { timeAgo } from "../utils/format";
 import { applyTheme, readStoredTheme } from "../hooks/useLayoutState";
+import { BRAND_ACCENT_PRESETS, BRANDING_CHANGE_EVENT } from "../context/BrandingContext";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Tabs from "../components/Tabs";
@@ -880,13 +881,13 @@ export default function Settings() {
               <p className="text-xs text-dark-200 mt-0.5">Attach a custom domain and get trusted Let's Encrypt SSL certificates for DockPanel</p>
             </div>
             {panelDomainData?.ssl_configured ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-rust-500/10 text-rust-400 border border-rust-500/20">
+                <span className="w-1.5 h-1.5 rounded-full bg-rust-400" />
                 SSL Secured
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-warn-500/10 text-warn-400 border border-warn-500/20">
+                <span className="w-1.5 h-1.5 rounded-full bg-warn-400" />
                 Direct IP / HTTP
               </span>
             )}
@@ -896,7 +897,7 @@ export default function Settings() {
               <div
                 className={`p-3 rounded-lg text-sm border flex items-center justify-between ${
                   domainConfigMsg.type === "success"
-                    ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                    ? "bg-rust-500/10 text-rust-400 border-rust-500/20"
                     : "bg-danger-500/10 text-danger-400 border-danger-500/20"
                 }`}
               >
@@ -954,10 +955,10 @@ export default function Settings() {
               </div>
             </div>
 
-            <div className="bg-blue-500/5 border border-blue-500/20 rounded-lg p-4 text-xs space-y-1.5 text-blue-200/90">
-              <p className="font-medium text-blue-300">How to attach a custom domain:</p>
+            <div className="bg-accent-500/5 border border-accent-500/20 rounded-lg p-4 text-xs space-y-1.5 text-dark-200">
+              <p className="font-medium text-accent-400">How to attach a custom domain:</p>
               <ol className="list-decimal list-inside space-y-1 text-dark-200">
-                <li>Create an <span className="font-mono text-blue-300 font-semibold">A</span> DNS record pointing your domain (e.g., <span className="font-mono text-dark-50">panel.yourdomain.com</span>) to server IP <span className="font-mono text-rust-400 font-semibold">{panelDomainData?.public_ip || window.location.hostname}</span>.</li>
+                <li>Create an <span className="font-mono text-accent-400 font-semibold">A</span> DNS record pointing your domain (e.g., <span className="font-mono text-dark-50">panel.yourdomain.com</span>) to server IP <span className="font-mono text-rust-400 font-semibold">{panelDomainData?.public_ip || window.location.hostname}</span>.</li>
                 <li>Ensure ports 80 and 443 are open and reachable from the internet.</li>
                 <li>Enter the domain name below and click <span className="font-medium text-dark-50">Configure Domain & Issue SSL</span>. DockPanel will automatically set up Nginx and generate trusted Let's Encrypt SSL certificates.</li>
               </ol>
@@ -1256,18 +1257,41 @@ export default function Settings() {
             </div>
             <div>
               <label className="block text-sm font-medium text-dark-100 mb-1">Accent Color</label>
-              <div className="flex gap-2">
-                {["#22c55e", "#3b82f6", "#8b5cf6", "#ec4899", "#f59e0b", "#ef4444"].map(color => (
-                  <button
-                    key={color}
-                    type="button"
-                    aria-label={`Select accent color ${color}`}
-                    aria-pressed={settings.accent_color === color}
-                    onClick={() => setSettings({ ...settings, accent_color: color })}
-                    className={`w-8 h-8 rounded-full border-2 ${settings.accent_color === color ? "border-white" : "border-transparent"}`}
-                    style={{ backgroundColor: color }}
-                  />
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Theme default accent color"
+                  aria-pressed={!settings.accent_color}
+                  onClick={() => setSettings({ ...settings, accent_color: "" })}
+                  className={`px-3 h-8 rounded-full border text-xs font-medium transition-colors ${
+                    !settings.accent_color
+                      ? "bg-rust-500/15 text-rust-300 border-rust-500/50 ring-2 ring-rust-500/30"
+                      : "bg-dark-900 text-dark-200 border-dark-600 hover:border-dark-400"
+                  }`}
+                >
+                  Theme default
+                </button>
+                {BRAND_ACCENT_PRESETS.map((preset) => {
+                  const active =
+                    settings.accent_color?.toLowerCase() === preset.id.toLowerCase() ||
+                    settings.accent_color?.toLowerCase() === preset.swatch.toLowerCase();
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.name}
+                      aria-label={`Select accent color ${preset.name}`}
+                      aria-pressed={active}
+                      onClick={() => setSettings({ ...settings, accent_color: preset.id })}
+                      className={`w-8 h-8 rounded-full border-2 transition-transform ${
+                        active
+                          ? "border-dark-50 ring-2 ring-dark-50/40 scale-105"
+                          : "border-transparent hover:scale-105"
+                      }`}
+                      style={{ backgroundColor: preset.swatch }}
+                    />
+                  );
+                })}
               </div>
             </div>
             {/* hide_branding was the third key in this card's own family with no
@@ -1299,6 +1323,7 @@ export default function Settings() {
                   accent_color: settings.accent_color || "",
                   hide_branding: settings.hide_branding === "true" ? "true" : "false",
                 });
+                window.dispatchEvent(new Event(BRANDING_CHANGE_EVENT));
                 setMessage({ text: "Branding saved", type: "success" });
               } catch (err) { setMessage({ text: err instanceof Error ? err.message : "Failed", type: "error" }); }
             }} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50">Save Branding</button>
@@ -2636,7 +2661,7 @@ export default function Settings() {
                                 className="rounded border-dark-500 bg-dark-900 text-rust-500 focus:ring-rust-500"
                               />
                             ) : (
-                              <span className="text-dark-500" title="Always recorded — this type has no record switch">&mdash;</span>
+                              <span className="text-dark-400" title="Always recorded — this type has no record switch">&mdash;</span>
                             )}
                           </td>
                           <td className="py-2 text-center">
@@ -2656,7 +2681,7 @@ export default function Settings() {
                   </tbody>
                 </table>
               </div>
-              <p className="text-xs text-dark-500">
+              <p className="text-xs text-dark-400">
                 &mdash; means the type is always recorded and has no switch. The three GPU rows share a single
                 switch, the same one the GPU card below uses.
               </p>
@@ -3021,7 +3046,7 @@ export default function Settings() {
                   <div className="text-sm font-medium text-dark-50">DockPanel Host Helper</div>
                   <p className="text-[11px] text-dark-300 mt-0.5">Syncs local .test / .local domains to Windows hosts without UAC prompts</p>
                 </div>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${desktopSvcStatus?.host_helper?.installed ? "bg-emerald-500/15 text-emerald-400" : "bg-warn-500/15 text-warn-400"}`}>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${desktopSvcStatus?.host_helper?.installed ? "bg-rust-500/15 text-rust-400" : "bg-warn-500/15 text-warn-400"}`}>
                   {desktopSvcStatus?.host_helper?.installed ? "Installed" : "Checking"}
                 </span>
               </div>
@@ -3032,7 +3057,7 @@ export default function Settings() {
                     {desktopSvcStatus?.php?.installed ? `Active (${desktopSvcStatus.php.version ? `PHP ${desktopSvcStatus.php.version}` : "Ready"})` : "No PHP binary installed yet"}
                   </p>
                 </div>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${desktopSvcStatus?.php?.installed ? "bg-emerald-500/15 text-emerald-400" : "bg-danger-500/15 text-danger-400"}`}>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${desktopSvcStatus?.php?.installed ? "bg-rust-500/15 text-rust-400" : "bg-danger-500/15 text-danger-400"}`}>
                   {desktopSvcStatus?.php?.installed ? "Running" : "Missing"}
                 </span>
               </div>

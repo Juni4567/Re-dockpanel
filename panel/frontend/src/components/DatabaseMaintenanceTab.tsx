@@ -389,7 +389,7 @@ export default function DatabaseMaintenanceTab({
         <div className="p-3.5 rounded-lg bg-dark-900/70 border border-dark-700">
           <div className="text-[11px] font-mono uppercase text-dark-400">Tables & Integrity</div>
           <div className="text-lg font-semibold text-dark-50 mt-1 font-mono">
-            {health.table_count} <span className="text-xs font-normal text-emerald-400">({health.integrity})</span>
+            {health.table_count} <span className="text-xs font-normal text-rust-400">({health.integrity})</span>
           </div>
           <div className="text-[11px] text-dark-400 mt-0.5 uppercase font-mono">{health.engine}</div>
         </div>
@@ -453,7 +453,7 @@ export default function DatabaseMaintenanceTab({
         </div>
 
         {lastOptReport && (
-          <div className="p-2.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 font-mono flex items-center justify-between gap-2 flex-wrap">
+          <div className="p-2.5 rounded bg-rust-500/10 border border-rust-500/30 text-xs text-rust-300 font-mono flex items-center justify-between gap-2 flex-wrap">
             <span>
               Last {lastOptReport.action.toUpperCase()}: {lastOptReport.tables_processed} target(s) · {fmtBytes(lastOptReport.size_before_bytes)} → {fmtBytes(lastOptReport.size_after_bytes)} (Reclaimed {fmtBytes(lastOptReport.reclaimed_bytes)})
             </span>
@@ -493,7 +493,7 @@ export default function DatabaseMaintenanceTab({
                 type="button"
                 disabled={!!runningAction || wpCategories.length === 0}
                 onClick={() => runPrune(false)}
-                className="px-3.5 py-1.5 rounded-lg bg-accent-600 hover:bg-accent-500 text-white text-xs font-medium disabled:opacity-50"
+                className="px-3.5 py-1.5 rounded-lg bg-accent-600 hover:bg-accent-700 text-white text-xs font-medium disabled:opacity-50"
               >
                 {runningAction === "prune" ? "Pruning..." : "Prune Selected"}
               </button>
@@ -812,7 +812,7 @@ export default function DatabaseMaintenanceTab({
                           Fragmented
                         </span>
                       ) : (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono">
+                        <span className="px-1.5 py-0.5 rounded bg-rust-500/15 text-rust-300 border border-rust-500/30 text-[10px] font-mono">
                           Healthy
                         </span>
                       )}

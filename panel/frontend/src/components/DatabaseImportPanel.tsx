@@ -273,7 +273,7 @@ export default function DatabaseImportPanel({
           className="text-xs text-dark-300 file:mr-2.5 file:py-1 file:px-2.5 file:rounded-md file:border file:border-dark-600 file:text-xs file:font-medium file:bg-dark-700 file:text-dark-100 hover:file:bg-dark-600"
         />
         {uploadFile && (
-          <span className="text-[11px] font-mono text-emerald-300">
+          <span className="text-[11px] font-mono text-rust-400">
             {uploadFile.name}
           </span>
         )}

@@ -40,7 +40,7 @@ export default function Register() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-dark-950 px-4">
+    <main className="min-h-screen flex items-center justify-center bg-dark-950 px-4">
       <div className="w-full max-w-sm">
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-14 h-14 bg-rust-500 rounded-xl mb-4">
@@ -52,7 +52,7 @@ export default function Register() {
             </svg>
           </div>
           {!branding.hideBranding && (
-            <h1 className="text-base font-bold text-rust-500 uppercase font-mono tracking-widest">{brandTitle}</h1>
+            <h1 className="text-base font-bold text-rust-400 uppercase font-mono tracking-widest">{brandTitle}</h1>
           )}
           <p className="text-dark-200 text-sm mt-1">Start managing your servers</p>
         </div>
@@ -127,6 +127,6 @@ export default function Register() {
           <Link to="/login" className="text-rust-400 hover:text-rust-300">Sign in</Link>
         </p>
       </div>
-    </div>
+    </main>
   );
 }

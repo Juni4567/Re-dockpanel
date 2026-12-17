@@ -208,7 +208,7 @@ export default function Sites() {
       site.enabled === false
         ? { classes: "bg-warn-500/10 text-warn-400", dot: "bg-warn-400", label: "disabled" }
         : site.status === "active"
-        ? { classes: statusColors.active, dot: "bg-emerald-400", label: "Running" }
+        ? { classes: statusColors.active, dot: "bg-rust-400", label: "Running" }
         : site.status === "stopped"
         ? { classes: statusColors.stopped, dot: "bg-dark-400", label: "Stopped" }
         : { classes: statusColors[site.status] || "bg-dark-700 text-dark-200", dot: "bg-current", label: site.status };
@@ -1131,14 +1131,14 @@ export default function Sites() {
       <div className="p-6 lg:p-8">
 
       {isDesktopApp() && conflictInfo?.in_use && (
-        <div className="mb-6 p-4 bg-amber-500/10 border border-amber-500/20 rounded-xl flex items-center justify-between gap-4">
+        <div className="mb-6 p-4 bg-warn-500/10 border border-warn-500/20 rounded-xl flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <span className="p-2 bg-amber-500/20 text-amber-400 rounded-lg shrink-0" aria-hidden="true">⚠️</span>
+            <span className="p-2 bg-warn-500/20 text-warn-400 rounded-lg shrink-0" aria-hidden="true">⚠️</span>
             <div>
-              <p className="text-sm font-medium text-amber-200">
+              <p className="text-sm font-medium text-warn-300">
                 Port {conflictInfo.preferred_port} in use by {conflictInfo.display_name || conflictInfo.process_name || "another app"}.
               </p>
-              <p className="text-xs text-amber-400/80">
+              <p className="text-xs text-warn-400">
                 Sites are currently being served on port {conflictInfo.active_port}.
               </p>
             </div>
@@ -1146,7 +1146,7 @@ export default function Sites() {
           <button
             type="button"
             onClick={() => setShowPortModal(true)}
-            className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-semibold rounded-lg transition-colors shrink-0"
+            className="px-3 py-1.5 bg-warn-500/20 hover:bg-warn-500/30 text-warn-300 text-xs font-semibold rounded-lg transition-colors shrink-0"
           >
             Change Port
           </button>
@@ -1583,8 +1583,8 @@ export default function Sites() {
                         : folderInspection.is_empty
                         ? "bg-dark-800 border-dark-600 text-dark-200"
                         : folderInspection.detected_type === "invalid"
-                        ? "bg-red-950/40 border-red-800/50 text-red-300"
-                        : "bg-emerald-950/30 border-emerald-800/40 text-emerald-300"
+                        ? "bg-danger-500/10 border-danger-500/30 text-danger-300"
+                        : "bg-rust-500/10 border-rust-500/30 text-rust-300"
                     }`}
                   >
                     <span>
@@ -1654,10 +1654,10 @@ export default function Sites() {
                             setWpDbFile(f);
                             if (f) setWpLocalDb(null);
                           }}
-                          className="text-xs text-dark-200 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-medium file:bg-accent-600 file:text-white hover:file:bg-accent-500 disabled:opacity-40"
+                          className="text-xs text-dark-200 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-medium file:bg-accent-600 file:text-white hover:file:bg-accent-700 disabled:opacity-40"
                         />
                         {wpDbFile && (
-                          <span className="text-[11px] text-emerald-300 font-mono">
+                          <span className="text-[11px] text-rust-400 font-mono">
                             Selected: {wpDbFile.name} ({Math.max(1, Math.round(wpDbFile.size / 1024))} KB)
                           </span>
                         )}
@@ -2123,7 +2123,7 @@ export default function Sites() {
                                 site.php_preset === "wordpress" ? (
                                   <Link
                                     to={`/sites/${site.id}?tab=wordpress`}
-                                    className="p-1.5 rounded hover:bg-dark-700 text-[#38bdf8] transition-colors"
+                                    className="p-1.5 rounded hover:bg-dark-700 text-accent-400 transition-colors"
                                     title="Manage WordPress"
                                   >
                                     <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
@@ -2133,7 +2133,7 @@ export default function Sites() {
                                 ) : (
                                   <button aria-label="Install WordPress"
                                     onClick={() => setWpInstallSite(site)}
-                                    className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-[#38bdf8] transition-colors"
+                                    className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-accent-400 transition-colors"
                                     title="Install WordPress"
                                   >
                                     <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
@@ -2320,7 +2320,7 @@ export default function Sites() {
                                 site.php_preset === "wordpress" ? (
                                   <Link
                                     to={`/sites/${site.id}?tab=wordpress`}
-                                    className="p-1.5 rounded hover:bg-dark-700 text-[#38bdf8] transition-colors"
+                                    className="p-1.5 rounded hover:bg-dark-700 text-accent-400 transition-colors"
                                     title="Manage WordPress"
                                   >
                                     <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
@@ -2330,7 +2330,7 @@ export default function Sites() {
                                 ) : (
                                   <button aria-label="Install WordPress"
                                     onClick={() => setWpInstallSite(site)}
-                                    className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-[#38bdf8] transition-colors"
+                                    className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-accent-400 transition-colors"
                                     title="Install WordPress"
                                   >
                                     <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">

@@ -112,12 +112,12 @@ export default function SiteThumbnail({
 
   const initial = cleanDomain.charAt(0).toUpperCase() || "W";
   const colors = [
-    "from-blue-600 to-indigo-700",
-    "from-emerald-600 to-teal-700",
-    "from-amber-600 to-orange-700",
-    "from-purple-600 to-pink-700",
-    "from-rose-600 to-red-700",
-    "from-cyan-600 to-blue-700",
+    "linear-gradient(to bottom right, #2563eb, #4338ca)",
+    "linear-gradient(to bottom right, #047857, #0f766e)",
+    "linear-gradient(to bottom right, #b45309, #9a3412)",
+    "linear-gradient(to bottom right, #9333ea, #be185d)",
+    "linear-gradient(to bottom right, #e11d48, #b91c1c)",
+    "linear-gradient(to bottom right, #0e7490, #1d4ed8)",
   ];
   const colorIndex = (cleanDomain.charCodeAt(0) + cleanDomain.length) % colors.length;
   const bgGradient = colors[colorIndex];
@@ -150,7 +150,8 @@ export default function SiteThumbnail({
   if (stage === "placeholder") {
     return (
       <div
-        className={`rounded border border-dark-600/60 bg-gradient-to-br ${bgGradient} shrink-0 overflow-hidden relative shadow-xs flex items-center justify-center font-bold text-white select-none ${className}`}
+        className={`rounded border border-dark-600/60 shrink-0 overflow-hidden relative shadow-xs flex items-center justify-center font-bold text-white select-none ${className}`}
+        style={{ backgroundImage: bgGradient }}
         title={`${domain}`}
       >
         <span className="text-xl font-mono uppercase drop-shadow">{initial}</span>

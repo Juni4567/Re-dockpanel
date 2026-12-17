@@ -165,7 +165,7 @@ export default function AuditLogContent() {
                       <td className="px-5 py-3 text-sm text-dark-200 whitespace-nowrap font-mono">{timeAgo(entry.created_at)}</td>
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-2">
-                          <div className="w-6 h-6 rounded-full bg-rust-500/15 text-rust-500 flex items-center justify-center text-xs font-medium shrink-0">{entry.user_email?.[0]?.toUpperCase() || "?"}</div>
+                          <div className="w-6 h-6 rounded-full bg-rust-500/15 text-rust-400 flex items-center justify-center text-xs font-medium shrink-0">{entry.user_email?.[0]?.toUpperCase() || "?"}</div>
                           <span className="text-sm text-dark-50 truncate max-w-[180px] font-mono">{entry.user_email}</span>
                         </div>
                       </td>
@@ -207,7 +207,7 @@ export default function AuditLogContent() {
                       <span className="text-xs text-dark-300 font-mono">{timeAgo(entry.created_at)}</span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <div className="w-5 h-5 rounded-full bg-rust-500/15 text-rust-500 flex items-center justify-center text-[10px] font-medium shrink-0">{entry.user_email?.[0]?.toUpperCase() || "?"}</div>
+                      <div className="w-5 h-5 rounded-full bg-rust-500/15 text-rust-400 flex items-center justify-center text-[10px] font-medium shrink-0">{entry.user_email?.[0]?.toUpperCase() || "?"}</div>
                       <span className="text-xs text-dark-200 font-mono truncate">{entry.user_email}</span>
                     </div>
                     {(entry.target_name || entry.details) && (

@@ -107,7 +107,7 @@ export default function DesktopRedisCard({ initialStatus, onMessage }: DesktopRe
         <span
           className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold ${
             running
-              ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+              ? "bg-rust-500/15 text-rust-300 border border-rust-500/30"
               : "bg-dark-700 text-dark-300 border border-dark-600"
           }`}
         >

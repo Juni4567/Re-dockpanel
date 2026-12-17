@@ -150,10 +150,10 @@ export default function ConfirmDialog({
           <button
             type="button"
             onClick={onConfirm}
-            className={`px-4 py-2 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors ${
+            className={`px-4 py-2 text-xs font-semibold rounded-lg shadow-sm transition-colors ${
               tone === "warn"
-                ? "bg-warn-500 hover:bg-warn-600"
-                : "bg-danger-500 hover:bg-danger-600"
+                ? "bg-warn-500/15 text-warn-400 border border-warn-500/40 hover:bg-warn-500/25"
+                : "bg-danger-500 hover:bg-danger-600 text-white"
             }`}
           >
             {confirmLabel}

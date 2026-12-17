@@ -969,7 +969,7 @@ export default function SiteDetail() {
         <span
           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-mono ${
             healthSummary.score >= 80
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+              ? "bg-rust-500/10 border-rust-500/30 text-rust-300"
               : healthSummary.score >= 50
                 ? "bg-warn-500/10 border-warn-500/30 text-warn-300"
                 : "bg-danger-500/10 border-danger-500/30 text-danger-300"
@@ -993,9 +993,9 @@ export default function SiteDetail() {
         <span
           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-mono ${
             settingsScore.score >= 85
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+              ? "bg-rust-500/10 border-rust-500/30 text-rust-300"
               : settingsScore.score >= 60
-                ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                ? "bg-warn-500/10 border-warn-500/30 text-warn-300"
                 : "bg-danger-500/10 border-danger-500/30 text-danger-300"
           }`}
         >
@@ -1601,9 +1601,9 @@ export default function SiteDetail() {
                       href={buildSiteExternalUrl(site.domain, sslPort, true)}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-2 text-emerald-400 hover:underline font-mono text-xs"
+                      className="inline-flex items-center gap-2 text-rust-400 hover:underline font-mono text-xs"
                     >
-                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                      <span className="w-2 h-2 rounded-full bg-rust-400" />
                       <span>HTTPS Active ({sslPort === 443 ? "Port 443" : `Port ${sslPort}`}) — mkcert Local CA</span>
                     </a>
                   ) : (
@@ -1615,7 +1615,7 @@ export default function SiteDetail() {
                   {site.ssl_enabled ? (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-3 flex-wrap">
-                        <span className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400">
+                        <span className="inline-flex items-center gap-1.5 text-sm font-medium text-rust-400">
                           <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
                             <path fillRule="evenodd" d="M10 1a4.5 4.5 0 0 0-4.5 4.5V9H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-.5V5.5A4.5 4.5 0 0 0 10 1Zm3 8V5.5a3 3 0 1 0-6 0V9h6Z" clipRule="evenodd" />
                           </svg>
@@ -2918,7 +2918,7 @@ export default function SiteDetail() {
                   <button
                     disabled={stagingLoading}
                     onClick={() => setPendingConfirm({ type: "staging_push", label: "This will overwrite production files with staging files. Continue?" })}
-                    className="px-3 py-1.5 bg-warn-600 text-white rounded-lg text-xs font-medium hover:bg-warn-600 disabled:opacity-50 transition-colors"
+                    className="px-3 py-1.5 bg-warn-500/15 text-warn-400 border border-warn-500/40 rounded-lg text-xs font-medium hover:bg-warn-500/25 disabled:opacity-50 transition-colors"
                   >
                     Push to Prod
                   </button>
@@ -2961,7 +2961,7 @@ export default function SiteDetail() {
                   <div className="px-4 py-3 rounded-lg border border-warn-500/30 bg-warn-500/5 flex items-center justify-between">
                     <span className="text-xs font-mono text-warn-400">{pendingConfirm.label}</span>
                     <div className="flex items-center gap-2 shrink-0 ml-4">
-                      <button onClick={executeConfirm} className="px-3 py-1.5 bg-warn-600 text-white text-xs font-bold uppercase tracking-wider hover:bg-warn-600 transition-colors">
+                      <button onClick={executeConfirm} className="px-3 py-1.5 bg-warn-500/15 text-warn-400 border border-warn-500/40 text-xs font-bold uppercase tracking-wider hover:bg-warn-500/25 transition-colors">
                         Continue Anyway
                       </button>
                       <button onClick={() => setPendingConfirm(null)} className="px-3 py-1.5 bg-dark-600 text-dark-200 text-xs font-bold uppercase tracking-wider hover:bg-dark-500 transition-colors">
@@ -3399,8 +3399,8 @@ export default function SiteDetail() {
             <div className="flex items-center gap-2">
               <h2 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Site &amp; PHP Logs</h2>
               {showAccessLogs && liveLogs && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-mono">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rust-500/15 text-rust-400 text-[10px] font-mono">
+                  <span className="w-1.5 h-1.5 rounded-full bg-rust-400 animate-pulse" />
                   LIVE
                 </span>
               )}
@@ -3428,11 +3428,11 @@ export default function SiteDetail() {
                     onClick={() => setLiveLogs((v) => !v)}
                     className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-mono border transition-colors ${
                       liveLogs
-                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+                        ? "border-rust-500/40 bg-rust-500/10 text-rust-400"
                         : "border-dark-600 bg-dark-800 text-dark-300 hover:text-dark-100"
                     }`}
                   >
-                    <span className={`w-1.5 h-1.5 rounded-full ${liveLogs ? "bg-emerald-400 animate-pulse" : "bg-dark-500"}`} />
+                    <span className={`w-1.5 h-1.5 rounded-full ${liveLogs ? "bg-rust-400 animate-pulse" : "bg-dark-500"}`} />
                     {liveLogs ? "Live Tail On" : "Live Tail Off"}
                   </button>
                   <button onClick={() => logType === "php" ? loadPhpErrors() : loadLogs(logType as "access" | "error")} className="text-xs text-rust-400 hover:text-rust-300">

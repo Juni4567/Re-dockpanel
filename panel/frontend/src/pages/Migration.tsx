@@ -411,7 +411,7 @@ export default function Migration() {
           <button
             onClick={handleAnalyze}
             disabled={(inputMode === "path" ? !backupPath.trim() : !backupUrl.trim()) || analyzing}
-            className="px-5 py-2.5 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50"
+            className="px-5 py-2.5 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-600 transition-colors disabled:opacity-50"
           >
             {analyzing ? "Analyzing..." : "Analyze Backup"}
           </button>
@@ -560,7 +560,7 @@ export default function Migration() {
               onClick={handleImport}
               disabled={(selectedSites.size === 0 && selectedDbs.size === 0) || dbsWithoutSite.length > 0}
               title={dbsWithoutSite.length > 0 ? `Choose a site for: ${dbsWithoutSite.join(", ")}` : undefined}
-              className="px-5 py-2.5 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50"
+              className="px-5 py-2.5 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-600 transition-colors disabled:opacity-50"
             >
               Import {selectedSites.size + selectedDbs.size} item{selectedSites.size + selectedDbs.size !== 1 ? "s" : ""}
             </button>
@@ -636,7 +636,7 @@ export default function Migration() {
             {/* `Link`, not `<a href>`: an anchor to an in-app route reloads the
                 whole SPA — it discards the router, refetches the bundle and
                 throws away the migration result the operator is looking at. */}
-            <Link to="/sites" className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors">
+            <Link to="/sites" className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-600 transition-colors">
               View Sites
             </Link>
             <Link to="/databases" className="px-4 py-2 bg-dark-700 text-dark-200 rounded-lg text-sm hover:bg-dark-600 transition-colors">

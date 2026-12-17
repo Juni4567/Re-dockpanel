@@ -99,7 +99,7 @@ export default function SiteTunnelCard({
         <div className="flex items-center gap-2 flex-wrap">
           <span
             className={`inline-block w-2 h-2 rounded-full ${
-              status?.active ? "bg-emerald-400 animate-pulse" : "bg-dark-400"
+              status?.active ? "bg-rust-400 animate-pulse" : "bg-dark-400"
             }`}
           />
           <span className="text-xs font-mono uppercase tracking-wider text-dark-200 font-semibold">
@@ -116,7 +116,7 @@ export default function SiteTunnelCard({
             <button
               type="button"
               onClick={() => openExternalUrl(publicUrl)}
-              className="text-xs font-mono text-emerald-300 hover:underline break-all text-left"
+              className="text-xs font-mono text-rust-400 hover:underline break-all text-left"
             >
               {publicUrl}
             </button>

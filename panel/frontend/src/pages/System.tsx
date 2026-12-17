@@ -411,8 +411,8 @@ function GpuHistoryChart({ gpuIndex, gpuName }: { gpuIndex: number; gpuName: str
         <svg viewBox={`0 0 ${points.length} 100`} preserveAspectRatio="none" className="w-full h-full">
           <defs>
             <linearGradient id={`gpu-grad-${gpuIndex}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="rgb(234,88,12)" stopOpacity="0.3" />
-              <stop offset="100%" stopColor="rgb(234,88,12)" stopOpacity="0" />
+              <stop offset="0%" stopColor="var(--color-rust-400)" stopOpacity="0.3" />
+              <stop offset="100%" stopColor="var(--color-rust-400)" stopOpacity="0" />
             </linearGradient>
           </defs>
           <path
@@ -421,7 +421,7 @@ function GpuHistoryChart({ gpuIndex, gpuName }: { gpuIndex: number; gpuName: str
           />
           <polyline
             points={values.map((v, i) => `${i},${100 - (v / chartMax) * 100}`).join(" ")}
-            fill="none" stroke="rgb(234,88,12)" strokeWidth="1.5" vectorEffect="non-scaling-stroke"
+            fill="none" stroke="var(--color-rust-400)" strokeWidth="1.5" vectorEffect="non-scaling-stroke"
           />
         </svg>
         <div className="absolute top-0 right-0 text-xs text-dark-400 font-mono">{chartMax.toFixed(0)}{unit}</div>

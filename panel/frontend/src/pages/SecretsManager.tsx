@@ -294,7 +294,7 @@ export default function SecretsManager() {
                   </div>
                   <div className="flex justify-end gap-1">
                     <button onClick={() => setEditingVault(null)} className="px-2 py-1 text-dark-200 text-xs font-mono">Cancel</button>
-                    <button onClick={updateVault} className="px-2 py-1 bg-accent-500 text-white rounded text-xs font-medium font-mono">Save</button>
+                    <button onClick={updateVault} className="px-2 py-1 bg-accent-600 hover:bg-accent-700 text-white rounded text-xs font-medium font-mono">Save</button>
                   </div>
                 </div>
               ) : (
@@ -415,7 +415,7 @@ export default function SecretsManager() {
                   </div>
                   <div className="flex justify-end gap-2">
                     <button onClick={() => setEditingSecret(null)} className="px-3 py-1.5 text-dark-200 text-xs font-mono">Cancel</button>
-                    <button onClick={updateSecret} className="px-3 py-1.5 bg-accent-500 text-white rounded-lg text-xs font-medium font-mono">Update</button>
+                    <button onClick={updateSecret} className="px-3 py-1.5 bg-accent-600 hover:bg-accent-700 text-white rounded-lg text-xs font-medium font-mono">Update</button>
                   </div>
                 </div>
               )}

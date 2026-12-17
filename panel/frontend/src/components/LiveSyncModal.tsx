@@ -314,8 +314,8 @@ export default function LiveSyncModal({
         </div>
 
         {/* Safety Indicator Badge */}
-        <div className="flex items-center gap-2 p-3 bg-emerald-950/30 border border-emerald-800/40 rounded-lg text-xs text-emerald-300">
-          <svg className="w-4 h-4 flex-shrink-0 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <div className="flex items-center gap-2 p-3 bg-rust-500/10 border border-rust-500/30 rounded-lg text-xs text-rust-300">
+          <svg className="w-4 h-4 flex-shrink-0 text-rust-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
           </svg>
           <span>
@@ -338,7 +338,7 @@ export default function LiveSyncModal({
                 setPreflightStatus(null);
               }}
               placeholder="https://panel.example.com"
-              className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-100 placeholder-dark-500 focus:outline-none focus:border-accent-500"
+              className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-100 placeholder-dark-400 focus:outline-none focus:border-accent-500"
             />
           </div>
 
@@ -350,7 +350,7 @@ export default function LiveSyncModal({
               value={apiToken}
               onChange={(e) => setApiToken(e.target.value)}
               placeholder="dp_pat_..."
-              className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-100 placeholder-dark-500 focus:outline-none focus:border-accent-500 font-mono"
+              className="w-full px-3 py-2 bg-dark-900 border border-dark-600 rounded-lg text-sm text-dark-100 placeholder-dark-400 focus:outline-none focus:border-accent-500 font-mono"
             />
           </div>
 
@@ -415,7 +415,7 @@ export default function LiveSyncModal({
             {preflightStatus && (
               <span
                 className={`text-xs inline-flex items-center gap-1 font-medium ${
-                  preflightStatus.success ? "text-emerald-400" : "text-red-400"
+                  preflightStatus.success ? "text-rust-400" : "text-danger-400"
                 }`}
               >
                 {preflightStatus.success ? "✓" : "✕"}{" "}
@@ -487,14 +487,14 @@ export default function LiveSyncModal({
             </label>
 
             <label
-              className="flex items-center gap-2 text-xs text-emerald-300 cursor-pointer"
+              className="flex items-center gap-2 text-xs text-rust-400 cursor-pointer"
               title="Skips wp_wc_orders, wp_woocommerce_order_items, wp_users, wp_usermeta, wp_comments, and Action Scheduler tables"
             >
               <input
                 type="checkbox"
                 checked={woocommerceSafe}
                 onChange={(e) => setWoocommerceSafe(e.target.checked)}
-                className="rounded border-dark-600 bg-dark-800 text-emerald-500 focus:ring-0"
+                className="rounded border-dark-600 bg-dark-800 text-rust-500 focus:ring-0"
               />
               WooCommerce Safe Preset
             </label>
@@ -511,7 +511,7 @@ export default function LiveSyncModal({
                 value={customExcludeTables}
                 onChange={(e) => setCustomExcludeTables(e.target.value)}
                 placeholder="e.g. wp_gf_entry, wp_custom_logs"
-                className="w-full px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-200 placeholder-dark-500 focus:outline-none focus:border-accent-500"
+                className="w-full px-2.5 py-1.5 bg-dark-900 border border-dark-600 rounded text-xs font-mono text-dark-200 placeholder-dark-400 focus:outline-none focus:border-accent-500"
               />
             </div>
           )}
@@ -531,13 +531,13 @@ export default function LiveSyncModal({
               </div>
               {diffReport.delta_supported && (
                 <div className="flex flex-wrap gap-3 text-[11px]">
-                  <span className="text-emerald-400">+{diffReport.files_to_add.length} new</span>
-                  <span className="text-amber-300">~{diffReport.files_to_update.length} modified</span>
+                  <span className="text-rust-400">+{diffReport.files_to_add.length} new</span>
+                  <span className="text-warn-400">~{diffReport.files_to_update.length} modified</span>
                   <span className="text-dark-400">{diffReport.files_to_delete.length} extra on target</span>
                 </div>
               )}
               {diffReport.excluded_tables.length > 0 && (
-                <div className="text-[11px] text-emerald-300">
+                <div className="text-[11px] text-rust-400">
                   Protected DB tables ({diffReport.excluded_tables.length}): {diffReport.excluded_tables.slice(0, 6).join(", ")}
                   {diffReport.excluded_tables.length > 6 ? "…" : ""}
                 </div>
@@ -548,7 +548,7 @@ export default function LiveSyncModal({
 
         {/* Error message */}
         {error && (
-          <div className="p-3 bg-red-950/40 border border-red-800/50 rounded-lg text-xs text-red-300">
+          <div className="p-3 bg-danger-500/10 border border-danger-500/30 rounded-lg text-xs text-danger-400">
             {error}
           </div>
         )}
@@ -563,12 +563,12 @@ export default function LiveSyncModal({
                   <span
                     className={
                       step.status === "done"
-                        ? "text-emerald-400"
+                        ? "text-rust-400"
                         : step.status === "in_progress"
                         ? "text-accent-400 animate-pulse"
                         : step.status === "error"
-                        ? "text-red-400"
-                        : "text-dark-500"
+                        ? "text-danger-400"
+                        : "text-dark-400"
                     }
                   >
                     {step.status === "done" ? "✓" : step.status === "error" ? "✕" : "•"}
@@ -590,8 +590,8 @@ export default function LiveSyncModal({
           <div
             className={`p-3 rounded-lg text-xs font-medium ${
               syncResult.success
-                ? "bg-emerald-950/40 border border-emerald-800/40 text-emerald-300"
-                : "bg-red-950/40 border border-red-800/40 text-red-300"
+                ? "bg-rust-500/10 border border-rust-500/30 text-rust-300"
+                : "bg-danger-500/10 border border-danger-500/30 text-danger-300"
             }`}
           >
             {syncResult.message}
@@ -620,7 +620,7 @@ export default function LiveSyncModal({
             type="button"
             onClick={handleStartSync}
             disabled={syncing || (remoteSites.length > 0 && !remoteSiteId)}
-            className="px-4 py-2 bg-accent-600 hover:bg-accent-500 text-white text-xs font-medium rounded-lg shadow-sm transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
+            className="px-4 py-2 bg-accent-600 hover:bg-accent-700 text-white text-xs font-medium rounded-lg shadow-sm transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
           >
             {syncing && (
               <svg className="animate-spin w-3.5 h-3.5 text-white" fill="none" viewBox="0 0 24 24">

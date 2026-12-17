@@ -61,10 +61,10 @@ interface CapturedEmailDetail {
 const AVATAR_TONES = [
   "bg-rust-500/20 text-rust-300 border-rust-500/30",
   "bg-accent-500/20 text-accent-300 border-accent-500/30",
-  "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-  "bg-sky-500/20 text-sky-300 border-sky-500/30",
-  "bg-amber-500/20 text-amber-300 border-amber-500/30",
-  "bg-violet-500/20 text-violet-300 border-violet-500/30",
+  "bg-warn-500/20 text-warn-300 border-warn-500/30",
+  "bg-danger-500/20 text-danger-300 border-danger-500/30",
+  "bg-dark-700 text-dark-100 border-dark-500",
+  "bg-accent-500/15 text-accent-400 border-accent-500/30",
 ];
 
 function senderDisplay(from: string): { label: string; email: string; initials: string; tone: string } {
@@ -350,11 +350,11 @@ export default function DesktopMailCatcher() {
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono border ${
                 status?.running
-                  ? "bg-emerald-950/40 text-emerald-300 border-emerald-800/50"
+                  ? "bg-rust-500/15 text-rust-300 border-rust-500/30"
                   : "bg-dark-800 text-dark-400 border-dark-700"
               }`}
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${status?.running ? "bg-emerald-400" : "bg-dark-500"}`} />
+              <span className={`w-1.5 h-1.5 rounded-full ${status?.running ? "bg-rust-400" : "bg-dark-500"}`} />
               {status?.running && status.smtp_port ? `SMTP ${smtpHost}:${smtpPort}` : "SMTP Offline"}
             </span>
             {unreadCount > 0 && (
@@ -389,7 +389,7 @@ export default function DesktopMailCatcher() {
             type="button"
             onClick={() => setConfirmClear(true)}
             disabled={messages.length === 0}
-            className="px-2.5 py-1.5 bg-dark-800 hover:bg-red-950/50 text-dark-200 hover:text-red-300 text-xs font-medium rounded-lg border border-dark-700 transition-colors disabled:opacity-40"
+            className="px-2.5 py-1.5 bg-dark-800 hover:bg-danger-500/15 text-dark-200 hover:text-danger-300 text-xs font-medium rounded-lg border border-dark-700 transition-colors disabled:opacity-40"
           >
             Clear Inbox
           </button>
@@ -408,8 +408,8 @@ export default function DesktopMailCatcher() {
         <div
           className={`px-3.5 py-2 rounded-lg text-xs border flex items-center justify-between ${
             feedback.type === "success"
-              ? "bg-emerald-950/40 border-emerald-800/40 text-emerald-300"
-              : "bg-red-950/40 border-red-800/40 text-red-300"
+              ? "bg-rust-500/15 border-rust-500/30 text-rust-300"
+              : "bg-danger-500/15 border-danger-500/30 text-danger-300"
           }`}
         >
           <span>{feedback.text}</span>
@@ -747,7 +747,7 @@ export default function DesktopMailCatcher() {
                       type="button"
                       aria-label={`Delete ${m.subject || "email"}`}
                       onClick={() => void handleDeleteMessage(m.id)}
-                      className="inline-flex opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto items-center justify-center absolute top-2.5 right-2.5 px-1.5 py-0.5 rounded bg-dark-900/90 hover:bg-red-950 text-dark-300 hover:text-red-300 border border-dark-700 text-[10px]"
+                      className="inline-flex opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto items-center justify-center absolute top-2.5 right-2.5 px-1.5 py-0.5 rounded bg-dark-900/90 hover:bg-danger-500/15 text-dark-300 hover:text-danger-300 border border-dark-700 text-[10px]"
                     >
                       Delete
                     </button>
@@ -798,7 +798,7 @@ export default function DesktopMailCatcher() {
                     <button
                       type="button"
                       onClick={() => void handleDeleteMessage(selected.id)}
-                      className="px-2 py-1 text-[11px] bg-dark-800 hover:bg-red-950/60 text-dark-300 hover:text-red-300 rounded border border-dark-700"
+                      className="px-2 py-1 text-[11px] bg-dark-800 hover:bg-danger-500/15 text-dark-300 hover:text-danger-300 rounded border border-dark-700"
                     >
                       Delete
                     </button>

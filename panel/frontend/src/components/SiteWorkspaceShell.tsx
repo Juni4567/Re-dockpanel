@@ -27,9 +27,9 @@ const RUNTIME_LABELS: Record<string, string> = {
 };
 
 const STATUS_BADGE: Record<string, string> = {
-  active: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+  active: "bg-rust-500/15 text-rust-300 border-rust-500/30",
   stopped: "bg-dark-700 text-dark-300 border-dark-600",
-  creating: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+  creating: "bg-warn-500/15 text-warn-300 border-warn-500/30",
   error: "bg-danger-500/15 text-danger-300 border-danger-500/30",
 };
 
@@ -184,7 +184,7 @@ export default function SiteWorkspaceShell({
               )}
               {site?.ssl_enabled && (
                 <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-mono text-emerald-300"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rust-500/10 border border-rust-500/25 text-[11px] font-mono text-rust-300"
                   title="HTTPS enabled"
                 >
                   HTTPS

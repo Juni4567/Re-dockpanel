@@ -326,16 +326,16 @@ export default function DesktopStorageCard({
       <div className="p-5 space-y-5">
         {/* Low Disk Space Warning Banner */}
         {summary?.low_disk_space && (
-          <div className="border border-amber-500/50 bg-amber-500/10 rounded-lg p-3.5 flex items-center justify-between gap-3 flex-wrap">
-            <div className="text-xs text-amber-200">
-              <strong className="font-semibold text-amber-100">Low disk space detected (&lt; 2 GB free).</strong>{" "}
+          <div className="border border-warn-500/50 bg-warn-500/10 rounded-lg p-3.5 flex items-center justify-between gap-3 flex-wrap">
+            <div className="text-xs text-warn-300">
+              <strong className="font-semibold text-warn-300">Low disk space detected (&lt; 2 GB free).</strong>{" "}
               Clean safe caches, remove unused PHP runtimes, or prune database bloat to prevent installs or backups from failing.
             </div>
             <button
               type="button"
               disabled={cleaning}
               onClick={handleCleanAllSafe}
-              className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-100 rounded text-xs font-medium shrink-0 disabled:opacity-50"
+              className="px-3 py-1.5 bg-warn-500/20 hover:bg-warn-500/30 border border-warn-500/40 text-warn-300 rounded text-xs font-medium shrink-0 disabled:opacity-50"
             >
               Clean All Safe Files
             </button>
@@ -418,14 +418,14 @@ export default function DesktopStorageCard({
                 type="button"
                 disabled={migrating}
                 onClick={handleMigrateLegacy}
-                className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 rounded-lg text-xs font-medium disabled:opacity-50 shrink-0"
+                className="px-3 py-1.5 bg-warn-500/20 hover:bg-warn-500/30 border border-warn-500/40 text-warn-300 rounded-lg text-xs font-medium disabled:opacity-50 shrink-0"
               >
                 {migrating ? "Migrating..." : "Migrate Legacy DB Data"}
               </button>
             )}
           </div>
           {summary?.has_legacy_db_data && (
-            <p className="text-[11px] text-amber-300/90 font-mono">
+            <p className="text-[11px] text-warn-400 font-mono">
               Legacy data detected ({formatSize((summary.legacy_mariadb_bytes ?? 0) + (summary.legacy_databases_bytes ?? 0))}) at{" "}
               {summary.legacy_mariadb_dir}
             </p>
@@ -495,7 +495,7 @@ export default function DesktopStorageCard({
                           Used by {pv.site_count} {pv.site_count === 1 ? "site" : "sites"}
                         </span>
                       ) : !pv.is_default ? (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono">
+                        <span className="px-1.5 py-0.5 rounded bg-rust-500/15 text-rust-300 text-[10px] font-mono">
                           Unused
                         </span>
                       ) : null}
@@ -519,7 +519,7 @@ export default function DesktopStorageCard({
                           : `Remove unused PHP ${pv.version} runtime`
                       }
                       onClick={() => handleUninstallPhp(pv.version)}
-                      className="px-2.5 py-1 rounded text-xs font-medium border border-dark-500 text-dark-200 hover:border-red-500/50 hover:text-red-300 hover:bg-red-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
+                      className="px-2.5 py-1 rounded text-xs font-medium border border-dark-500 text-dark-200 hover:border-danger-500/50 hover:text-danger-300 hover:bg-danger-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       {removingPhp === pv.version ? "Removing..." : "Remove"}
                     </button>

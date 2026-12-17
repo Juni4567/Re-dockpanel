@@ -186,8 +186,8 @@ function SiteLifecycleToggle({
       disabled={loading}
       className={`p-1.5 rounded hover:bg-dark-700 transition-colors disabled:opacity-50 ${
         isRunning
-          ? "text-red-400 hover:text-red-300"
-          : "text-emerald-400 hover:text-emerald-300"
+          ? "text-danger-400 hover:text-danger-300"
+          : "text-rust-400 hover:text-rust-300"
       }`}
       title={isRunning ? "Stop Site" : "Start Site"}
       aria-label={isRunning ? "Stop Site" : "Start Site"}

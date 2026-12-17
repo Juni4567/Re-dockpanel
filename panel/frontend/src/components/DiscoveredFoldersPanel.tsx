@@ -112,11 +112,11 @@ function detectBadgeClass(detectedType: string): string {
     case "wordpress":
       return "bg-accent-500/15 text-accent-300 border-accent-500/30";
     case "php":
-      return "bg-indigo-500/15 text-indigo-300 border-indigo-500/30";
+      return "bg-accent-500/15 text-accent-400 border-accent-500/30";
     case "node":
-      return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+      return "bg-rust-500/15 text-rust-300 border-rust-500/30";
     case "static":
-      return "bg-sky-500/15 text-sky-300 border-sky-500/30";
+      return "bg-accent-500/10 text-accent-300 border-accent-500/25";
     default:
       return "bg-dark-700 text-dark-300 border-dark-600";
   }
@@ -456,7 +456,7 @@ export default function DiscoveredFoldersPanel({
                           {failure.error}
                         </p>
                         {failure.memorySuggestion && (
-                          <p className="text-amber-300 mt-1 font-medium">
+                          <p className="text-warn-300 mt-1 font-medium">
                             {failure.memorySuggestion}
                           </p>
                         )}
@@ -566,7 +566,7 @@ export default function DiscoveredFoldersPanel({
                   <div className="lg:col-span-6">
                     <label htmlFor="dp-discoveredfolderspanel-3" className="block text-[11px] font-medium text-dark-300 mb-1">
                       Upload Database{" "}
-                      <span className="text-dark-500 font-normal">
+                      <span className="text-dark-400 font-normal">
                         (.sql, .sql.gz, .zip, .sqlite — optional)
                       </span>
                     </label>
@@ -591,7 +591,7 @@ export default function DiscoveredFoldersPanel({
                         className="text-xs text-dark-300 file:mr-2.5 file:py-1 file:px-2.5 file:rounded-md file:border file:border-dark-600 file:text-xs file:font-medium file:bg-dark-700 file:text-dark-100 hover:file:bg-dark-600 max-w-full"
                       />
                       {draft.dbFile && (
-                        <span className="text-[11px] font-mono text-emerald-300">
+                        <span className="text-[11px] font-mono text-rust-400">
                           {`${draft.dbFile.name} (${formatDbBytesShort(draft.dbFile.size)})`}
                         </span>
                       )}

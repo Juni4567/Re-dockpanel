@@ -9,6 +9,7 @@ import { NotificationProvider } from "./context/NotificationContext";
 import LayoutShell from "./components/LayoutShell";
 import RequireRole from "./components/RequireRole";
 import { installGlobalErrorLogger, logger } from "./utils/logger";
+import { isLightTheme, updateMetaThemeColor } from "./context/LayoutStateContext";
 import "./index.css";
 
 installGlobalErrorLogger();
@@ -35,7 +36,8 @@ installGlobalErrorLogger();
   const layout = localStorage.getItem("dp-layout") || "command";
   document.documentElement.setAttribute("data-theme", theme);
   document.documentElement.setAttribute("data-layout", layout);
-  document.documentElement.setAttribute("data-color-scheme", (theme === "clean" || theme === "arctic") ? "light" : "dark");
+  document.documentElement.setAttribute("data-color-scheme", isLightTheme(theme) ? "light" : "dark");
+  updateMetaThemeColor(theme);
 })();
 
 // Retry lazy import — handles stale chunks after deploy

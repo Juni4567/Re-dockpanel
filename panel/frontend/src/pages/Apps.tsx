@@ -2174,7 +2174,7 @@ volumes:
                     <svg viewBox={`0 0 ${(statsHistory[statsTarget] || []).length * 10} 40`} className="w-full h-10" preserveAspectRatio="none">
                       <polyline
                         fill="none"
-                        stroke="#e8956a"
+                        stroke="var(--color-rust-400)"
                         strokeWidth="1.5"
                         points={(statsHistory[statsTarget] || []).map((p, i) => `${i * 10},${40 - (p.cpu / 100) * 40}`).join(' ')}
                       />
@@ -2185,7 +2185,7 @@ volumes:
                     <svg viewBox={`0 0 ${(statsHistory[statsTarget] || []).length * 10} 40`} className="w-full h-10" preserveAspectRatio="none">
                       <polyline
                         fill="none"
-                        stroke="#7c3aed"
+                        stroke="var(--color-accent-400)"
                         strokeWidth="1.5"
                         points={(statsHistory[statsTarget] || []).map((p, i) => `${i * 10},${40 - (p.mem / 100) * 40}`).join(' ')}
                       />
@@ -2215,7 +2215,7 @@ volumes:
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {templates.length === 0 && (
             <div className="col-span-full py-12 text-center">
-              <svg className="w-12 h-12 text-dark-500 mx-auto mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
+              <svg className="w-12 h-12 text-dark-400 mx-auto mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M21 7.5l-2.25-1.313M21 7.5v2.25m0-2.25l-2.25 1.313M3 7.5l2.25-1.313M3 7.5l2.25 1.313M3 7.5v2.25m9 3l2.25-1.313M12 12.75l-2.25-1.313M12 12.75V15m0 6.75l2.25-1.313M12 21.75V19.5m0 2.25l-2.25-1.313m0-16.875L12 2.25l2.25 1.313M21 14.25v2.25l-2.25 1.313m-13.5 0L3 16.5v-2.25" />
               </svg>
               <p className="text-dark-300 font-medium">Could not load app templates</p>

@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { formatDate as formatDateShared, timeAgo } from "../utils/format";
+import { applyBrandAccent } from "../context/BrandingContext";
+import { THEME_CHANGE_EVENT } from "../context/LayoutStateContext";
 
 interface StatusData {
   title: string;
@@ -64,6 +66,17 @@ export default function PublicStatusPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  useEffect(() => {
+    if (!data?.accent_color) return;
+    applyBrandAccent(data.accent_color);
+    const onThemeChange = () => applyBrandAccent(data.accent_color);
+    window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
+    return () => {
+      window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
+      applyBrandAccent("");
+    };
+  }, [data?.accent_color]);
+
   const subscribe = async () => {
     // The response status is what says whether anyone was subscribed. Setting
     // the confirmation unconditionally reported "Subscribed!" for a refusal —
@@ -94,17 +107,17 @@ export default function PublicStatusPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-dark-950 flex items-center justify-center">
+      <main className="min-h-screen bg-dark-950 flex items-center justify-center">
         <div className="w-6 h-6 border-2 border-dark-600 border-t-rust-500 rounded-full animate-spin" />
-      </div>
+      </main>
     );
   }
 
   if (error || !data) {
     return (
-      <div className="min-h-screen bg-dark-950 flex items-center justify-center">
+      <main className="min-h-screen bg-dark-950 flex items-center justify-center">
         <p className="text-dark-400 font-mono text-sm">{error || "Status page not configured"}</p>
-      </div>
+      </main>
     );
   }
 
@@ -120,7 +133,7 @@ export default function PublicStatusPage() {
   const pastIncidents = data.incidents.filter(i => i.status === "resolved" || i.status === "postmortem");
 
   return (
-    <div className="min-h-screen bg-dark-950 text-dark-200">
+    <main className="min-h-screen bg-dark-950 text-dark-200">
       <div className="max-w-3xl mx-auto px-4 py-10">
         {/* Header */}
         <div className="text-center mb-8">
@@ -262,10 +275,10 @@ export default function PublicStatusPage() {
         )}
 
         {/* Footer */}
-        <div className="text-center mt-10 text-xs text-dark-600 font-mono">
+        <div className="text-center mt-10 text-xs text-dark-400 font-mono">
           Last updated {timeAgo(data.updated_at)} — Powered by DockPanel
         </div>
       </div>
-    </div>
+    </main>
   );
 }

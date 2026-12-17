@@ -93,7 +93,7 @@ export default function DesktopBlueprintsCard({ onProvisioned }: DesktopBlueprin
       {message && (
         <div
           className={`px-4 py-2 text-xs border-b border-dark-700 ${
-            message.type === "success" ? "text-emerald-300 bg-emerald-500/10" : "text-danger-300 bg-danger-500/10"
+            message.type === "success" ? "text-rust-400 bg-rust-500/10" : "text-danger-300 bg-danger-500/10"
           }`}
         >
           {message.text}
@@ -157,7 +157,7 @@ export default function DesktopBlueprintsCard({ onProvisioned }: DesktopBlueprin
                   type="button"
                   disabled={busyId === bp.id || !newDomain.trim()}
                   onClick={() => handleProvision(bp)}
-                  className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-medium disabled:opacity-50"
+                  className="px-3 py-1 bg-rust-500 hover:bg-rust-600 text-white rounded text-xs font-medium disabled:opacity-50"
                 >
                   {busyId === bp.id ? "Creating..." : "Create Site"}
                 </button>
