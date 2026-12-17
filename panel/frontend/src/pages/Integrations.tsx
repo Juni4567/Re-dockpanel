@@ -22,13 +22,6 @@ interface WhmcsService {
   status: string;
 }
 
-interface MigrationItem {
-  id: string;
-  container_name: string;
-  status: string;
-  progress_pct: number;
-}
-
 function WhmcsContent() {
   const [config, setConfig] = useState<WhmcsConfig | null>(null);
   const [services, setServices] = useState<WhmcsService[]>([]);
@@ -185,55 +178,7 @@ function WhmcsContent() {
   );
 }
 
-function MigrationsContent() {
-  const [migrations, setMigrations] = useState<MigrationItem[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    api.get<{ migrations: MigrationItem[] }>("/migrations/apps")
-      .then(d => setMigrations(d.migrations || []))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
-
-  return (
-    <div className="space-y-4">
-      <div className="bg-dark-800 rounded-lg border border-dark-500 p-5">
-        <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-3">App Migrations</h3>
-        <p className="text-sm text-dark-200 mb-4">Not implemented. WHMCS can record a migration request here, but nothing processes it — a row stays at 0% for ever, and there is no control anywhere that starts one. Move a container between servers by redeploying it on the target.</p>
-        {loading ? (
-          <div className="animate-pulse space-y-2">
-            <div className="h-8 bg-dark-700 rounded" />
-            <div className="h-8 bg-dark-700 rounded" />
-          </div>
-        ) : migrations.length === 0 ? (
-          <p className="text-dark-400 text-sm">No migrations yet.</p>
-        ) : (
-          <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead><tr className="border-b border-dark-600 bg-dark-700/50">
-              <th className="text-left px-4 py-2 text-xs text-dark-300 uppercase">Container</th>
-              <th className="text-left px-4 py-2 text-xs text-dark-300 uppercase">Status</th>
-              <th className="text-left px-4 py-2 text-xs text-dark-300 uppercase">Progress</th>
-            </tr></thead>
-            <tbody>
-              {migrations.map((m) => (
-                <tr key={m.id} className="border-b border-dark-700">
-                  <td className="px-4 py-2 text-dark-200">{m.container_name}</td>
-                  <td className="px-4 py-2"><span className={`px-2 py-0.5 rounded text-xs ${m.status === "completed" ? "bg-rust-500/20 text-rust-400" : m.status === "failed" ? "bg-danger-500/20 text-danger-400" : "bg-accent-500/20 text-accent-400"}`}>{m.status}</span></td>
-                  <td className="px-4 py-2 text-dark-300">{m.progress_pct}%</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-const INTEGRATION_TABS = ["webhooks", "extensions", "whmcs", "migrations"] as const;
+const INTEGRATION_TABS = ["webhooks", "extensions", "whmcs"] as const;
 type IntegrationTab = (typeof INTEGRATION_TABS)[number];
 
 export default function Integrations() {
@@ -261,7 +206,7 @@ export default function Integrations() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
         <div>
           <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Integrations</h1>
-          <p className="text-sm text-dark-200 mt-1">Webhooks, extensions, billing, and migrations</p>
+          <p className="text-sm text-dark-200 mt-1">Webhooks, extensions, and billing</p>
         </div>
       </div>
       <Tabs
@@ -273,13 +218,11 @@ export default function Integrations() {
           { key: "webhooks" as const, label: "Webhooks" },
           { key: "extensions" as const, label: "Extensions" },
           { key: "whmcs" as const, label: "WHMCS" },
-          { key: "migrations" as const, label: "Migrations" },
         ]}
       />
       {tab === "webhooks" && <WebhookGatewayContent />}
       {tab === "extensions" && <ExtensionsContent />}
       {tab === "whmcs" && <WhmcsContent />}
-      {tab === "migrations" && <MigrationsContent />}
     </div>
   );
 }

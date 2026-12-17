@@ -59,6 +59,7 @@ describe("Desktop Mode Utils", () => {
       "/git-deploys",
       "/terminal",
       "/users",
+      "/account",
     ];
     for (const group of navGroups) {
       for (const item of group.items) {
@@ -73,7 +74,7 @@ describe("Desktop Mode Utils", () => {
     (window as any).__TAURI__ = {};
     expect(isDesktopApp()).toBe(true);
 
-    const devPaths = ["/", "/sites", "/databases", "/wordpress-toolkit", "/mail", "/account"];
+    const devPaths = ["/", "/sites", "/databases", "/wordpress-toolkit", "/mail"];
     for (const group of navGroups) {
       for (const item of group.items) {
         if (devPaths.includes(item.to)) {

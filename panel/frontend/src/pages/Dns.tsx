@@ -659,13 +659,6 @@ export default function Dns() {
                 <span className="block font-bold">PowerDNS</span>
                 <span className="block text-xs text-dark-300 mt-0.5">Self-hosted authoritative DNS</span>
               </button>
-              <div className="flex-1 px-4 py-3 border cursor-not-allowed opacity-60 border-dark-500 bg-dark-900">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-medium text-dark-100">AWS Route53</span>
-                  <span className="px-1.5 py-0.5 bg-dark-700 text-dark-300 rounded text-[10px] font-medium">Coming Soon</span>
-                </div>
-                <p className="text-xs text-dark-300 mt-0.5">Amazon Route53 DNS management</p>
-              </div>
             </div>
           </div>
 

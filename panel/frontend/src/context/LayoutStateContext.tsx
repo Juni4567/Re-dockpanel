@@ -101,28 +101,31 @@ export function LayoutStateProvider({
 
   const isAuthed = Boolean(user?.email);
   const isAdmin = user?.role === "admin";
+  const isDesktop = isDesktopApp();
 
   const fetchCounts = useCallback((signal?: AbortSignal) => {
     if (!isAuthed) return;
-    api
-      .get<{ firing: number }>("/alerts/summary", { signal })
-      .then((s) => {
-        if (!signal?.aborted) setFiringCount(s.firing);
-      })
-      .catch(() => {});
-    api
-      .get<{ open: number }>("/incidents/summary", { signal })
-      .then((s) => {
-        if (!signal?.aborted) setIncidentCount(s.open ?? 0);
-      })
-      .catch(() => {});
+    if (!isDesktop) {
+      api
+        .get<{ firing: number }>("/alerts/summary", { signal })
+        .then((s) => {
+          if (!signal?.aborted) setFiringCount(s.firing);
+        })
+        .catch(() => {});
+      api
+        .get<{ open: number }>("/incidents/summary", { signal })
+        .then((s) => {
+          if (!signal?.aborted) setIncidentCount(s.open ?? 0);
+        })
+        .catch(() => {});
+    }
     api
       .get<{ count: number }>("/notifications/unread-count", { signal })
       .then((d) => {
         if (!signal?.aborted) setNotifCount(d.count);
       })
       .catch(() => {});
-  }, [isAuthed]);
+  }, [isAuthed, isDesktop]);
 
   // Initial fetch + mark-read event listener
   useEffect(() => {
@@ -182,9 +185,9 @@ export function LayoutStateProvider({
 
   useVisibilityInterval(() => checkHealth(), isAdmin ? 30_000 : null);
 
-  // 2FA status & enforcement banner
+  // 2FA status & enforcement banner (Cloud server only)
   useEffect(() => {
-    if (!isAuthed) return;
+    if (!isAuthed || isDesktop) return;
     const controller = new AbortController();
     api
       .get<{ enabled: boolean; enforced?: boolean }>("/auth/2fa/status", {
@@ -198,9 +201,8 @@ export function LayoutStateProvider({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [isAuthed]);
+  }, [isAuthed, isDesktop]);
 
-  const isDesktop = isDesktopApp();
   const visibleGroups = useMemo(() => {
     if (!user) return [];
     return navGroups

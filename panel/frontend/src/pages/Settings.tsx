@@ -519,8 +519,10 @@ export default function Settings() {
     loadSettings();
     loadHealth();
     loadNotifyChannels();
-    loadCanary();
-    loadPanelDomain();
+    if (!desktop) {
+      loadCanary();
+      loadPanelDomain();
+    }
     api.get<{ count: number }>("/system/updates/count")
       .then((d) => setUpdateCount(d.count))
       .catch(() => {});

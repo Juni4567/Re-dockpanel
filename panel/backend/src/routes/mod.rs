@@ -1244,8 +1244,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/databases/{id}/foreign-keys", get(databases::foreign_keys))
         .route("/api/databases/{id}/schema-overview", get(databases::schema_overview))
         .route("/api/databases/{id}/query", post(databases::query))
-        .route("/api/databases/{id}/pitr", get(databases::pitr_config).put(databases::update_pitr_config))
-        .route("/api/databases/{id}/pitr/restore", post(databases::pitr_restore))
         .route("/api/databases/{id}/reset-password", post(databases::reset_password))
         .route("/api/databases/{id}/dumps", get(databases::dumps))
         .route("/api/databases/{id}/import", post(databases::import))
@@ -1689,9 +1687,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/whmcs/config", get(whmcs::get_config).put(whmcs::update_config).delete(whmcs::delete_config))
         .route("/api/whmcs/webhook", post(whmcs::webhook))
         .route("/api/whmcs/services", get(whmcs::list_services))
-        // App migration between servers
-        .route("/api/migrations/apps", get(whmcs::list_migrations).post(whmcs::start_migration))
-        .route("/api/migrations/apps/{id}", get(whmcs::migration_status))
         // Secrets Manager
         .route("/api/secrets/vaults", get(secrets::list_vaults).post(secrets::create_vault))
         .route("/api/secrets/vaults/{vault_id}", delete(secrets::delete_vault).put(secrets::update_vault))

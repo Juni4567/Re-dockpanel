@@ -152,7 +152,7 @@ export const navGroups: NavGroup[] = [
       // behind the `adminOnly` /settings row above, so a client had no door to
       // its own account at all. Never mark this `adminOnly` — the 2FA banner in
       // all four layouts points here, and a non-admin is exactly who it warns.
-      { to: "/account", label: "My Account", iconName: "settings" },
+      { to: "/account", label: "My Account", iconName: "settings", serverOnly: true },
     ],
   },
 ];

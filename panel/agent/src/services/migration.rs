@@ -14,9 +14,9 @@ const MIGRATION_DIR: &str = "/tmp/dockpanel-migration";
 /// per-site SFTP jail hit (`/var/dockpanel-sftp` didn't exist yet either).
 pub const FETCH_DIR: &str = "/var/backups/dockpanel/migration-fetch";
 
-/// Hard ceiling on a fetched archive's size. Generous for a real cPanel/Plesk/
-/// HestiaCP backup, bounded so a misconfigured or hostile URL cannot fill the
-/// disk via a response that never ends.
+/// Hard ceiling on a fetched archive's size. Generous for a real cPanel
+/// backup, bounded so a misconfigured or hostile URL cannot fill the disk via
+/// a response that never ends.
 const MAX_FETCH_BYTES: u64 = 20 * 1024 * 1024 * 1024; // 20 GiB
 
 /// How long a fetch may run before this process gives up on it. Matches
@@ -241,9 +241,7 @@ pub async fn analyze(backup_path: &str, source: &str) -> Result<MigrationInvento
     let root = find_backup_root(&extract_dir).await;
 
     let inventory = match source {
-        "cpanel" => parse_cpanel(&id, &root).await,
-        "plesk" => parse_plesk(&id, &root).await,
-        "hestiacp" => parse_hestiacp(&id, &root).await,
+        "auto" | "cpanel" => parse_cpanel(&id, &root).await,
         _ => Err(format!("Unknown source: {source}")),
     };
 
@@ -257,22 +255,6 @@ pub async fn analyze(backup_path: &str, source: &str) -> Result<MigrationInvento
 }
 
 /// Find the actual root of the extracted backup (skip single top-level dir)
-/// Express `path` relative to `root`, for the paths that travel to the importer.
-///
-/// Everything in a `MigrationInventory` is joined onto the archive root on the
-/// import side, and `import_site_files` rejects any source that starts with `/`,
-/// so an absolute path here is not merely untidy — it cannot be imported at all.
-/// Returns `None` when `path` is not inside `root`, which the caller should
-/// report rather than pass on.
-fn relative_to(path: &Path, root: &Path) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    let rel = rel.to_string_lossy().to_string();
-    if rel.is_empty() {
-        return None;
-    }
-    Some(rel)
-}
-
 async fn find_backup_root(extract_dir: &str) -> String {
     let entries: Vec<_> = std::fs::read_dir(extract_dir)
         .ok()
@@ -402,114 +384,6 @@ async fn parse_cpanel(id: &str, root: &str) -> Result<MigrationInventory, String
         mail_accounts,
         warnings,
     })
-}
-
-/// Parse Plesk backup (stub)
-async fn parse_plesk(id: &str, root: &str) -> Result<MigrationInventory, String> {
-    let root = Path::new(root);
-    let mut sites = Vec::new();
-    let mut databases = Vec::new();
-    let mut warnings = vec!["Plesk import is in beta — some items may not be detected".to_string()];
-
-    // Plesk: look for domains/ directory
-    let domains_dir = root.join("domains");
-    if domains_dir.exists() {
-        for entry in std::fs::read_dir(&domains_dir).ok().into_iter().flatten().flatten() {
-            if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-                let domain = entry.file_name().to_string_lossy().to_string();
-                let httpdocs = entry.path().join("httpdocs");
-                let doc_root = if httpdocs.exists() { httpdocs } else { entry.path() };
-                let (size, count) = dir_stats(&doc_root).await;
-                let runtime = detect_runtime(&doc_root);
-                // Relative to the archive root, like the cPanel parser. Emitting
-                // the absolute path put this straight into `import_site_files`'
-                // own traversal guard, which rejects anything starting with `/`
-                // — so every Plesk site failed at import with "Invalid source
-                // directory path".
-                let Some(rel_doc_root) = relative_to(&doc_root, root) else {
-                    warnings.push(format!("Skipped {domain}: document root is outside the archive"));
-                    continue;
-                };
-                sites.push(MigrationSite {
-                    domain,
-                    doc_root: rel_doc_root,
-                    size_bytes: size,
-                    runtime,
-                    file_count: count,
-                });
-            }
-        }
-    }
-
-    // Plesk: look for databases/ directory
-    let db_dir = root.join("databases");
-    if db_dir.exists() {
-        for entry in std::fs::read_dir(&db_dir).ok().into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(".sql") || name.ends_with(".sql.gz") {
-                let db_name = name.trim_end_matches(".gz").trim_end_matches(".sql").to_string();
-                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                // Carry the directory. `import_database` joins this onto the
-                // archive root, so a bare filename resolved one level too high
-                // and every Plesk database failed with "SQL file not found".
-                databases.push(MigrationDatabase { name: db_name, file: format!("databases/{name}"), size_bytes: size, engine: "mysql".to_string() });
-            }
-        }
-    }
-
-    if sites.is_empty() && databases.is_empty() {
-        warnings.push("No data found — check that this is a valid Plesk backup".to_string());
-    }
-
-    Ok(MigrationInventory { id: id.to_string(), source: "plesk".to_string(), sites, databases, mail_accounts: vec![], warnings })
-}
-
-/// Parse HestiaCP backup (stub)
-async fn parse_hestiacp(id: &str, root: &str) -> Result<MigrationInventory, String> {
-    let root = Path::new(root);
-    let mut sites = Vec::new();
-    let mut databases = Vec::new();
-    let mut warnings = vec!["HestiaCP import is in beta — some items may not be detected".to_string()];
-
-    // HestiaCP: web/ directory
-    let web_dir = root.join("web");
-    if web_dir.exists() {
-        for entry in std::fs::read_dir(&web_dir).ok().into_iter().flatten().flatten() {
-            if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-                let domain = entry.file_name().to_string_lossy().to_string();
-                let public = entry.path().join("public_html");
-                let doc_root = if public.exists() { public } else { entry.path() };
-                let (size, count) = dir_stats(&doc_root).await;
-                let runtime = detect_runtime(&doc_root);
-                // Relative to the archive root — see the note in `parse_plesk`.
-                let Some(rel_doc_root) = relative_to(&doc_root, root) else {
-                    warnings.push(format!("Skipped {domain}: document root is outside the archive"));
-                    continue;
-                };
-                sites.push(MigrationSite { domain, doc_root: rel_doc_root, size_bytes: size, runtime, file_count: count });
-            }
-        }
-    }
-
-    // HestiaCP: db/ directory
-    let db_dir = root.join("db");
-    if db_dir.exists() {
-        for entry in std::fs::read_dir(&db_dir).ok().into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(".sql") || name.ends_with(".sql.gz") {
-                let db_name = name.trim_end_matches(".gz").trim_end_matches(".sql").to_string();
-                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                // Carry the directory — see the note in `parse_plesk`.
-                databases.push(MigrationDatabase { name: db_name, file: format!("db/{name}"), size_bytes: size, engine: "mysql".to_string() });
-            }
-        }
-    }
-
-    if sites.is_empty() && databases.is_empty() {
-        warnings.push("No data found — check that this is a valid HestiaCP backup".to_string());
-    }
-
-    Ok(MigrationInventory { id: id.to_string(), source: "hestiacp".to_string(), sites, databases, mail_accounts: vec![], warnings })
 }
 
 /// Try to find the main domain from cPanel config files

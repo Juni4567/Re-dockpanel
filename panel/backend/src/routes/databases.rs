@@ -580,8 +580,8 @@ async fn get_db_info(
 ) -> Result<(String, String, String, i32, Option<Uuid>), ApiError> {
     // Admin-widened to match create()/list() — see the v2.216.0 audit note on list().
     // This is the shared chokepoint for tables/table_schema/query/table_indexes/
-    // foreign_keys/schema_overview/update_pitr_config/pitr_restore/reset_password/
-    // dumps/import — one fix here covers all 11 callers.
+    // foreign_keys/schema_overview/reset_password/
+    // dumps/import — one fix here covers all 9 callers.
     // LEFT JOIN both owner tables + COALESCE, same pattern as list() — see its comment.
     let row: Option<(String, String, String, Option<i32>, Option<String>, Option<Uuid>)> = sqlx::query_as(
         "SELECT d.name, d.engine, d.db_password_enc, d.port, d.container_id, \
@@ -1221,134 +1221,6 @@ pub(crate) async fn cleanup_provisioned_db(
     if creds.reserved_quota {
         release_reseller_db_slot(state, user_id).await;
     }
-}
-
-// ─── Point-in-Time Recovery (PITR) ─────────────────────────────
-
-#[derive(serde::Deserialize)]
-pub struct PitrConfigRequest {
-    pub pitr_enabled: Option<bool>,
-    pub retention_hours: Option<i32>,
-}
-
-/// GET /api/databases/{id}/pitr — Get PITR configuration.
-pub async fn pitr_config(
-    State(state): State<AppState>,
-    AuthUser(claims): AuthUser,
-    Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    // Verify ownership — admin-widened to match create()/list() (v2.216.0 audit note).
-    // Owner is either a site or a stack (chk_databases_owner enforces exactly one).
-    let _db: (String,) = sqlx::query_as(
-        "SELECT name FROM databases WHERE id = $1 AND (\
-         site_id IN (SELECT s.id FROM sites s WHERE s.user_id = $2 OR EXISTS \
-         (SELECT 1 FROM users u, servers sv WHERE u.id = $2 AND u.role = 'admin' \
-         AND sv.id = s.server_id AND (sv.is_local OR sv.user_id = u.id))) \
-         OR stack_id IN (SELECT st.id FROM docker_stacks st WHERE st.user_id = $2 OR EXISTS \
-         (SELECT 1 FROM users u, servers sv WHERE u.id = $2 AND u.role = 'admin' \
-         AND sv.id = st.server_id AND (sv.is_local OR sv.user_id = u.id))))"
-    )
-        .bind(id).bind(claims.sub)
-        .fetch_optional(&state.db).await
-        .map_err(|e| internal_error("pitr config", e))?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Database not found"))?;
-
-    let config: Option<(bool, i32, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, i64)> =
-        sqlx::query_as(
-            "SELECT pitr_enabled, retention_hours, last_backup_at, last_wal_at, backup_size_bytes \
-             FROM db_pitr_config WHERE database_id = $1"
-        )
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| internal_error("pitr config", e))?;
-
-    match config {
-        Some((enabled, hours, last_backup, last_wal, size)) => {
-            Ok(Json(serde_json::json!({
-                "pitr_enabled": enabled,
-                "retention_hours": hours,
-                "last_backup_at": last_backup,
-                "last_wal_at": last_wal,
-                "backup_size_bytes": size,
-            })))
-        }
-        None => Ok(Json(serde_json::json!({
-            "pitr_enabled": false,
-            "retention_hours": 24,
-        }))),
-    }
-}
-
-/// PUT /api/databases/{id}/pitr — Enable/configure PITR.
-pub async fn update_pitr_config(
-    State(state): State<AppState>,
-    AuthUser(claims): AuthUser,
-    Path(id): Path<Uuid>,
-    _scope: ServerScope,
-    Json(body): Json<PitrConfigRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    // Ownership + container-readiness check (get_db_info also enforces the H1 guard).
-    // No agent call on this path — the handler only persists the intent flag (see the
-    // note below), so the server id this now returns has nothing to dispatch.
-    let (name, _engine, _password, _port, _site_server_id) =
-        get_db_info(&state, id, claims.sub).await?;
-    let enabled = body.pitr_enabled.unwrap_or(false);
-    let hours = body.retention_hours.unwrap_or(24).max(1).min(720);
-
-    // NOTE (v2.19.0): the previous implementation ran `ALTER SYSTEM SET archive_mode='on'`
-    // on enable but the disable path had no inverse — so archiving was un-revertable through
-    // the panel and grew WAL without bound after a container restart (the archive_command
-    // targeted a directory that the accompanying mkdir/pg_basebackup never created, because
-    // those posted to a non-existent agent `/exec` route and were swallowed with `let _ =`).
-    // The harmful/dead container mutation is removed; we persist only the intent flag until
-    // real, symmetric WAL archiving is implemented (pitr_restore returns 501 until then).
-    // Save config
-
-
-    sqlx::query(
-        "INSERT INTO db_pitr_config (database_id, pitr_enabled, retention_hours) \
-         VALUES ($1, $2, $3) \
-         ON CONFLICT (database_id) DO UPDATE SET \
-         pitr_enabled = $2, retention_hours = $3, updated_at = NOW()"
-    )
-    .bind(id)
-    .bind(enabled)
-    .bind(hours)
-    .execute(&state.db)
-    .await
-    .map_err(|e| internal_error("update pitr config", e))?;
-
-    crate::services::activity::log_activity(
-        &state.db, claims.sub, &claims.email,
-        if enabled { "database.pitr_enabled" } else { "database.pitr_disabled" },
-        Some("database"), Some(&name), None, None, claims.key_id,
-    ).await;
-
-    Ok(Json(serde_json::json!({ "ok": true })))
-}
-
-/// POST /api/databases/{id}/pitr/restore — Restore to a specific point in time.
-pub async fn pitr_restore(
-    State(state): State<AppState>,
-    AuthUser(claims): AuthUser,
-    Path(id): Path<Uuid>,
-    _scope: ServerScope,
-    Json(_body): Json<serde_json::Value>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    // Ownership + container-readiness check (get_db_info also enforces the H1 guard).
-    let _ = get_db_info(&state, id, claims.sub).await?;
-
-    // Honesty (v2.19.0): point-in-time restore was never functional and used to LIE.
-    // The postgres branch only wrote a WAL restore-point marker (pg_create_restore_point
-    // performs NO rollback) then returned {ok:true, restored_to:...}; the mysql branch +
-    // the WAL-archive setup posted to a non-existent agent `/exec` route so nothing ran.
-    // Return an explicit 501 instead of a false success until real PITR is implemented
-    // (this also retires the dead mysqlbinlog shell string that only reached the 404 route).
-    Err(err(
-        StatusCode::NOT_IMPLEMENTED,
-        "Point-in-time restore is not yet implemented",
-    ))
 }
 
 /// POST /api/databases/{id}/reset-password — Reset the database password.

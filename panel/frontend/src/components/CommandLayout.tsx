@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { useLayoutState, badgeCount } from "../hooks/useLayoutState";
 import { useBranding } from "../context/BrandingContext";
 import { Icon } from "../data/icons";
+import { isDesktopApp } from "../utils/desktop";
 import LayoutSwitcher from "./LayoutSwitcher";
 import Sidebar from "./Sidebar";
 
@@ -32,6 +33,7 @@ export function CommandHeaderChrome({ showHeader }: { showHeader: boolean }) {
   const state = useLayoutState();
   const branding = useBranding();
   const isLight = state.theme === "clean" || state.theme === "arctic";
+  const isDesktop = isDesktopApp();
 
   if (showHeader) {
     return (
@@ -115,7 +117,7 @@ export function CommandHeaderChrome({ showHeader }: { showHeader: boolean }) {
               </span>
             )}
           </Link>
-          {state.firingCount > 0 && (
+          {!isDesktop && state.firingCount > 0 && (
             <Link
               to="/monitoring?tab=alerts"
               title={`${state.firingCount} firing alert${state.firingCount === 1 ? "" : "s"}`}

@@ -111,7 +111,6 @@ DB_LIST_BODY=$(fnbody "$DATABASES_C" "list")
 DB_CREDENTIALS_BODY=$(fnbody "$DATABASES_C" "credentials")
 DB_REMOVE_BODY=$(fnbody "$DATABASES_C" "remove")
 DB_GET_INFO_BODY=$(fnbody "$DATABASES_C" "get_db_info")
-DB_PITR_CONFIG_BODY=$(fnbody "$DATABASES_C" "pitr_config")
 BUILD_FLEET_PLAN_BODY=$(fnbody "$PANEL_UPDATE_C" "build_fleet_plan")
 START_UPDATE_BODY=$(fnbody "$PANEL_UPDATE_C" "start_panel_update")
 ROLLBACK_BODY=$(fnbody "$PANEL_UPDATE_C" "rollback_to_snapshot")
@@ -174,7 +173,7 @@ else
 fi
 
 # ── §C databases.rs: read/manage handlers admin-widened to match create() ─
-echo "── §C databases.rs: list/credentials/remove/get_db_info/pitr_config admin-widened ──"
+echo "── §C databases.rs: list/credentials/remove/get_db_info admin-widened (pitr_config removed) ──"
 
 for pair in "DB_LIST_BODY:C1:list" "DB_CREDENTIALS_BODY:C2:credentials" "DB_REMOVE_BODY:C3:remove" "DB_GET_INFO_BODY:C4:get_db_info"; do
   var="${pair%%:*}"; rest="${pair#*:}"; id="${rest%%:*}"; name="${rest#*:}"
@@ -185,12 +184,6 @@ for pair in "DB_LIST_BODY:C1:list" "DB_CREDENTIALS_BODY:C2:credentials" "DB_REMO
     bad "$id $name() is missing the admin-widening EXISTS clause — creator/reader mismatch regressed"
   fi
 done
-
-if has "$DB_PITR_CONFIG_BODY" "u\.role = 'admin'" && has "$DB_PITR_CONFIG_BODY" 'sv\.is_local OR sv\.user_id = u\.id'; then
-  ok "C5 pitr_config's inline ownership check carries the same admin-widening"
-else
-  bad "C5 pitr_config's inline check is missing the admin-widening"
-fi
 
 # Positive control: create()'s own predicate (the source of truth these were
 # widened to match) must still be there, unchanged.

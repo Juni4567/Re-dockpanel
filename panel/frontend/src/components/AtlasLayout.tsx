@@ -173,7 +173,7 @@ export function AtlasTopbarChrome() {
           </button>
 
           {/* Alert badge */}
-          {firingCount > 0 && (
+          {!isDesktop && firingCount > 0 && (
             <Link
               to="/monitoring?tab=alerts"
               title={`${firingCount} firing alert${firingCount === 1 ? "" : "s"}`}

@@ -315,10 +315,10 @@ export default function Migration() {
         {/* "and email" used to be here. It was never true: there is no mail import
             route and no mail import function — the request body carries only `sites`
             and `databases`. cPanel archives are PARSED for mail accounts so the
-            wizard can list them, and Plesk and HestiaCP do not even do that. The
-            screen already said so 160 lines below, under the inventory. A header
-            that promises what its own body retracts is worse than silence. #107. */}
-        <p className="text-sm text-dark-300 mt-1">Import sites and databases from cPanel, Plesk, or HestiaCP — mail accounts are listed for reference, not moved</p>
+            wizard can list them. The screen already said so 160 lines below, under
+            the inventory. A header that promises what its own body retracts is
+            worse than silence. #107. */}
+        <p className="text-sm text-dark-300 mt-1">Import sites and databases from cPanel — mail accounts are listed for reference, not moved</p>
       </div>
 
       {/* Step indicator */}
@@ -344,8 +344,6 @@ export default function Migration() {
           <div className="flex gap-3">
             {[
               { id: "cpanel", label: "cPanel", desc: "Full backup (.tar.gz)" },
-              { id: "plesk", label: "Plesk", desc: "Domain backup" },
-              { id: "hestiacp", label: "HestiaCP", desc: "User backup (.tar)" },
             ].map((s) => (
               <button
                 key={s.id}

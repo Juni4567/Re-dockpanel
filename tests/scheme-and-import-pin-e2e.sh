@@ -346,23 +346,8 @@ if S=$(subj "$MIG_SVC"); then
     ok "no importer rebuilds the archive root by hand"
   fi
   # Absolute doc_roots cannot survive import_site_files' own traversal guard, so
-  # no parser may emit one.
-  # Keyed on the CAPABILITY, not on one spelling of the defect. The first draft
-  # forbade `doc_root: doc_root.to_string_lossy`, and probe P6 walked straight
-  # past it by writing `doc_root.display().to_string()` instead — the same
-  # spelling-bound-negative disease as lesson #122. What a correct parser must
-  # DO is pass the path through `relative_to`; what it must never do is hand a
-  # `Path` conversion straight to the field.
-  PARSERS_OK=1
-  for fn in parse_plesk parse_hestiacp; do
-    W=$(fnbody "$S" "$fn")
-    derives "$W" 'relative_to\(&doc_root, root\)' || PARSERS_OK=0
-  done
-  if [ "$PARSERS_OK" = "1" ]; then
-    ok "every path-walking parser makes its doc_root archive-relative"
-  else
-    bad "a path-walking parser no longer makes its doc_root archive-relative"
-  fi
+  # no parser may emit one (parse_plesk/parse_hestiacp stubs were removed; only
+  # parse_cpanel remains).
   # FLATTENED (#383). rustfmt puts a long method chain on its own indented lines,
   # so `doc_root:` and its `.display()` land on DIFFERENT lines and a line-oriented
   # grep sees neither. Gap BOUNDED to one statement (`[^;{}]`), never `.*`.
@@ -372,8 +357,8 @@ if S=$(subj "$MIG_SVC"); then
   else
     ok "no parser hands a filesystem path straight to doc_root"
   fi
-  # The general property behind both arms above, and the one probe P14 used to
-  # get past them: an inventory path is joined ONTO the archive root by the
+  # The general property behind the arm above, and the one probe P14 used to
+  # get past it: an inventory path is joined ONTO the archive root by the
   # importer, so it must never already contain it. Interpolating `{root}` is
   # absolute by another name.
   # FLATTENED (#383) — same subject, same reason: rustfmt breaks a long `format!(`
@@ -384,18 +369,13 @@ if S=$(subj "$MIG_SVC"); then
   else
     ok "no parser embeds the archive root in an inventory path"
   fi
-  if has "$S" 'fn relative_to'; then
-    ok "there is one helper making inventory paths archive-relative"
-  else
-    bad "relative_to is gone"
-  fi
   # A bare filename resolves one level above the directory it was found in.
   # Property, not spelling: the emitted value must CARRY A DIRECTORY. The first
   # draft forbade the literal `file: name,` and probe P9 walked past it with
   # `file: name.clone()`. What matters is that a separator is present, because
   # `import_database` joins this onto the archive root.
   DBS_OK=1
-  for fn in parse_cpanel parse_plesk parse_hestiacp; do
+  for fn in parse_cpanel; do
     W=$(fnbody "$S" "$fn")
     derives "$W" 'file: format!\("[a-z_]+/' || DBS_OK=0
   done

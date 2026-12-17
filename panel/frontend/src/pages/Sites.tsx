@@ -8,7 +8,6 @@ import ProvisionLog, {
   type ProvisionCompatMeta,
 } from "../components/ProvisionLog";
 import ConfirmDialog from "../components/ConfirmDialog";
-import Modal from "../components/Modal";
 import { PrereqCallout, useDnsPrereq } from "../components/Prerequisite";
 import { FieldHelp, InfoTip } from "../components/FieldHelp";
 import PhpVersionPicker from "../components/PhpVersionPicker";
@@ -63,12 +62,6 @@ interface Site {
   owner_role?: string | null;
 }
 
-interface PanelUser {
-  id: string;
-  email: string;
-  role: string;
-}
-
 export default function Sites() {
   const { user } = useAuth();
   const [sites, setSites] = useState<Site[]>([]);
@@ -97,11 +90,6 @@ export default function Sites() {
   /** The one role that may hold sites but never claim a new domain. */
   const isClient = user?.role === "client";
   const [allSites, setAllSites] = useState(false);
-  const [users, setUsers] = useState<PanelUser[]>([]);
-  const [transferFor, setTransferFor] = useState<Site | null>(null);
-  const [transferEmail, setTransferEmail] = useState("");
-  const [transferring, setTransferring] = useState(false);
-  const [notice, setNotice] = useState("");
   const [syncSite, setSyncSite] = useState<Site | null>(null);
   const [wpInstallSite, setWpInstallSite] = useState<Site | null>(null);
   const [conflictInfo, setConflictInfo] = useState<PortConflictInfo | null>(null);
@@ -375,14 +363,6 @@ export default function Sites() {
       reader.onerror = () => reject(new Error("Failed reading selected database file"));
       reader.readAsDataURL(file);
     });
-
-  // The transfer recipient is picked, not typed. A free-text email could only
-  // ever fail late — `transfer` answers 404 "No account with that email" — and
-  // an operator does not carry their clients' addresses in their head.
-  useEffect(() => {
-    if (!isAdmin) return;
-    api.get<PanelUser[]>("/users").then(setUsers).catch(() => setUsers([]));
-  }, [isAdmin]);
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -2369,83 +2349,6 @@ export default function Sites() {
         </div>
       ) : null}
 
-      {notice && (
-        <div role="status" className="mt-4 bg-dark-700 text-dark-100 text-sm px-4 py-3 rounded-lg border border-dark-500">
-          {notice}
-        </div>
-      )}
-
-      {/* Transfer, from the all-sites list rather than the site's own page.
-          It has to live here: once a site belongs to somebody else its detail
-          page answers 404 to the admin, so a control rendered only there can
-          hand a site away and never take it back. */}
-      <Modal
-        isOpen={Boolean(transferFor)}
-        onClose={() => setTransferFor(null)}
-        preventClose={transferring}
-        size="md"
-        titleId="transfer-title"
-        title={transferFor ? `Transfer ${transferFor.domain}` : "Transfer Site"}
-        bodyClassName="p-5"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setTransferFor(null)}
-              disabled={transferring}
-              className="px-4 py-2 text-sm text-dark-300 border border-dark-600 rounded-lg hover:text-dark-100 hover:border-dark-400 transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={!transferEmail || transferring || !transferFor}
-              onClick={() => {
-                if (!transferFor) return;
-                setTransferring(true);
-                api.post(`/sites/${transferFor.id}/transfer`, { email: transferEmail })
-                  .then(() => {
-                    setNotice(`${transferFor.domain} transferred to ${transferEmail}.`);
-                    setTransferFor(null);
-                    fetchSites();
-                  })
-                  .catch((e) => setError(e instanceof Error ? e.message : "Transfer failed"))
-                  .finally(() => setTransferring(false));
-              }}
-              className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 disabled:opacity-50 transition-colors"
-            >
-              {transferring ? "Transferring…" : "Transfer"}
-            </button>
-          </>
-        }
-      >
-        {transferFor && (
-          <>
-            <p className="text-xs text-dark-300">
-              Ownership is exclusive. The account you choose becomes the owner and the current
-              one — {transferFor.owner_email ?? "the current owner"} — stops being it.
-            </p>
-            <label htmlFor="transfer-to" className="block text-sm font-medium text-dark-100 mt-4 mb-1">Transfer to</label>
-            <select
-              id="transfer-to"
-              value={transferEmail}
-              onChange={(e) => setTransferEmail(e.target.value)}
-              className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 outline-none text-sm bg-dark-800"
-            >
-              <option value="">Choose an account…</option>
-              {users
-                /* `suspended` is refused by the endpoint with a 409 — leaving it
-                   out of the list is the same rule stated earlier. Every other
-                   role is a legitimate destination, including admin, which is
-                   how a transfer is undone. */
-                .filter((u) => u.role !== "suspended" && u.email !== transferFor.owner_email)
-                .map((u) => (
-                  <option key={u.id} value={u.email}>{u.email} ({u.role})</option>
-                ))}
-            </select>
-          </>
-        )}
-      </Modal>
       {syncSite && (
         <Suspense fallback={null}>
           <LiveSyncModal

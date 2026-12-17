@@ -26,7 +26,7 @@ pub struct AnalyzeRequest {
     /// exactly one of the two must be set.
     #[serde(default)]
     pub path: String,
-    pub source: Option<String>, // "cpanel", "plesk", "hestiacp"
+    pub source: Option<String>, // "auto", "cpanel"
     /// Fetch the archive from this URL instead of requiring the operator SFTP
     /// it up first (previously the only path — `Migration.tsx` said exactly
     /// that). The agent downloads it into the same `/var/backups/` tree a
@@ -152,7 +152,12 @@ fn fetch_archive_extension(url: &str) -> &'static str {
 /// operator after a password that was always correct.
 const ENGINE_READY_TIMEOUT_SECS: u64 = 120;
 
-/// Analyze a panel backup (cPanel/Plesk/HestiaCP).
+/// Supported backup sources accepted by the migration analyzer.
+fn is_supported_migration_source(source: &str) -> bool {
+    matches!(source, "auto" | "cpanel")
+}
+
+/// Analyze a panel backup (cPanel).
 ///
 /// **Accepted, not performed.** Walking a cPanel archive is minutes of work for
 /// any real account, and every gateway between the browser and this handler
@@ -206,10 +211,10 @@ pub async fn analyze(
     }
 
     let source = body.source.as_deref().unwrap_or("auto");
-    if !["auto", "cpanel", "plesk", "hestiacp"].contains(&source) {
+    if !is_supported_migration_source(source) {
         return Err(err(
             StatusCode::BAD_REQUEST,
-            "Source must be auto, cpanel, plesk, or hestiacp",
+            "Source must be auto or cpanel",
         ));
     }
 
@@ -1416,4 +1421,18 @@ pub async fn remove(
     .await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_supported_migration_source;
+
+    #[test]
+    fn migration_source_rejects_plesk_and_hestiacp() {
+        assert!(is_supported_migration_source("auto"));
+        assert!(is_supported_migration_source("cpanel"));
+        assert!(!is_supported_migration_source("plesk"));
+        assert!(!is_supported_migration_source("hestiacp"));
+        assert!(!is_supported_migration_source(""));
+    }
 }
