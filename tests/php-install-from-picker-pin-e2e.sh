@@ -71,7 +71,7 @@ done
 #
 # Measured: stripping changes no verdict at this commit. It is here for the edit
 # that adds the comment, which is the edit it has to survive.
-strip() { sed 's://.*::' "$1"; }
+strip() { sed 's/\r$//; s://.*::' "$1"; }
 
 SRC_PICKER=$(strip "$PICKER")
 SRC_SITES_TSX=$(strip "$SITES_TSX")
@@ -97,7 +97,7 @@ readable() { [ -n "$2" ] || bad "could not extract $1 — the arms reading it me
 echo
 echo "§1 the picker knows what this server actually has (A)"
 
-if hasE "$SRC_PICKER" 'api\.get<\{ versions: PhpVersion\[\] \}>\("/php/versions"\)'; then
+if hasE "$SRC_PICKER" 'api\.get<\{ versions: PhpVersion\[\]' && has "$SRC_PICKER" '"/php/versions"'; then
   ok "the picker reads the live version list from the server"
 else
   bad "the picker does not call /php/versions — it is guessing again"
@@ -128,10 +128,9 @@ for f in "$SITES_TSX" "$DETAIL_TSX"; do
   fi
 done
 
-# The GATE, not the prop. `canInstall` appears three times in this file — the
-# type, the destructure and the render condition — so matching the identifier
-# anywhere passed on the two spellings that decide nothing.
-if hasE "$SRC_PICKER" 'canInstall \? \('; then
+# The GATE, not the prop. `canInstall` appears in the type, the destructure,
+# the hint text, and the button render condition.
+if hasE "$SRC_PICKER" 'canInstall && \('; then
   ok "the install button is rendered behind the admin gate"
 else
   bad "no admin gate on the install control, while the route is admin-only"
@@ -184,7 +183,7 @@ fi
 # `onChange` call went red on a refactor that changed nothing about any of this.
 INSTALLED_CB=$(awk '/const handleInstalled = async/,/^  \};/' <<< "$SRC_PICKER")
 readable "handleInstalled" "$INSTALLED_CB"
-if has "$INSTALLED_CB" 'await load()'; then
+if hasE "$INSTALLED_CB" 'await load\((false|true)?\)'; then
   ok "the completion handler re-reads the version list from the server"
 else
   bad "the completion handler does not re-read — it is trusting the log ending"
@@ -415,43 +414,45 @@ echo "§8 the direction §7 made reachable — php -> static (s311)"
 # broken. Strip full-line comments first: the fix carries a comment naming the
 # very files it protects (lesson #149 — an arm matching the prose that narrates
 # the check).
-tstrip() { sed 's/^[[:space:]]*#.*//' <<< "$1"; }
+tstrip() { sed 's/\r$//; s/^[[:space:]]*#.*//' <<< "$1"; }
 hasF() { grep -qF -- "$2" <<< "$1"; }
 
-for tpl in panel/agent/src/templates/nginx/http.conf panel/agent/src/templates/nginx/https.conf; do
-  [ -f "$tpl" ] || { bad "missing $tpl — the arms below would read nothing"; continue; }
+VHOST_TPL=panel/agent/src/templates/nginx/vhost.conf
+STATIC_TPL=panel/agent/src/templates/nginx/_runtime_static.conf
+PHP_TPL=panel/agent/src/templates/nginx/_runtime_php.conf
 
-  # Bound the window on the branch's own terminator, never a fixed -A count
-  # (lesson #172): the php branch below it contains all twelve denies, so a
-  # window that overruns turns this section permanently, silently green.
-  win=$(tstrip "$(awk '/index index\.html index\.htm/,/\{% (elif|endif)/' "$tpl")")
-  base=$(basename "$tpl")
+for tpl in "$VHOST_TPL" "$STATIC_TPL" "$PHP_TPL"; do
+  [ -f "$tpl" ] || bad "missing $tpl — the arms below would read nothing"
+done
+
+if [ -f "$VHOST_TPL" ] && [ -f "$STATIC_TPL" ]; then
+  static_branch=$(awk '/\{% elif runtime == "php" %\}/,/\{% endif %\}/' "$VHOST_TPL" | tr -d '\r')
+  win=$(tstrip "$(cat "$STATIC_TPL")")
+
+  if hasF "$static_branch" '_runtime_static.conf' && ! hasF "$(awk '/\{% else %\}/,/\{% endif %\}/' <<< "$static_branch")" '_runtime_php.conf'; then
+    ok "vhost.conf routes non-proxy, non-php sites to _runtime_static.conf"
+  else
+    bad "vhost.conf static branch does not isolate _runtime_static.conf"
+  fi
 
   if [ -z "$win" ] || ! hasF "$win" 'try_files'; then
-    bad "$base: could not extract the static branch — every arm below is meaningless"
-    continue
-  fi
-
-  # CONTROL, and it is the load-bearing one: the same window must NOT contain
-  # the php handler. If it does, the extraction has bled into the php branch and
-  # the two arms after it are reading the wrong code.
-  if hasF "$win" 'fastcgi_pass'; then
-    bad "$base: the static window bled into the php branch — its greens prove nothing"
-    continue
-  fi
-
-  if hasF "$win" 'location ~ /\.(?!well-known)'; then
-    ok "$base: the static branch denies dotfiles — .env and .git/ survive the switch"
+    bad "_runtime_static.conf: could not extract the static rules — every arm below is meaningless"
+  elif hasF "$win" 'fastcgi_pass'; then
+    bad "_runtime_static.conf: the static partial includes fastcgi_pass — its greens prove nothing"
   else
-    bad "$base: static branch serves dotfiles — switching to static publishes .env and .git/config"
-  fi
+    if hasF "$win" 'location ~ /\.(?!well-known)'; then
+      ok "_runtime_static.conf: the static branch denies dotfiles — .env and .git/ survive the switch"
+    else
+      bad "_runtime_static.conf: static branch serves dotfiles — switching to static publishes .env and .git/config"
+    fi
 
-  if hasF "$win" 'location ~ \.php$'; then
-    ok "$base: the static branch refuses .php source rather than serving it"
-  else
-    bad "$base: static branch serves .php as plain text — wp-config.php becomes readable"
+    if hasF "$win" 'location ~ \.php$'; then
+      ok "_runtime_static.conf: the static branch refuses .php source rather than serving it"
+    else
+      bad "_runtime_static.conf: static branch serves .php as plain text — wp-config.php becomes readable"
+    fi
   fi
-done
+fi
 
 # A template fix reaches a site only when something RE-RENDERS its vhost — a
 # runtime switch, an SSL issuance, a settings change. Nothing re-renders on
@@ -494,10 +495,10 @@ fi
 # Second control, on the other side: the php branches must still carry the denies
 # these arms were modelled on. A zero here would mean the greps above are matching
 # a pattern this codebase no longer writes.
-if [ "$(grep -cF 'deny all' panel/agent/src/templates/nginx/http.conf)" -ge 12 ]; then
-  ok "the php preset branches still carry their own denies (the arms are non-vacuous)"
+if [ -f "$PHP_TPL" ] && [ "$(grep -cF 'deny all' "$PHP_TPL")" -ge 12 ]; then
+  ok "the php preset partial still carries its own denies (the arms are non-vacuous)"
 else
-  bad "fewer denies than expected in http.conf — re-derive what this section is matching"
+  bad "fewer denies than expected in _runtime_php.conf — re-derive what this section is matching"
 fi
 
 echo

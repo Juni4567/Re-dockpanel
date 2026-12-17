@@ -66,6 +66,7 @@ done
 # stripper merely removed — failure in the reassuring direction.
 code() {
   perl -0777 -pe '
+    s{\r}{}g;
     s{\{/\*.*?\*/\}}{}gs;
     s{^[ \t]*/\*.*?\*/[ \t]*$}{}gms;
     s{^\s*//.*$}{}gm;
@@ -184,7 +185,7 @@ echo "== §B  site access has ONE definition, and its admin arm is bounded =="
 HELPERS=panel/backend/src/helpers.rs
 [ -f "$HELPERS" ] || bad "MISSING SUBJECT FILE: $HELPERS"
 H=$(subj "$HELPERS") || bad "helpers.rs stripped to nothing"
-HRAW=$(perl -0777 -pe 's/\s+/ /g' "$HELPERS")
+HRAW=$(perl -0777 -pe 's/\r//g; s/\s+/ /g' "$HELPERS")
 
 # B1  ONE definition of the predicate, and it is in helpers.rs.
 NDEF=$(grep -c 'pub const SITE_CALLER_PREDICATE' <<< "$H")
@@ -302,7 +303,7 @@ AC=$(subj "$AUTHCTX") || bad "AuthContext.tsx stripped to nothing"
 # `setActiveServerId` has always had a removeItem for the manual clear path. It
 # matched the wrong occurrence and tested nothing. Caught by running the suite
 # at the previous tag, which is the only reason it is written this way.
-FETCH=$(perl -0777 -ne 'print $1 if /const fetchServers\s*=\s*useCallback\(async \(\)\s*=>\s*\{(.*?)\n\s*\}, \[\]\);/s' <<< "$SC")
+FETCH=$(perl -0777 -ne 'print $1 if /const fetchServers\s*=\s*useCallback\(async \((?:signal\?: AbortSignal)?\)\s*=>\s*\{(.*?)\n\s*\}, \[\]\);/s' <<< "$SC")
 if [ -z "$FETCH" ]; then
   bad "D1 ServerContext clears a stored server id its own list cannot back — fetchServers closure not found"
 elif grep -qE 'removeItem\("dp-active-server"\)' <<< "$FETCH"; then
@@ -314,7 +315,7 @@ fi
 # And the source: the value must not survive a sign-out into the next account.
 # Scoped to the logout closure rather than the file, so the arm cannot be
 # satisfied by an unrelated removeItem elsewhere in the context.
-LOGOUT=$(perl -0777 -ne 'print $1 if /const logout\s*=\s*\(\)\s*=>\s*\{(.*?)\n\s*\};/s' <<< "$AC")
+LOGOUT=$(perl -0777 -ne 'print $1 if /const logout\s*=\s*(?:useCallback\()?(?:async )?\(\)\s*=>\s*\{(.*?)\n\s*\}(?:, \[\])?\);/s' <<< "$AC")
 if [ -z "$LOGOUT" ]; then
   bad "D2 AuthContext drops the selected server on logout — logout closure not found"
 elif grep -qE 'removeItem\("dp-active-server"\)' <<< "$LOGOUT"; then
@@ -327,8 +328,7 @@ fi
 # in is an SPA state change, not a remount, so an effect keyed on mount alone
 # leaves the previous account's selection in place until the 60s poll — long
 # enough for a client's first screen to fail on a fix that had already shipped.
-EFFECT=$(perl -0777 -ne 'print $1 if /useEffect\(\(\)\s*=>\s*\{\s*fetchServers\(\);(.*?)\}, \[([^\]]*)\]\);/s' <<< "$SC")
-DEPS=$(perl -0777 -ne 'print $1 if /fetchServers\(\);.*?\}, \[([^\]]*)\]\);/s' <<< "$SC")
+DEPS=$(perl -0777 -ne 'print $1 if /fetchServers\([^)]*\);.*?\}, \[([^\]]*)\]\);/s' <<< "$SC")
 if grep -qE 'user\?\.id' <<< "$DEPS"; then
   ok "D3 the server list is re-read when the signed-in account changes"
 else

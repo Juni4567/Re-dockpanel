@@ -60,6 +60,7 @@ code() {
   # missing file and proving only that it aborts.
   [ -f "$1" ] || return 0
   perl -0777 -pe '
+    s{\r}{}g;
     s{^[ \t]*/\*.*?\*/[ \t]*$}{}gms;
     s{^\s*//.*$}{}gm;
     s{^\s*///.*$}{}gm;
@@ -208,14 +209,29 @@ done
 echo
 echo "── §D the 2FA banner links to a page a non-admin can open ──"
 
-for L in CommandLayout GlassLayout AtlasLayout NexusLayout; do
-  BLOCK=$(jsxblock "$(code "panel/frontend/src/components/$L.tsx")" 'twoFaEnforced && !')
-  if [ -z "$BLOCK" ]; then
-    bad "D-$L has no twoFaEnforced block — the banner is gone, not fixed"
-  elif has "$BLOCK" '/account' && ! has "$BLOCK" '/settings'; then
-    ok "D-$L sends 'Set Up 2FA' to /account"
+# LayoutShell unifies all layouts (Command, Glass, Atlas) around one persistent
+# content column and one shared 2FA banner; check LayoutShell directly and verify
+# none of the layout chrome modules introduce a separate /settings 2FA banner.
+SHELL_C=$(code "panel/frontend/src/components/LayoutShell.tsx")
+BLOCK=$(jsxblock "$SHELL_C" 'twoFaEnforced && !')
+if [ -z "$BLOCK" ]; then
+  bad "D-LayoutShell has no twoFaEnforced block — the banner is gone, not fixed"
+elif has "$BLOCK" '/account' && ! has "$BLOCK" '/settings'; then
+  ok "D-LayoutShell sends 'Enable it' / 2FA banner to /account across all layouts"
+else
+  bad "D-LayoutShell still points the warned role at a page its nav does not carry"
+fi
+if has "$(flat "$MAIN_C")" 'element=\{<LayoutShell'; then
+  ok "D-main routes authenticated pages through the unified LayoutShell"
+else
+  bad "D-main no longer mounts LayoutShell for authenticated routes"
+fi
+for L in CommandLayout GlassLayout AtlasLayout; do
+  LC=$(code "panel/frontend/src/components/$L.tsx")
+  if has "$LC" 'twoFaEnforced' && has "$(jsxblock "$LC" 'twoFaEnforced && !')" '/settings'; then
+    bad "D-$L carries a layout-local twoFaEnforced banner pointing at /settings"
   else
-    bad "D-$L still points the warned role at a page its nav does not carry"
+    ok "D-$L relies on LayoutShell's /account 2FA banner without a /settings override"
   fi
 done
 

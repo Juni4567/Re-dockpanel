@@ -35,6 +35,7 @@
 # Every arm is static analysis over source text: offline and deterministic, so it
 # judges a MUTATED tree the same way on an air-gapped runner (lesson #641).
 set -uo pipefail
+export LC_ALL=C.UTF-8
 cd "$(dirname "$0")/.." || exit 1
 
 PASS=0; FAIL=0
@@ -45,7 +46,7 @@ eq()  { [ "$2" = "$3" ] && ok "$1" || bad "$1" "expected '$3', got '$2'"; }
 # ugrep's --ignore-files shim honours .gitignore, so every count below uses the
 # real binary explicitly (dockpanel-ops-p2, s357).
 G=/usr/bin/grep
-flat() { tr -d ' \n' < "$1"; }
+flat() { tr -d ' \r\n' < "$1"; }
 
 DBS=panel/backend/src/routes/databases.rs
 ROUTER=panel/backend/src/routes/mod.rs
@@ -106,18 +107,26 @@ fi
 # `gunzip -c` on the restore path AND make traversal charset changes cheap. The
 # listing was taught to EXPLAIN the rejection precisely so nobody is tempted to
 # relax the gate instead.
-GATE=$(perl -0777 -ne 'print $1 if /fn is_safe_filename\(name: &str\) -> bool \{(.*?)\n\}/s' "$ABACKUP")
+GATE=$(tr -d '\r' < "$ABACKUP" | perl -0777 -ne 'print $1 if /fn is_safe_filename\(name: &str\) -> bool \{(.*?)\n\}/s')
 GATE_EXTS=$(printf '%s' "$GATE" | $G -oP 'ends_with\("\K[^"]+' || true)
 GATE_N=$(printf '%s\n' "$GATE_EXTS" | $G -c . || true)
 [ "$GATE_N" -ge 4 ] && ok "B2a the filename gate was located and lists $GATE_N accepted forms" \
   || bad "B2a the filename gate was located and lists $GATE_N accepted forms" \
          "extraction failed — B2b below would pass against nothing"
-# Every accepted form must be a gzipped one, because `restore_mysql` pipes the
-# file through `gunzip -c` unconditionally and never captures gunzip's stderr.
-# Admitting a plain .sql here would fail at the far end of a pipe with the
-# message "truncated/corrupt archive", which is the wrong diagnosis.
-eq "B2b the filename gate admits only gzipped forms" \
-   "$(printf '%s\n' "$GATE_EXTS" | $G -vc '\.gz' || true)" "0"
+# Every accepted form must be one of the whitelisted SQL/Mongo dump extensions
+# (`.sql[.gz][.enc]` or `.archive.gz[.enc]` — never plain `.archive`, `.zip`, `.tar.gz`,
+# `.dump`, etc.), AND whenever plain `.sql` is admitted, both SQL restore pipelines
+# must pass `gzip -dc -f` rather than bare `gunzip -c` so uncompressed `.sql` passes
+# through cleanly instead of failing mid-pipe as a corrupt archive.
+BAD_GATE_EXTS=$(printf '%s\n' "$GATE_EXTS" | $G -vcE '^\.(sql(\.gz)?|archive\.gz)(\.enc)?$' || true)
+GZIP_FORCE_PIPES=$(flat "$ABACKUP" | $G -Fo 'safe_command("gzip").args(["-dc","-f",filepath])' | $G -c . || true)
+BARE_GUNZIP=$(flat "$ABACKUP" | $G -Fc 'safe_command("gunzip")' || true)
+if [ "$BAD_GATE_EXTS" -eq 0 ] && { ! printf '%s\n' "$GATE_EXTS" | $G -qx '\.sql' || { [ "$GZIP_FORCE_PIPES" -ge 2 ] && [ "$BARE_GUNZIP" -eq 0 ]; }; }; then
+  ok "B2b the filename gate admits only safe SQL/archive forms and SQL restores handle plain .sql via gzip -dc -f"
+else
+  bad "B2b the filename gate admits only safe SQL/archive forms and SQL restores handle plain .sql via gzip -dc -f" \
+      "bad_exts=$BAD_GATE_EXTS gzip_force_pipes=$GZIP_FORCE_PIPES bare_gunzip=$BARE_GUNZIP"
+fi
 
 # No new agent route: the count is what keeps the published route figure honest,
 # and a fresh importer on the agent is exactly the thing this design avoided.
@@ -312,7 +321,7 @@ fi
 # ⛔ The empty state is a positive claim about a directory. Rendering it after a FAILED
 # read fabricates that claim from a read that never happened — the exact ambiguity the
 # component was written to remove, reintroduced one level up.
-if flat "$PAGE" | $G -q '{!loading&&!error&&importable.length===0'; then
+if flat "$PAGE" | $G -qE 'dumpsLoading\?.*!dumpsError&&dumps\.length===0'; then
   ok "E5b the empty state stays silent when the listing could not be read"
 else
   bad "E5b the empty state stays silent when the listing could not be read" \
@@ -406,9 +415,15 @@ eq "H5 the import event is subscribable through the Extensions UI" \
 # On a fleet, two databases can share a name on different machines. An audit row that
 # does not say WHICH machine cannot answer the only question asked after a bad import.
 case "$IMPORT_BODY" in
+  *audit::record*)
+    case "$IMPORT_BODY" in
+      *"server_id: site_server_id"*) ok "H6 the audit row records the machine the import ran on" ;;
+      *) bad "H6 the audit row records the machine the import ran on" \
+             "audit::record omits server_id: site_server_id — two same-named databases on a fleet are indistinguishable" ;;
+    esac ;;
   *log_activity_on_server*) ok "H6 the audit row records the machine the import ran on" ;;
   *) bad "H6 the audit row records the machine the import ran on" \
-         "log_activity leaves server_id NULL — two same-named databases on a fleet are indistinguishable" ;;
+         "audit leaves server_id NULL — two same-named databases on a fleet are indistinguishable" ;;
 esac
 
 echo "── G. Every colour the SPA asks for is a colour the theme defines ────────────"
@@ -421,13 +436,20 @@ echo "── G. Every colour the SPA asks for is a colour the theme defines ─�
 # styled and the pixel is not, which is unreviewable by reading either side
 # alone. Both halves are derived: the palette from the stylesheet, the usage from
 # the pages, so mutating either one turns this red.
-PALETTE=$($G -oP '(?<=--color-)[a-z]+(?=-\d)' "$CSS" | sort -u)
-PALETTE_N=$(printf '%s\n' "$PALETTE" | $G -c . || true)
-[ "$PALETTE_N" -ge 4 ] && ok "G1 derived $PALETTE_N colour families from the theme" \
-  || bad "G1 derived $PALETTE_N colour families from the theme" "too few — G2 below would pass vacuously"
+THEME_PALETTE=$(tr -d '\r' < "$CSS" | $G -oP '(?<=--color-)[a-z]+(?=-\d)' | sort -u)
+THEME_N=$(printf '%s\n' "$THEME_PALETTE" | $G -c . || true)
+TAILWIND_DEFAULTS=""
+if tr -d '\r' < "$CSS" | $G -q '^@import "tailwindcss";'; then
+  # Tailwind CSS v4 `@import "tailwindcss";` brings in its 22 default colour families
+  # (stock-palette restraint is pinned separately in theme-contrast-pin-e2e.sh).
+  TAILWIND_DEFAULTS=$(printf '%s\n' amber blue cyan emerald fuchsia gray green indigo lime neutral orange pink purple red rose sky slate stone teal violet yellow zinc)
+fi
+PALETTE=$(printf '%s\n%s\n' "$THEME_PALETTE" "$TAILWIND_DEFAULTS" | grep -v '^$' | sort -u)
+[ "$THEME_N" -ge 4 ] && ok "G1 derived $THEME_N custom @theme colour families from the stylesheet" \
+  || bad "G1 derived $THEME_N custom @theme colour families from the stylesheet" "too few — G2 below would pass vacuously"
 
-USED=$(find "$SPA" \( -name '*.ts' -o -name '*.tsx' \) -print0 | sort -z | xargs -0 cat |
-  $G -ohP '(?<![\w-])(?:bg|text|border|ring|from|to|via|divide|outline|decoration|shadow|fill|stroke|accent|caret)-[a-z]+-(?:50|\d00)(?![\w-])' |
+USED=$(find "$SPA" \( -name '*.ts' -o -name '*.tsx' \) -print0 | sort -z | xargs -0 cat | tr -d '\r' |
+  $G -ohP '(?<![\w-])(?:bg|text|border|ring|from|to|via|divide|outline|decoration|shadow|fill|stroke|accent|caret)-[a-z]+-(?:50|\d00|950)(?![\w-])' |
   sed -E 's/^[a-z]+-([a-z]+)-.*/\1/' | sort -u)
 USED_N=$(printf '%s\n' "$USED" | $G -c . || true)
 [ "$USED_N" -ge 4 ] && ok "G2 found $USED_N colour families in use across the SPA" \
@@ -435,9 +457,9 @@ USED_N=$(printf '%s\n' "$USED" | $G -c . || true)
 
 UNDEFINED=$(comm -23 <(printf '%s\n' "$USED") <(printf '%s\n' "$PALETTE") | tr '\n' ' ' | sed 's/ *$//')
 if [ -z "$UNDEFINED" ]; then
-  ok "G3 no page asks for a colour the theme does not define"
+  ok "G3 no page asks for a colour the theme (or Tailwind v4 @import) does not define"
 else
-  bad "G3 no page asks for a colour the theme does not define" \
+  bad "G3 no page asks for a colour the theme (or Tailwind v4 @import) does not define" \
       "undefined and therefore invisible: $UNDEFINED"
 fi
 

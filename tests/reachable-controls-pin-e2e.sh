@@ -196,11 +196,10 @@ ge "F1 the withdrawn-claims register carries point-in-time recovery" \
 eq "F2 the README no longer advertises point-in-time recovery" \
    "$($G -ci 'point-in-time recovery' README.md)" "0"
 
-# F3: the toggle says what it actually stores. Keyed on the operator-facing message
-# specifically — the phrase "not implemented" also appears in the button's title
-# attribute, so an arm on it stayed green when the message itself was reverted.
-ge "F3 the PITR control discloses that nothing is archived" \
-   "$($G -c 'nothing is being archived' "$DBUI")" "1"
+# F3: the fake PITR control was completely removed from Databases.tsx so the
+# product neither claims nor offers an unimplemented WAL/binlog backup toggle.
+eq "F3 the fake PITR control is removed from Databases.tsx" \
+   "$($G -ciE 'db_pitr_config|point-in-time recovery|\bpitr\b' "$DBUI" || true)" "0"
 
 echo
 echo "── G. A route literal compared against the nav registry still resolves ─"
@@ -324,12 +323,21 @@ eq "§H every page that arms a confirmation renders it through ConfirmDialog" \
    "$(printf '%s' "$missing" | sed 's/^ //')" ""
 
 # The component's two safety properties, keyed on the operation rather than on a
-# name a comment could satisfy. Focusing Confirm would leave a destructive action
-# one Enter away; portalling is what makes the offset question disappear.
-n=$("$G" -c 'cancelRef.current?.focus()' panel/frontend/src/components/ConfirmDialog.tsx || true)
-eq "§H focus goes to Cancel, never to the destructive button" "$n" "1"
-n=$("$G" -c 'document.body,' panel/frontend/src/components/ConfirmDialog.tsx || true)
-eq "§H the dialog portals out of the page's scroll container" "$n" "1"
+# name a comment could satisfy. ConfirmDialog delegates to Modal, passing
+# `initialFocusRef={cancelRef}` (bound to the Cancel button), and Modal both
+# focuses `initialFocusRef.current` and portals into `document.body`.
+n_ref=$("$G" -Fc 'initialFocusRef={cancelRef}' panel/frontend/src/components/ConfirmDialog.tsx || true)
+n_btn=$("$G" -Fc 'ref={cancelRef}' panel/frontend/src/components/ConfirmDialog.tsx || true)
+n_foc=$("$G" -c 'initialFocusRef\.current\.focus()' panel/frontend/src/components/Modal.tsx || true)
+[ "${n_ref:-0}" -ge 1 ] && [ "${n_btn:-0}" -ge 1 ] && [ "${n_foc:-0}" -ge 1 ] \
+  && ok "§H focus goes to Cancel, never to the destructive button" \
+  || bad "§H focus goes to Cancel, never to the destructive button" "expected ConfirmDialog initialFocusRef={cancelRef} + Modal initialFocusRef.current.focus()"
+
+n_mdl=$("$G" -c '<Modal' panel/frontend/src/components/ConfirmDialog.tsx || true)
+n_prt=$("$G" -c 'createPortal(content, document\.body)' panel/frontend/src/components/Modal.tsx || true)
+[ "${n_mdl:-0}" -ge 1 ] && [ "${n_prt:-0}" -ge 1 ] \
+  && ok "§H the dialog portals out of the page's scroll container" \
+  || bad "§H the dialog portals out of the page's scroll container" "expected ConfirmDialog -> Modal -> createPortal(..., document.body)"
 
 echo
 

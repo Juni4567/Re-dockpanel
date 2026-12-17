@@ -65,7 +65,8 @@ DASH=panel/frontend/src/pages/Dashboard.tsx
 TERM=panel/frontend/src/pages/Terminal.tsx
 PAL=panel/frontend/src/components/CommandPalette.tsx
 NAV=panel/frontend/src/data/navItems.ts
-LAY=panel/frontend/src/hooks/useLayoutState.ts
+LAY=panel/frontend/src/context/LayoutStateContext.tsx
+SIDEBAR=panel/frontend/src/components/Sidebar.tsx
 API=panel/backend/src/routes/dashboard.rs
 BTERM=panel/backend/src/routes/terminal.rs
 ATERM=panel/agent/src/routes/terminal.rs
@@ -80,6 +81,7 @@ done
 # most arms would pass by matching the prose that narrates them.
 code() {
   perl -0777 -pe '
+    s{\r}{}g;
     s{\{/\*.*?\*/\}}{}gs;
     s{^[ \t]*/\*.*?\*/[ \t]*$}{}gms;
     s{^\s*//.*$}{}gm;
@@ -170,7 +172,7 @@ fi
 for pair in "A6:Updates:up to date" "A7:Mail Queue:messages" "A8:Bandwidth:formatSize" "A9:Docker:running"; do
   arm=${pair%%:*}; rest=${pair#*:}; label=${rest%%:*}; tail=${rest#*:}
   if need "$DASH_S" "$arm"; then
-    if within "$DASH_S" '\{isAdmin && \(' "$label" 300 && within "$DASH_S" "$label" "$tail" 400; then
+    if within "$DASH_S" '\{isAdmin && (!desktop && )?\(' "$label" 300 && within "$DASH_S" "$label" "$tail" 400; then
       ok "$arm the $label cell is admin-gated"
     else
       bad "$arm the $label cell renders to a non-admin — a host figure stated as zero"
@@ -182,7 +184,7 @@ done
 # sibling "Add Site" link three lines below was already gated for exactly this
 # reason: the fix landed on one of the two links.
 if need "$DASH_S" A10; then
-  if within "$DASH_S" '\{isAdmin && \(' 'Deploy App' 700; then
+  if within "$DASH_S" '\{isAdmin && (!desktop && )?\(' 'Deploy App' 700; then
     ok "A10 the Deploy App shortcut is admin-gated"
   else
     bad "A10 the Deploy App shortcut is offered to a role that Apps.tsx redirects away"
@@ -228,10 +230,11 @@ if need "$API_S" B4; then
   fi
 fi
 
-# B5 — security_scans has NO user column to filter by, so the only correct
-# tenant answer is not to answer.
+# B5 — security_scans has NO user column to filter by, so inside intelligence()
+# the host-wide scan query must stay gated on `if host_scoped`.
 if need "$API_S" B5; then
-  if within "$API_S" 'let scan_findings.*=\s*if host_scoped' 'security_scans' 400; then
+  INTEL_BODY=$(perl -0777 -ne 'print $1 if /pub async fn intelligence\((.*?)\n\}\n/s' <<< "$API_S")
+  if [ -n "$INTEL_BODY" ] && within "$INTEL_BODY" 'if host_scoped \{' 'security_scans' 300; then
     ok "B5 the host security-scan totals are admin-only"
   else
     bad "B5 the host security-scan totals reach every role again"
@@ -257,8 +260,9 @@ if need "$NAV_S" C2; then
   fi
 fi
 if need "$LAY_S" C3; then
-  if has "$LAY_S" 'isNavVisible\(item, user\.role\)'; then
-    ok "C3 the sidebar reads the shared predicate"
+  SIDE_S=$(subj "$SIDEBAR" || true)
+  if has "$LAY_S" 'isNavVisible\(item, user\.role\)' && has "$SIDE_S" 'state\.visibleGroups'; then
+    ok "C3 the sidebar reads the shared predicate (via LayoutStateContext visibleGroups)"
   else
     bad "C3 the sidebar has re-inlined its own copy of the role filter"
   fi

@@ -155,9 +155,9 @@ fi
 
 echo
 echo "== B. git_build.rs clone_or_pull: both network legs are annotated =="
-windowHasKillOnDrop "$GIT_BUILD_SVC" '"-C", &repo_dir, "fetch", "origin", branch' \
+windowHasKillOnDrop "$GIT_BUILD_SVC" '"origin",' \
   "git_build.rs's git fetch (pull branch) carries kill_on_drop(true)"
-windowHasKillOnDrop "$GIT_BUILD_SVC" '"clone", "--branch", branch, "--single-branch", "--depth", "50",' \
+windowHasKillOnDrop "$GIT_BUILD_SVC" '"--depth",' \
   "git_build.rs's git clone (fresh-clone branch) carries kill_on_drop(true)"
 
 echo
@@ -188,11 +188,11 @@ scopedChainHasKillOnDrop "$DATABASE_BACKUP_SVC" 'pub async fn dump_postgres(' 'p
 scopedChainHasKillOnDrop "$DATABASE_BACKUP_SVC" 'pub async fn dump_postgres(' 'pub async fn dump_mongo(' \
   'let mut gzip_child = safe_command("gzip")' "dump_postgres's gzip carries kill_on_drop(true)"
 scopedChainHasKillOnDrop "$DATABASE_BACKUP_SVC" 'pub async fn restore_mysql(' 'pub async fn restore_postgres(' \
-  'let mut gunzip_child = safe_command("gunzip")' "restore_mysql's gunzip carries kill_on_drop(true)"
+  'let mut gunzip_child = safe_command("gzip")' "restore_mysql's gunzip carries kill_on_drop(true)"
 scopedChainHasKillOnDrop "$DATABASE_BACKUP_SVC" 'pub async fn restore_mysql(' 'pub async fn restore_postgres(' \
-  '"mariadb", "-u", user, db_name,' "restore_mysql's docker exec (mariadb restore) carries kill_on_drop(true)"
+  '"mariadb", "-u", user, "--binary-mode"' "restore_mysql's docker exec (mariadb restore) carries kill_on_drop(true)"
 scopedChainHasKillOnDrop "$DATABASE_BACKUP_SVC" 'pub async fn restore_postgres(' 'pub async fn restore_mongo(' \
-  'let mut gunzip_child = safe_command("gunzip")' "restore_postgres's gunzip carries kill_on_drop(true)"
+  'let mut gunzip_child = safe_command("gzip")' "restore_postgres's gunzip carries kill_on_drop(true)"
 scopedChainHasKillOnDrop "$DATABASE_BACKUP_SVC" 'pub async fn restore_postgres(' 'pub async fn restore_mongo(' \
   '"psql", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-U", user, "-d", db_name,' \
   "restore_postgres's docker exec (psql restore) carries kill_on_drop(true)"
@@ -220,22 +220,22 @@ windowHasKillOnDrop "$WORDPRESS_SVC" 'cmd.stdout(Stdio::piped())' \
 # install()'s two raw wp-cli calls predate wp_at_root and bypass it entirely —
 # a second hand-rolled implementation, the exact shape wp_at_root's own doc
 # comment warns went wrong once already, just for THIS bug class instead.
-windowHasKillOnDrop "$WORDPRESS_SVC" '&format!("--dbname={db_name}")' \
+windowHasKillOnDrop "$WORDPRESS_SVC" '&format!("--dbhost={db_host}")' \
   "wordpress.rs's install() wp config create carries kill_on_drop(true)"
 windowHasKillOnDrop "$WORDPRESS_SVC" '&format!("--admin_password={admin_pass}")' \
   "wordpress.rs's install() wp core install carries kill_on_drop(true)"
 # These three already had a tokio::time::timeout wrap (120s/120s/15s) before
 # this session — the exact "timeout doesn't actually stop the thing" shape:
 # the future gets dropped on expiry, but without kill_on_drop the child
-# (a tar extracting into a live site's document root, or a sudo'd wp-cli
-# eval) keeps running orphaned rather than being bounded by the timeout that
-# looked like it would stop it.
+# (a tar extracting into a live site's document root, or a tenant-dropped
+# wp-cli core check) keeps running orphaned rather than being bounded by the
+# timeout that looked like it would stop it.
 windowHasKillOnDrop "$WORDPRESS_SVC" '"czf", &snapshot_path, "-C", "/var/www"' \
   "wordpress.rs's create_update_snapshot tar czf carries kill_on_drop(true)"
 windowHasKillOnDrop "$WORDPRESS_SVC" '"xzf", snapshot_path, "-C", "/var/www"' \
   "wordpress.rs's rollback_from_snapshot tar xzf carries kill_on_drop(true)"
-windowHasKillOnDrop "$WORDPRESS_SVC" '"-u", "www-data", WP_CLI, "eval"' \
-  "wordpress.rs's health_check sudo wp-cli eval carries kill_on_drop(true)"
+windowHasKillOnDrop "$WORDPRESS_SVC" '"is-installed",' \
+  "wordpress.rs's health_check wp-cli carries kill_on_drop(true)"
 
 echo
 echo "== J. backups.rs (services): the 4 sites the s452 fix to THIS SAME FILE (site D above) did not cover are annotated (s453 dockpanel-fanout run wf_a5d044b9-fa0, rotation target services/backups.rs + routes/backups.rs) =="

@@ -67,6 +67,7 @@ done
 # Handled first, non-greedily, before the C-style pass.
 code() {
   perl -0777 -pe '
+    s{\r}{}g;
     s{\{\s*/\*.*?\*/\s*\}}{}gs;
     s{^[ \t]*/\*.*?\*/[ \t]*$}{}gms;
     s{^\s*///.*$}{}gm;
@@ -223,12 +224,13 @@ else
   bad "C3 the backups list is gated only by an array that is empty for the wrong reason"
 fi
 
-# The tab strip: five tabs for an administrator, three for a site owner. Written
-# as two literal tuples so the arm can see a widening — adding "queue" to the
-# owner tuple changes the text this greps.
-if has "$PAGE_C" '\["accounts", "aliases", "dns"\] as const' \
-   && has "$PAGE_C" '\["accounts", "aliases", "dns", "queue", "logs"\] as const'; then
-  ok "C4 the tab strip offers three tabs to a site owner and five to an administrator"
+# The tab strip: six tabs for an administrator, four for a site owner (queue and
+# logs stay exclusively in the admin tuple). Written as two literal tuples so
+# the arm can see a widening — adding "queue" or "logs" to the owner tuple
+# changes the text this greps.
+if has "$PAGE_C" '\["accounts", "aliases", "dns", "diagnostics"\] as const' \
+   && has "$PAGE_C" '\["accounts", "aliases", "dns", "diagnostics", "queue", "logs"\] as const'; then
+  ok "C4 the tab strip offers four tabs to a site owner and six to an administrator"
 else
   bad "C4 the tab strip no longer distinguishes the two audiences"
 fi

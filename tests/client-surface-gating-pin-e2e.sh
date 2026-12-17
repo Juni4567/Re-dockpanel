@@ -83,6 +83,7 @@ done
 # non-greedily because five of the eight subjects are .tsx.
 code() {
   perl -0777 -pe '
+    s{\r}{}g;
     s{\{\s*/\*.*?\*/\s*\}}{}gs;
     s{^[ \t]*/\*.*?\*/[ \t]*$}{}gms;
     s{^\s*///.*$}{}gm;
@@ -223,12 +224,16 @@ else
   bad "B1 Alerts.tsx has no role awareness — every tab is offered to every caller"
 fi
 
-# Triggers. Three buttons, each behind the flag.
-TRIGGERS=$(occurrences "$ALERTS_S" 'isAdmin && \(')
-if [ "$TRIGGERS" -ge 3 ]; then
-  ok  "B2 all three administrator tab triggers are behind the role flag ($TRIGGERS guarded blocks)"
+# Triggers. Alerts renders Tabs with `...(isAdmin ? [runbooks, on-call, policies] : [])`.
+ADMIN_TABS_BLOCK=$(perl -0777 -ne 'print $1 if /\.\.\.\(isAdmin\s*\?\s*\[(.*?)\]\s*:\s*\[\]\)/s' <<< "$ALERTS_S")
+MISSING_TABS=""
+for t in runbooks on-call policies; do
+  grep -qF "\"$t\"" <<< "$ADMIN_TABS_BLOCK" || MISSING_TABS="$MISSING_TABS $t"
+done
+if [ -n "$ADMIN_TABS_BLOCK" ] && [ -z "$MISSING_TABS" ]; then
+  ok  "B2 all three administrator tab triggers are behind the role flag (Tabs items gated by isAdmin)"
 else
-  bad "B2 only $TRIGGERS guarded trigger blocks — a tab a client cannot use is still being offered"
+  bad "B2 missing admin trigger guard in Tabs items (missing:$MISSING_TABS) — a tab a client cannot use is still being offered"
 fi
 
 # Mounts. Separate from the triggers ON PURPOSE: a presence test on the buttons
@@ -424,22 +429,29 @@ fi
 echo
 echo "§H  administrator pages refuse before they fetch"
 
-# A redirect is an effect. Placed below the loaders it does not out-run them, so
-# the mount spends its whole request burst on 403s first.
+# Routes are wrapped at the router level in main.tsx with `<RequireRole roles={["admin"]}>`
+# so React never mounts the page (and never fires its mount useEffect) for non-admins.
+MAIN_S=$(code "$REPO/panel/frontend/src/main.tsx")
+REQ_ROLE_S=$(code "$REPO/panel/frontend/src/components/RequireRole.tsx")
+if has "$REQ_ROLE_S" '!roles\.includes\(user\.role\)' && has "$REQ_ROLE_S" 'return <Navigate'; then
+  ok "H0 RequireRole redirects unauthorized callers before rendering children"
+else
+  bad "H0 RequireRole no longer redirects before mounting children"
+fi
 for p in Security Users ContainerPolicies; do
   f="$REPO/panel/frontend/src/pages/$p.tsx"
   [ -f "$f" ] || { bad "H1 $p.tsx is missing"; continue; }
-  S=$(code "$f")
-  GUARD_LINE=$(grep -nE 'role !== "admin"\) return <Navigate' <<< "$S" | head -1 | cut -d: -f1)
-  EFFECT_LINE=$(grep -nE '^\s*useEffect\(' <<< "$S" | head -1 | cut -d: -f1)
-  if [ -z "$GUARD_LINE" ]; then
-    bad "H1 $p.tsx has no role guard at all"
-  elif [ -z "$EFFECT_LINE" ]; then
-    ok  "H1 $p.tsx guards on role and registers no effect to out-run"
-  elif [ "$GUARD_LINE" -lt "$EFFECT_LINE" ]; then
-    ok  "H1 $p.tsx refuses at line $GUARD_LINE, before its first effect at $EFFECT_LINE"
+  if grep -qE "<RequireRole roles=\{\[\"admin\"\]\}><$p\s*/></RequireRole>" <<< "$MAIN_S"; then
+    ok "H1 $p is wrapped in <RequireRole roles={[\"admin\"]}> in main.tsx before mounting"
   else
-    bad "H1 $p.tsx guards at line $GUARD_LINE but registers an effect at $EFFECT_LINE — the requests fire and 403 before the redirect lands"
+    S=$(code "$f")
+    GUARD_LINE=$(grep -nE 'role !== "admin"\) return <Navigate' <<< "$S" | head -1 | cut -d: -f1)
+    EFFECT_LINE=$(grep -nE '^\s*useEffect\(' <<< "$S" | head -1 | cut -d: -f1)
+    if [ -n "$GUARD_LINE" ] && { [ -z "$EFFECT_LINE" ] || [ "$GUARD_LINE" -lt "$EFFECT_LINE" ]; }; then
+      ok "H1 $p.tsx refuses at line $GUARD_LINE, before its first effect"
+    else
+      bad "H1 $p is neither route-guarded with <RequireRole roles={[\"admin\"]}> nor guarded before its first effect"
+    fi
   fi
 done
 

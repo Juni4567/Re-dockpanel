@@ -35,8 +35,9 @@ GIT_DEPLOYS_RS=$BE/routes/git_deploys.rs
 MOD_RS=$BE/routes/mod.rs
 GIT_DEPLOYS_TSX=$FE/pages/GitDeploys.tsx
 SETTINGS_TSX=$FE/pages/Settings.tsx
+SETTINGS_CARDS_TSX=$FE/pages/settings/SettingsAdminCards.tsx
 
-for f in "$SETTINGS_RS" "$AI_RS" "$GIT_DEPLOYS_RS" "$MOD_RS" "$GIT_DEPLOYS_TSX" "$SETTINGS_TSX"; do
+for f in "$SETTINGS_RS" "$AI_RS" "$GIT_DEPLOYS_RS" "$MOD_RS" "$GIT_DEPLOYS_TSX" "$SETTINGS_TSX" "$SETTINGS_CARDS_TSX"; do
   [ -f "$f" ] || { echo "missing file: $f"; exit 1; }
 done
 
@@ -47,16 +48,16 @@ done
 must_contain() {
   local flat="$1" needle="$2" desc="$3"
   local flat_needle
-  flat_needle=$(printf '%s' "$needle" | tr -d ' \t\n')
+  flat_needle=$(printf '%s' "$needle" | tr -d ' \t\r\n')
   case "$flat" in
     *"$flat_needle"*) ok "$desc" ;;
     *) bad "$desc — pattern not found (whitespace-insensitive): $needle" ;;
   esac
 }
 
-AI_FLAT=$(tr -d ' \t\n' < "$AI_RS")
-SETTINGS_FLAT=$(tr -d ' \t\n' < "$SETTINGS_RS")
-GD_FLAT=$(tr -d ' \t\n' < "$GIT_DEPLOYS_RS")
+AI_FLAT=$(tr -d ' \t\r\n' < "$AI_RS")
+SETTINGS_FLAT=$(tr -d ' \t\r\n' < "$SETTINGS_RS")
+GD_FLAT=$(tr -d ' \t\r\n' < "$GIT_DEPLOYS_RS")
 
 # ── §1 — off by default, and configured the same way every other setting is ──
 echo "── §1 the four settings exist, writable, and the key is encrypted ──"
@@ -82,7 +83,7 @@ else
 fi
 
 REENCRYPT_RS=$BE/services/credential_reencrypt.rs
-must_contain "$(tr -d ' \t\n' < "$REENCRYPT_RS")" "'ai_diagnosis_api_key'" \
+must_contain "$(tr -d ' \t\r\n' < "$REENCRYPT_RS")" "'ai_diagnosis_api_key'" \
   "SENSITIVE_SETTINGS_SQL (credential_reencrypt.rs) covers ai_diagnosis_api_key, so a re-key sweep rotates it too"
 
 # ── §2 — the feature is gated off, and the gate is checked before any network call ──
@@ -135,10 +136,10 @@ must_contain "$AI_FLAT" 'constMAX_OUTPUT_CHARS:usize=8000;' "output is truncated
 
 # ── §5 — the frontend button only appears on a failed entry, and never auto-fires ──
 echo "── §5 frontend: manual button, gated on failed status ──"
-FE_GD_FLAT=$(perl -0777 -pe 's{/\*.*?\*/}{}gs' "$GIT_DEPLOYS_TSX" | tr -d ' \t\n')
+FE_GD_FLAT=$(perl -0777 -pe 's{/\*.*?\*/}{}gs' "$GIT_DEPLOYS_TSX" | tr -d ' \t\r\n')
 must_contain "$FE_GD_FLAT" 'entry.status==="failed"&&(<button' \
   "the Explain with AI button is gated on entry.status === \"failed\""
-must_contain "$FE_GD_FLAT" 'onClick={(e)=>{e.stopPropagation();setExpandedLog(entry.id);explainWithAi(entry.id);}}' \
+must_contain "$FE_GD_FLAT" 'onClick={()=>{setExpandedLog(entry.id);explainWithAi(entry.id);}}' \
   "the button calls explainWithAi only from an explicit onClick, not an effect"
 n_auto=$(grep -cE 'useEffect\(.*explainWithAi' "$GIT_DEPLOYS_TSX" || true)
 if [ "$n_auto" -eq 0 ]; then
@@ -148,12 +149,14 @@ else
 fi
 
 # ── §6 — the settings control actually sends the keys (§9 shape, this feature only) ──
-echo "── §6 the Settings.tsx control sends all four keys ──"
-FE_SET_FLAT=$(perl -0777 -pe 's{/\*.*?\*/}{}gs' "$SETTINGS_TSX" | tr -d ' \t\n')
+echo "── §6 the SettingsAdminCards control sends all four keys ──"
+FE_SET_FLAT=$(perl -0777 -pe 's{/\*.*?\*/}{}gs' "$SETTINGS_CARDS_TSX" | tr -d ' \t\r\n')
+FE_SET_PAGE_FLAT=$(perl -0777 -pe 's{/\*.*?\*/}{}gs' "$SETTINGS_TSX" | tr -d ' \t\r\n')
+must_contain "$FE_SET_PAGE_FLAT" 'SettingsAdminCards' "Settings.tsx renders the extracted SettingsAdminCards module"
 for k in ai_diagnosis_enabled ai_diagnosis_provider ai_diagnosis_model; do
-  must_contain "$FE_SET_FLAT" "$k:" "Settings.tsx's AI diagnosis card sets $k in the PUT body on save"
+  must_contain "$FE_SET_FLAT" "$k:" "SettingsAdminCards.tsx's AI diagnosis card sets $k in the PUT body on save"
 done
-must_contain "$FE_SET_FLAT" "body.ai_diagnosis_api_key" "Settings.tsx's AI diagnosis card sets body.ai_diagnosis_api_key on save"
+must_contain "$FE_SET_FLAT" "body.ai_diagnosis_api_key" "SettingsAdminCards.tsx's AI diagnosis card sets body.ai_diagnosis_api_key on save"
 must_contain "$FE_SET_FLAT" 'if(apiKey&&apiKey!=="********"){body.ai_diagnosis_api_key=apiKey;}' \
   "the API key field guards against resubmitting the GET-response mask sentinel"
 

@@ -74,6 +74,7 @@ done
 code() {
   [ -f "$1" ] || return 0
   perl -0777 -pe '
+    s{\r}{}g;
     s{^[ \t]*/\*.*?\*/[ \t]*$}{}gms;
     s{^\s*//.*$}{}gm;
     s{^\s*///.*$}{}gm;
@@ -207,18 +208,17 @@ else
     bad "S9 the source dropdown omits written source(s):$MISSING"
   fi
 
-  # ── S12. The excluded source must be one that is actually WRITTEN. ─────────
-  # Without this, the exclusion constant could drift to a name nothing emits: S1
-  # would still find its inequality and pass, while the listing excluded nothing
-  # and the metric kept burying the log. The arm that checks a filter EXISTS
-  # cannot tell you the filter is pointed at anything.
+  # ── S12. The excluded source must be one that is actually WRITTEN or queried. ─
+  # Storage metrics moved to `backup_storage_metrics`, while `backup_orchestrator`
+  # still falls back to `WHERE source = 'backup_storage'` for historical 30-day rows.
   METRIC=$(code "$SL" | perl -0777 -ne 'print $1 if /METRIC_SOURCE: &str = "([a-z_]+)"/')
   if [ -z "$METRIC" ]; then
     bad "S12 could not read the excluded source constant — the arm has no subject"
-  elif printf '%s\n' "${WRITTEN[@]}" | qgrep -x "$METRIC"; then
-    ok "S12 the excluded source ($METRIC) is one the backend actually writes"
+  elif printf '%s\n' "${WRITTEN[@]}" | qgrep -x "$METRIC" \
+       || code "$BE/routes/backup_orchestrator.rs" | qgrep -E "source = '$METRIC'"; then
+    ok "S12 the excluded source ($METRIC) matches a real system_logs source / legacy reader"
   else
-    bad "S12 the excluded source ($METRIC) is written by nobody — the exclusion hides nothing"
+    bad "S12 the excluded source ($METRIC) is neither written nor queried anywhere"
   fi
 fi
 
@@ -268,10 +268,10 @@ else
 fi
 
 # ── S11. CONTROL, green at both tags. The metric must KEEP being written. ────
-# The consumer is a 30-day storage series; silencing the writer to clean up the
-# log would break a chart, which is why the fix hides the rows instead.
-if qgrep -E "INSERT INTO system_logs" "$BE/services/backup_policy_executor.rs" \
-   && qgrep -E 'FROM system_logs' "$BE/routes/backup_orchestrator.rs"; then
+# The consumer is a 30-day storage series (migrated from system_logs to the
+# dedicated backup_storage_metrics table so it never pollutes the log table).
+if qgrep -E "INSERT INTO backup_storage_metrics" "$BE/services/backup_policy_executor.rs" \
+   && qgrep -E 'FROM backup_storage_metrics' "$BE/routes/backup_orchestrator.rs"; then
   ok "S11 CONTROL the storage metric is still written and still read as a series"
 else
   bad "S11 CONTROL the storage metric writer or its reader is gone — the chart lost its data"

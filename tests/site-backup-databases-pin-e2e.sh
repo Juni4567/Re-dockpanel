@@ -141,9 +141,9 @@ echo "F. The restore actually reaches a client binary that exists"
 # Found by driving this drill on a real box: the panel provisions `mariadb:11`,
 # which dropped the mysql-named client symlinks, and restore_mysql was the only
 # call site still invoking the old name. Dumping worked; restoring never did.
-hasE "$DBBACKUP" '"mariadb", "-u", user, db_name' \
+hasE "$DBBACKUP" '"mariadb", "-u", user, "--binary-mode"' \
      "restore_mysql invokes the client the container actually has"
-hasnt "$DBBACKUP" '"mysql", "-u", user, db_name' \
+hasnt "$DBBACKUP" '"mysql", "-u", user' \
      "it no longer invokes a binary MariaDB 11 does not ship"
 has  "$DBBACKUP" 'produced no error output' \
      "a failure with empty stderr still reports a reason, never a bare 'failed:'"
