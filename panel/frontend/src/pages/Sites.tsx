@@ -84,8 +84,8 @@ export default function Sites() {
   const { copiedKey: copiedDomain, copy: copyToClip } = useCopyToClipboard();
 
   // Admin all-sites view. Ownership is exclusive, so a site handed to a client
-  // leaves the admin's own list entirely — this is how they find it again, and
-  // the only place from which a transfer can be undone.
+  // leaves the admin's own list entirely — this is how they find it again and
+  // navigate to its detail page (`/sites/${site.id}`) to manage or transfer it back.
   const isAdmin = user?.role === "admin";
   /** The one role that may hold sites but never claim a new domain. */
   const isClient = user?.role === "client";

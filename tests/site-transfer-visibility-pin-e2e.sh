@@ -264,13 +264,19 @@ else
   bad "C1 Sites.tsx fetches the admin all-sites view"
 fi
 
-# Transfer must be reachable from the LIST, not only from the detail page. That
-# is the entire defect: a control rendered only on a page the admin can no
-# longer open can give a site away and never take it back.
-if grep -qE 'sites/\$\{transferFor\.id\}/transfer' <<< "$ST"; then
-  ok "C2 Sites.tsx can transfer a site it does not own (the way back)"
+# Way back from the all-sites list: Sites.tsx links each row to /sites/${site.id},
+# sites::get_one reads through SITE_FOR_CALLER_ALL (backed by SITE_CALLER_PREDICATE,
+# which admits admins for their servers' sites), and SiteDetail.tsx renders the
+# live Transfer control. (The dead inline transferFor modal in Sites.tsx was removed.)
+GET_ONE_BODY=$(fnbody "$S" get_one)
+SFLAT=$(tr '\n' ' ' <<< "$S" | tr -s ' ')
+if grep -qE 'to=\{`/sites/\$\{site\.id\}`\}' <<< "$ST" \
+&& grep -qE 'SITE_FOR_CALLER_ALL' <<< "$GET_ONE_BODY" \
+&& grep -qE 'SITE_FOR_CALLER_ALL.*SITE_CALLER_PREDICATE' <<< "$SFLAT" \
+&& grep -qE '/sites/\$\{id\}/transfer' <<< "$DT"; then
+  ok "C2 allSites -> /sites/\${site.id} -> SITE_FOR_CALLER_ALL -> SiteDetail transfer path is intact"
 else
-  bad "C2 Sites.tsx can transfer a site it does not own (the way back)"
+  bad "C2 allSites -> /sites/\${site.id} -> SITE_FOR_CALLER_ALL -> SiteDetail transfer path is broken"
 fi
 
 # Picked, not typed, on BOTH surfaces. `transfer` answers 404 on an unknown
