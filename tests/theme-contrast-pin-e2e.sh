@@ -143,11 +143,11 @@ fi
 # CONTROL. This arm is only meaningful if the check above can actually fail, so
 # assert a step that is deliberately absent from BOTH sides stays absent. If a
 # future change defines it, this control fires and the arm above needs re-reading.
-WARN300=$(printf '%s\n' "$TOKENS" | awk '$2=="warn-300"{n++} END{print n+0}')
-if [ "$WARN300" -eq 0 ]; then
+WARN950=$(printf '%s\n' "$TOKENS" | awk '$2=="warn-950"{n++} END{print n+0}')
+if [ "$WARN950" -eq 0 ]; then
   ok "control: an undefined step is genuinely absent from the parsed table"
 else
-  bad "control: warn-300 is now defined — §1's discriminator has changed, re-read it"
+  bad "control: warn-950 is now defined — §1's discriminator has changed, re-read it"
 fi
 
 echo "§2 no stock Tailwind colour utility survives in the app"
