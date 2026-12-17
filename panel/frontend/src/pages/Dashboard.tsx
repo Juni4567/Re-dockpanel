@@ -1164,7 +1164,7 @@ export default function Dashboard() {
             </svg>
             <div className="flex-1">
               <p className="font-medium">{error}</p>
-              {error.includes("Agent offline") && (
+              {!desktop && error.includes("Agent offline") && (
                 <p className="text-xs text-dark-300 mt-1 font-mono">
                   Run: <span className="text-dark-100">systemctl restart dockpanel-agent</span>
                 </p>

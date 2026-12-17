@@ -263,4 +263,23 @@ describe("layout & header consistency", () => {
       expect(src, `${file} should use .page-header-title`).toContain('className="page-header-title');
     }
   });
+
+  it("uses .page-header in SecretsManager, fixes Servers executeDelete closure & middot literal, and passes noopener,noreferrer in Databases", () => {
+    const secretsSrc = readSource("../pages/SecretsManager.tsx");
+    expect(secretsSrc).toContain('className="page-header"');
+    expect(secretsSrc).toContain('className="page-header-title"');
+    expect((secretsSrc.match(/className="page-header"/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(secretsSrc).toContain("ConfirmDialog");
+
+    const serversSrc = readSource("../pages/Servers.tsx");
+    expect(serversSrc).toMatch(/const executeDelete = useCallback\([\s\S]*?\},\s*\[pendingDelete,\s*refreshServers\]\)/);
+    expect(serversSrc).not.toMatch(/`[^`]*&middot;[^`]*`/);
+
+    const databasesSrc = readSource("../pages/Databases.tsx");
+    const openCalls = databasesSrc.match(/window\.open\([\s\S]*?\);/g) ?? [];
+    expect(openCalls.length).toBeGreaterThan(0);
+    for (const call of openCalls) {
+      expect(call).toContain("noopener,noreferrer");
+    }
+  });
 });

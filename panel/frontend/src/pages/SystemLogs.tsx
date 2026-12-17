@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { api } from "../api";
 import { timeAgo } from "../utils/format";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
+import { isDesktopApp } from "../utils/desktop";
 
 interface LogEntry {
   id: string;
@@ -61,6 +62,18 @@ const SOURCES = [
   "uptime",
 ];
 
+const CLOUD_ONLY_SOURCES = new Set([
+  "alert_engine",
+  "auto_healer",
+  "backup_policy_executor",
+  "backup_scheduler",
+  "backup_storage",
+  "cron",
+  "metrics_collector",
+  "security_scanner",
+  "uptime",
+]);
+
 const LIMIT = 50;
 
 function levelBadge(level: string): { bg: string; text: string } {
@@ -77,6 +90,10 @@ function levelBadge(level: string): { bg: string; text: string } {
 }
 
 export default function SystemLogsContent() {
+  const desktop = isDesktopApp();
+  const sourceOptions = desktop
+    ? ["desktop", ...SOURCES.filter((s) => Boolean(s) && !CLOUD_ONLY_SOURCES.has(s))]
+    : SOURCES.filter(Boolean);
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [counts, setCounts] = useState<LogCounts>({ error: 0, warning: 0, info: 0 });
   const [loading, setLoading] = useState(true);
@@ -197,7 +214,7 @@ export default function SystemLogsContent() {
           className="px-3 py-2 border border-dark-500 rounded-lg text-sm font-mono focus:ring-2 focus:ring-accent-500 focus:border-accent-500"
         >
           <option value="">All Sources</option>
-          {SOURCES.filter(Boolean).map((s) => (
+          {sourceOptions.map((s) => (
             <option key={s} value={s}>
               {s}
             </option>

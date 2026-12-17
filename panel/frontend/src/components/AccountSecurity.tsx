@@ -765,8 +765,8 @@ export function ApiKeysCard() {
       )}
       {showNew && (
         <div className="px-5 py-3 border-b border-dark-600 flex gap-2">
-          <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="Key name"
-            className="flex-1 px-3 py-1.5 border border-dark-500 rounded text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
+          <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="Key name" aria-label="API key name"
+            className="flex-1 px-3 py-1.5 bg-dark-900 text-dark-100 border border-dark-500 rounded text-sm focus:ring-2 focus:ring-accent-500 outline-none" />
           <button onClick={async () => {
             try {
               const result = await api.post<{ key: string }>("/api-keys", { name: newName || "API Key" });

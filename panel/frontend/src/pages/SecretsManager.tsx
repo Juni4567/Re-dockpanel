@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
+import ConfirmDialog from "../components/ConfirmDialog";
 
 interface Vault {
   id: string;
@@ -48,7 +49,11 @@ export default function SecretsManager() {
   const [secrets, setSecrets] = useState<Secret[]>([]);
   const [versions, setVersions] = useState<SecretVersion[]>([]);
   const [viewingVersions, setViewingVersions] = useState<string | null>(null);
+  const [versionsError, setVersionsError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [pendingDeleteVault, setPendingDeleteVault] = useState<Vault | null>(null);
+  const [pendingDeleteSecret, setPendingDeleteSecret] = useState<Secret | null>(null);
   const [message, setMessage] = useActionFeedback("secrets");
   const [reveal, setReveal] = useState(false);
 
@@ -108,6 +113,8 @@ export default function SecretsManager() {
   };
 
   const createVault = async () => {
+    if (!vaultForm.name.trim()) return;
+    setSaving(true);
     try {
       const v = await api.post<Vault>("/secrets/vaults", {
         name: vaultForm.name,
@@ -121,14 +128,22 @@ export default function SecretsManager() {
       setMessage({ text: "Vault created", type: "success" });
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" });
+    } finally {
+      setSaving(false);
     }
   };
 
   const deleteVault = async (id: string) => {
     try {
       await api.delete(`/secrets/vaults/${id}`);
-      setVaults(vaults.filter(v => v.id !== id));
-      if (selectedVault === id) setSelectedVault(vaults.find(v => v.id !== id)?.id || null);
+      const remaining = vaults.filter(v => v.id !== id);
+      setVaults(remaining);
+      if (selectedVault === id) {
+        const nextId = remaining[0]?.id || null;
+        setSelectedVault(nextId);
+        if (!nextId) setSecrets([]);
+      }
+      setMessage({ text: "Vault deleted", type: "success" });
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" });
     }
@@ -136,6 +151,7 @@ export default function SecretsManager() {
 
   const updateVault = async () => {
     if (!editingVault) return;
+    setSaving(true);
     try {
       await api.put(`/secrets/vaults/${editingVault}`, {
         name: editVaultForm.name || undefined,
@@ -150,11 +166,14 @@ export default function SecretsManager() {
       await loadVaults();
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" });
+    } finally {
+      setSaving(false);
     }
   };
 
   const createSecret = async () => {
-    if (!selectedVault) return;
+    if (!selectedVault || !secretForm.key.trim()) return;
+    setSaving(true);
     try {
       await api.post(`/secrets/vaults/${selectedVault}/secrets`, secretForm);
       setShowSecretForm(false);
@@ -163,11 +182,14 @@ export default function SecretsManager() {
       loadSecrets();
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" });
+    } finally {
+      setSaving(false);
     }
   };
 
   const updateSecret = async () => {
     if (!selectedVault || !editingSecret) return;
+    setSaving(true);
     try {
       await api.put(`/secrets/vaults/${selectedVault}/secrets/${editingSecret}`, {
         value: editForm.value || undefined,
@@ -178,6 +200,8 @@ export default function SecretsManager() {
       loadSecrets();
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -185,7 +209,8 @@ export default function SecretsManager() {
     if (!selectedVault) return;
     try {
       await api.delete(`/secrets/vaults/${selectedVault}/secrets/${id}`);
-      setSecrets(secrets.filter(s => s.id !== id));
+      setSecrets(prev => prev.filter(s => s.id !== id));
+      setMessage({ text: "Secret deleted", type: "success" });
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" });
     }
@@ -194,39 +219,55 @@ export default function SecretsManager() {
   const viewVersionHistory = async (secretId: string) => {
     if (!selectedVault) return;
     setViewingVersions(secretId);
+    setVersionsError("");
     try {
       const v = await api.get<SecretVersion[]>(`/secrets/vaults/${selectedVault}/secrets/${secretId}/versions`);
       setVersions(v);
-    } catch { setVersions([]); }
+    } catch (e) {
+      setVersions([]);
+      setVersionsError(e instanceof Error ? e.message : "Failed to load version history");
+    }
   };
 
   if (loading) {
     return (
-      <div className="p-6 lg:p-8 space-y-4">
-        <div className="h-8 w-56 bg-dark-700/60 rounded animate-pulse" />
-        <div className="flex flex-col md:flex-row gap-6">
-          <div className="w-full md:w-56 space-y-2">
-            <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
-            <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+      <div>
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Secrets Manager</h1>
+            <p className="page-header-subtitle">AES-256-GCM encrypted secrets with version history</p>
           </div>
-          <div className="flex-1 h-48 bg-dark-700/60 rounded animate-pulse" />
+        </div>
+        <div className="p-6 lg:p-8 space-y-4">
+          <div className="flex flex-col md:flex-row gap-6">
+            <div className="w-full md:w-56 space-y-2">
+              <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+              <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+            </div>
+            <div className="flex-1 h-48 bg-dark-700/60 rounded animate-pulse" />
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="p-6 lg:p-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
+    <div>
+      <div className="page-header">
         <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Secrets Manager</h1>
-          <p className="text-sm text-dark-200 mt-1 font-mono">AES-256-GCM encrypted secrets with version history</p>
+          <h1 className="page-header-title">Secrets Manager</h1>
+          <p className="page-header-subtitle">AES-256-GCM encrypted secrets with version history</p>
         </div>
-        <button onClick={() => setShowVaultForm(!showVaultForm)}
-          className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium font-mono hover:bg-rust-600">
+        <button
+          type="button"
+          onClick={() => setShowVaultForm(!showVaultForm)}
+          className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium font-mono hover:bg-rust-600"
+        >
           {showVaultForm ? "Cancel" : "New Vault"}
         </button>
       </div>
+
+      <div className="p-6 lg:p-8">
 
       {message.text && (
         <div className={`mb-4 px-4 py-3 rounded-lg text-sm border font-mono ${
@@ -237,7 +278,7 @@ export default function SecretsManager() {
       {/* New vault form */}
       {showVaultForm && (
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 mb-4 space-y-3">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label htmlFor="dp-secretsmanager-1" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Vault Name</label>
               <input id="dp-secretsmanager-1" type="text" value={vaultForm.name} onChange={e => setVaultForm({ ...vaultForm, name: e.target.value })}
@@ -262,7 +303,14 @@ export default function SecretsManager() {
             </p>
           </div>
           <div className="flex justify-end">
-            <button onClick={createVault} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium font-mono hover:bg-rust-600">Create Vault</button>
+            <button
+              type="button"
+              onClick={createVault}
+              disabled={saving || !vaultForm.name.trim()}
+              className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium font-mono hover:bg-rust-600 disabled:opacity-50"
+            >
+              {saving ? "Creating..." : "Create Vault"}
+            </button>
           </div>
         </div>
       )}
@@ -293,8 +341,10 @@ export default function SecretsManager() {
                     </select>
                   </div>
                   <div className="flex justify-end gap-1">
-                    <button onClick={() => setEditingVault(null)} className="px-2 py-1 text-dark-200 text-xs font-mono">Cancel</button>
-                    <button onClick={updateVault} className="px-2 py-1 bg-accent-600 hover:bg-accent-700 text-white rounded text-xs font-medium font-mono">Save</button>
+                    <button type="button" onClick={() => setEditingVault(null)} disabled={saving} className="px-2 py-1 text-dark-200 text-xs font-mono disabled:opacity-50">Cancel</button>
+                    <button type="button" onClick={updateVault} disabled={saving} className="px-2 py-1 bg-accent-600 hover:bg-accent-700 text-white rounded text-xs font-medium font-mono disabled:opacity-50">
+                      {saving ? "Saving..." : "Save"}
+                    </button>
                   </div>
                 </div>
               ) : (
@@ -324,9 +374,10 @@ export default function SecretsManager() {
                         : "not linked — will not inject"}
                     </p>
                   </div>
-                  <div className="flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity">
+                  <div className="flex gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity">
                     <button
                       type="button"
+                      aria-label={`Edit vault ${v.name}`}
                       onClick={e => { e.stopPropagation(); setEditingVault(v.id); setEditVaultForm({ name: v.name, description: v.description || "", site_id: v.site_id || "" }); }}
                       className="text-dark-400 hover:text-accent-400 text-xs focus-visible:opacity-100"
                     >
@@ -334,7 +385,8 @@ export default function SecretsManager() {
                     </button>
                     <button
                       type="button"
-                      onClick={e => { e.stopPropagation(); deleteVault(v.id); }}
+                      aria-label={`Delete vault ${v.name}`}
+                      onClick={e => { e.stopPropagation(); setPendingDeleteVault(v); }}
                       className="text-dark-400 hover:text-danger-400 text-xs focus-visible:opacity-100"
                     >
                       Del
@@ -367,7 +419,7 @@ export default function SecretsManager() {
               {/* Add secret form */}
               {showSecretForm && (
                 <div className="bg-dark-800 rounded-lg border border-dark-500 p-4 space-y-3">
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <div>
                       <label htmlFor="dp-secretsmanager-7" className="block text-xs font-medium text-dark-100 mb-1 font-mono">Key</label>
                       <input id="dp-secretsmanager-7" type="text" value={secretForm.key} onChange={e => setSecretForm({ ...secretForm, key: e.target.value })}
@@ -392,7 +444,14 @@ export default function SecretsManager() {
                       <input type="checkbox" checked={secretForm.auto_inject} onChange={e => setSecretForm({ ...secretForm, auto_inject: e.target.checked })} />
                       Auto-inject into .env on deploy
                     </label>
-                    <button onClick={createSecret} className="ml-auto px-3 py-1.5 bg-rust-500 text-white rounded-lg text-xs font-medium font-mono hover:bg-rust-600">Save</button>
+                    <button
+                      type="button"
+                      onClick={createSecret}
+                      disabled={saving || !secretForm.key.trim() || !secretForm.value}
+                      className="ml-auto px-3 py-1.5 bg-rust-500 text-white rounded-lg text-xs font-medium font-mono hover:bg-rust-600 disabled:opacity-50"
+                    >
+                      {saving ? "Saving..." : "Save"}
+                    </button>
                   </div>
                 </div>
               )}
@@ -401,7 +460,7 @@ export default function SecretsManager() {
               {editingSecret && (
                 <div className="bg-dark-800 rounded-lg border border-accent-500/30 p-4 space-y-3">
                   <h3 className="text-xs font-medium text-accent-400 uppercase font-mono tracking-widest">Update Secret</h3>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div>
                       <label htmlFor="dp-secretsmanager-10" className="block text-xs font-medium text-dark-100 mb-1 font-mono">New Value (leave empty to keep current)</label>
                       <input id="dp-secretsmanager-10" type="password" value={editForm.value} onChange={e => setEditForm({ ...editForm, value: e.target.value })}
@@ -414,8 +473,10 @@ export default function SecretsManager() {
                     </div>
                   </div>
                   <div className="flex justify-end gap-2">
-                    <button onClick={() => setEditingSecret(null)} className="px-3 py-1.5 text-dark-200 text-xs font-mono">Cancel</button>
-                    <button onClick={updateSecret} className="px-3 py-1.5 bg-accent-600 hover:bg-accent-700 text-white rounded-lg text-xs font-medium font-mono">Update</button>
+                    <button type="button" onClick={() => setEditingSecret(null)} disabled={saving} className="px-3 py-1.5 text-dark-200 text-xs font-mono disabled:opacity-50">Cancel</button>
+                    <button type="button" onClick={updateSecret} disabled={saving} className="px-3 py-1.5 bg-accent-600 hover:bg-accent-700 text-white rounded-lg text-xs font-medium font-mono disabled:opacity-50">
+                      {saving ? "Updating..." : "Update"}
+                    </button>
                   </div>
                 </div>
               )}
@@ -425,9 +486,11 @@ export default function SecretsManager() {
                 <div className="bg-dark-800 rounded-lg border border-dark-500 p-4">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Version History</h3>
-                    <button onClick={() => setViewingVersions(null)} className="text-dark-300 hover:text-dark-100 text-xs font-mono">Close</button>
+                    <button onClick={() => { setViewingVersions(null); setVersionsError(""); }} className="text-dark-300 hover:text-dark-100 text-xs font-mono">Close</button>
                   </div>
-                  {versions.length === 0 ? (
+                  {versionsError ? (
+                    <p role="alert" className="text-xs text-danger-400 font-mono">{versionsError}</p>
+                  ) : versions.length === 0 ? (
                     <p className="text-xs text-dark-300 font-mono">No version history</p>
                   ) : (
                     <div className="space-y-2">
@@ -477,8 +540,14 @@ export default function SecretsManager() {
                                 className="px-2 py-1 bg-accent-500/10 text-accent-400 rounded text-xs font-mono hover:bg-accent-500/20">Edit</button>
                               <button onClick={() => viewVersionHistory(s.id)}
                                 className="px-2 py-1 bg-dark-700 text-dark-200 rounded text-xs font-mono hover:bg-dark-600">History</button>
-                              <button onClick={() => deleteSecret(s.id)}
-                                className="px-2 py-1 bg-danger-500/10 text-danger-400 rounded text-xs font-mono hover:bg-danger-500/20">Del</button>
+                              <button
+                                type="button"
+                                aria-label={`Delete secret ${s.key}`}
+                                onClick={() => setPendingDeleteSecret(s)}
+                                className="px-2 py-1 bg-danger-500/10 text-danger-400 rounded text-xs font-mono hover:bg-danger-500/20"
+                              >
+                                Del
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -496,6 +565,37 @@ export default function SecretsManager() {
             </div>
           )}
         </div>
+      </div>
+
+      {pendingDeleteVault && (
+        <ConfirmDialog
+          title={`Delete Vault: ${pendingDeleteVault.name}`}
+          label={`Delete vault "${pendingDeleteVault.name}"? All secrets stored inside this vault will be permanently deleted.`}
+          confirmLabel="Delete Vault"
+          tone="danger"
+          onConfirm={() => {
+            const targetId = pendingDeleteVault.id;
+            setPendingDeleteVault(null);
+            void deleteVault(targetId);
+          }}
+          onCancel={() => setPendingDeleteVault(null)}
+        />
+      )}
+
+      {pendingDeleteSecret && (
+        <ConfirmDialog
+          title={`Delete Secret: ${pendingDeleteSecret.key}`}
+          label={`Delete secret "${pendingDeleteSecret.key}"? This cannot be undone and any linked deploys will lose this value.`}
+          confirmLabel="Delete Secret"
+          tone="danger"
+          onConfirm={() => {
+            const targetId = pendingDeleteSecret.id;
+            setPendingDeleteSecret(null);
+            void deleteSecret(targetId);
+          }}
+          onCancel={() => setPendingDeleteSecret(null)}
+        />
+      )}
       </div>
     </div>
   );

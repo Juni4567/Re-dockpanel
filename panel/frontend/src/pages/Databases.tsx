@@ -2259,7 +2259,8 @@ function AdvancedDatabaseManager({
                                 withDesktopToken(
                                   `/api/databases/${database.id}/dumps/${encodeURIComponent(d.filename)}/download`
                                 ),
-                                "_blank"
+                                "_blank",
+                                "noopener,noreferrer"
                               );
                             }}
                             className="px-2.5 py-1.5 rounded bg-dark-700 text-dark-200 hover:bg-dark-600 transition-colors text-xs font-sans font-medium"
@@ -3387,7 +3388,11 @@ export default function Databases() {
             />
           </svg>
           <p className="text-dark-200 font-medium">No databases yet</p>
-          <p className="text-dark-300 text-sm mt-2 max-w-md mx-auto">Create MySQL or PostgreSQL databases with automatic Docker containers, user management, and a built-in SQL browser.</p>
+          <p className="text-dark-300 text-sm mt-2 max-w-md mx-auto">
+            {desktop
+              ? "Create local MariaDB databases or connect existing SQLite/MariaDB databases for your sites."
+              : "Create MySQL or PostgreSQL databases with automatic Docker containers, user management, and a built-in SQL browser."}
+          </p>
           <button onClick={() => setShowForm(true)} className="mt-3 px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors">
             Create your first database
           </button>
@@ -3759,9 +3764,11 @@ export default function Databases() {
                             {field.key === "password" ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" : field.value}
                           </code>
                           <button
+                            type="button"
                             onClick={() => copyToClipboard(field.value, field.key)}
                             className="shrink-0 p-1.5 text-dark-300 hover:text-dark-200"
                             title={`Copy ${field.label}`}
+                            aria-label={`Copy ${field.label}`}
                           >
                             {copied === field.key ? (
                               <svg className="w-3.5 h-3.5 text-rust-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -3791,12 +3798,20 @@ export default function Databases() {
         <ConfirmDialog
           title={`Delete Database: ${deleteTargetDb.name}`}
           label={`Are you sure you want to permanently delete database "${deleteTargetDb.name}"?`}
-          consequences={[
-            `Permanently drops database "${deleteTargetDb.name}" and removes its underlying container`,
-            "All tables, schemas, stored records, and credentials will be irreversibly erased",
-            "Any websites, APIs, or Docker apps connected to this database will immediately experience connection errors",
-            "Saved backups in /var/backups will no longer be linked to an active database container"
-          ]}
+          consequences={
+            desktop
+              ? [
+                  `Permanently drops local database "${deleteTargetDb.name}"`,
+                  "All tables, schemas, stored records, and credentials will be irreversibly erased",
+                  "Any local sites or apps connected to this database will immediately experience connection errors",
+                ]
+              : [
+                  `Permanently drops database "${deleteTargetDb.name}" and removes its underlying container`,
+                  "All tables, schemas, stored records, and credentials will be irreversibly erased",
+                  "Any websites, APIs, or Docker apps connected to this database will immediately experience connection errors",
+                  "Saved backups in /var/backups will no longer be linked to an active database container"
+                ]
+          }
           confirmLabel="Permanently Delete Database"
           tone="danger"
           onConfirm={() => {

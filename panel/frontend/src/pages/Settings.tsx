@@ -202,6 +202,7 @@ export default function Settings() {
   const [defaultPhp, setDefaultPhp] = useState("8.3");
   const [defaultSitesDir, setDefaultSitesDir] = useState("");
   const [mariadbInstallId, setMariadbInstallId] = useState<string | null>(null);
+  const [stoppingMariadb, setStoppingMariadb] = useState(false);
   const [desktopSvcStatus, setDesktopSvcStatus] = useState<{
     php?: { installed?: boolean; running?: boolean; version?: string };
     mariadb?: { installed?: boolean; running?: boolean; port?: number };
@@ -480,6 +481,7 @@ export default function Settings() {
   };
 
   const loadNotifyChannels = async () => {
+    if (desktop) return;
     try {
       const rules = await api.get<{ id?: string; escalation_policy_id?: string | null; notify_email?: boolean; notify_slack_url?: string; notify_discord_url?: string; notify_pagerduty_key?: string; muted_types?: string; alert_cpu?: boolean; alert_memory?: boolean; alert_disk?: boolean; alert_offline?: boolean; alert_backup_failure?: boolean; alert_ssl_expiry?: boolean; alert_service_health?: boolean; alert_gpu?: boolean; gpu_util_threshold?: number; gpu_util_duration?: number; gpu_temp_threshold?: number; gpu_vram_threshold?: number }[]>("/alert-rules");
       if (rules.length > 0) {
@@ -530,22 +532,22 @@ export default function Settings() {
   useEffect(() => {
     loadSettings();
     loadHealth();
-    loadNotifyChannels();
     if (!desktop) {
+      loadNotifyChannels();
       loadCanary();
       loadPanelDomain();
+      api.get<{ count: number }>("/system/updates/count")
+        .then((d) => setUpdateCount(d.count))
+        .catch(() => {});
+      api.get<{ lagging: { name: string; agent_version: string }[] }>("/settings/recording-coverage")
+        .then((d) => setRecordingLagging(d.lagging || []))
+        .catch(() => {});
+      api.get<OAuthRedirects>("/settings/oauth-redirects")
+        .then(setOauthRedirects)
+        .catch(() => {});
     }
-    api.get<{ count: number }>("/system/updates/count")
-      .then((d) => setUpdateCount(d.count))
-      .catch(() => {});
-    api.get<{ lagging: { name: string; agent_version: string }[] }>("/settings/recording-coverage")
-      .then((d) => setRecordingLagging(d.lagging || []))
-      .catch(() => {});
     api.get<{ hostname?: string }>("/system/info")
       .then((d) => { if (d.hostname) setHostname(d.hostname); })
-      .catch(() => {});
-    api.get<OAuthRedirects>("/settings/oauth-redirects")
-      .then(setOauthRedirects)
       .catch(() => {});
   }, []);
 
@@ -2936,11 +2938,18 @@ export default function Settings() {
                 value={defaultPhp}
                 canInstall={true}
                 onChange={(ver, ready) => {
+                  const prevPhp = defaultPhp;
                   setDefaultPhp(ver);
                   if (ready) {
                     api.put("/settings", { default_php_version: ver })
                       .then(() => setMessage({ text: `Default PHP version set to PHP ${ver}`, type: "success" }))
-                      .catch(() => {});
+                      .catch((e) => {
+                        setDefaultPhp(prevPhp);
+                        setMessage({
+                          text: e instanceof Error ? e.message : "Failed to update default PHP version",
+                          type: "error",
+                        });
+                      });
                   }
                 }}
               />
@@ -3112,14 +3121,25 @@ export default function Settings() {
                     desktopSvcStatus.mariadb.running ? (
                       <button
                         type="button"
+                        disabled={stoppingMariadb}
                         onClick={async () => {
-                          await api.post("/mariadb/stop", {});
-                          api.get<typeof desktopSvcStatus>("/services/install-status").then(setDesktopSvcStatus).catch(() => {});
-                          setMessage({ text: "MariaDB stopped", type: "success" });
+                          setStoppingMariadb(true);
+                          try {
+                            await api.post("/mariadb/stop", {});
+                            api.get<typeof desktopSvcStatus>("/services/install-status").then(setDesktopSvcStatus).catch(() => {});
+                            setMessage({ text: "MariaDB stopped", type: "success" });
+                          } catch (e) {
+                            setMessage({
+                              text: e instanceof Error ? e.message : "Failed to stop MariaDB",
+                              type: "error",
+                            });
+                          } finally {
+                            setStoppingMariadb(false);
+                          }
                         }}
-                        className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded-lg text-xs font-medium"
+                        className="px-3 py-1.5 bg-dark-700 hover:bg-dark-600 text-dark-100 rounded-lg text-xs font-medium disabled:opacity-50"
                       >
-                        Stop
+                        {stoppingMariadb ? "Stopping..." : "Stop"}
                       </button>
                     ) : (
                       <button
@@ -3377,15 +3397,17 @@ export default function Settings() {
                     {health.database ? "Connected" : "Error"}
                   </span>
                 </div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className={`w-3 h-3 rounded-full ${health.agentOk ? "bg-rust-500" : "bg-danger-500"}`} />
-                    <span className="text-sm text-dark-50">Agent</span>
+                {!desktop && (
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className={`w-3 h-3 rounded-full ${health.agentOk ? "bg-rust-500" : "bg-danger-500"}`} />
+                      <span className="text-sm text-dark-50">Agent</span>
+                    </div>
+                    <span className={`text-sm font-medium ${health.agentOk ? "text-rust-400" : "text-danger-400"}`}>
+                      {health.agentOk ? "Connected" : "Error"}
+                    </span>
                   </div>
-                  <span className={`text-sm font-medium ${health.agentOk ? "text-rust-400" : "text-danger-400"}`}>
-                    {health.agentOk ? "Connected" : "Error"}
-                  </span>
-                </div>
+                )}
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <div className="w-3 h-3 rounded-full bg-accent-500" />

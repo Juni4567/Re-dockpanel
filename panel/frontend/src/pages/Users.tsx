@@ -37,6 +37,7 @@ export default function Users() {
   const [resetting2fa, setResetting2fa] = useState(false);
 
   const loadUsers = async () => {
+    setError("");
     try {
       const data = await api.get<User[]>("/users");
       setUsers(data);
@@ -169,8 +170,26 @@ export default function Users() {
   if (error) {
     return (
       <div>
-        <div className="bg-danger-500/10 text-danger-400 px-4 py-3 rounded-lg border border-danger-500/20">
-          {error}
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Users</h1>
+            <p className="page-header-subtitle">Manage user accounts and permissions</p>
+          </div>
+        </div>
+        <div className="p-6 lg:p-8">
+          <div role="alert" className="bg-danger-500/10 text-danger-400 px-4 py-3 rounded-lg border border-danger-500/20 flex items-center justify-between gap-4">
+            <span className="text-sm">{error}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                void loadUsers();
+              }}
+              className="shrink-0 px-3 py-1.5 rounded bg-danger-500/15 hover:bg-danger-500/25 text-danger-300 text-xs font-medium transition-colors"
+            >
+              Retry
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -344,7 +363,20 @@ export default function Users() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 ml-2">
-                    <button onClick={() => { setEditTarget(user.id); setEditRole(user.role); }} className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${user.role === "admin" ? "bg-accent-600/15 text-accent-400" : user.role === "suspended" ? "bg-danger-500/15 text-danger-400" : "bg-accent-500/15 text-accent-400"}`}>{user.role}</button>
+                    {user.role === "suspended" ? (
+                      <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-danger-500/15 text-danger-400">suspended</span>
+                    ) : user.role === "reseller" ? (
+                      <Link to="/resellers" title="Manage this reseller's quotas, branding and servers" className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-rust-500/15 text-rust-400 hover:bg-rust-500/25 transition-colors">reseller</Link>
+                    ) : editTarget !== user.id ? (
+                      <button
+                        type="button"
+                        aria-label={`Edit role for ${user.email}`}
+                        onClick={() => { setEditTarget(user.id); setEditRole(user.role); }}
+                        className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${user.role === "admin" ? "bg-accent-600/15 text-accent-400" : "bg-accent-500/15 text-accent-400"}`}
+                      >
+                        {user.role}
+                      </button>
+                    ) : null}
                     {!isSelf(user.id) && (
                       <button
                         onClick={() => handleToggleSuspend(user)}
@@ -388,6 +420,37 @@ export default function Users() {
                     )}
                   </div>
                 </div>
+                {editTarget === user.id && user.role !== "suspended" && user.role !== "reseller" && (
+                  <div className="mt-2.5 pt-2.5 border-t border-dark-700 flex items-center gap-2">
+                    <select
+                      aria-label={`Role for ${user.email}`}
+                      value={editRole}
+                      onChange={(e) => setEditRole(e.target.value)}
+                      className="flex-1 text-xs bg-dark-900 text-dark-100 border border-dark-500 rounded px-2 py-1 focus:outline-none focus:border-rust-500"
+                    >
+                      <option value="admin">admin</option>
+                      <option value="user">user</option>
+                      <option value="client">client</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editRole !== user.role) void handleUpdateRole(user.id, editRole);
+                        else setEditTarget(null);
+                      }}
+                      className="px-2.5 py-1 bg-rust-500 text-white rounded text-xs font-medium hover:bg-rust-600 transition-colors"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditTarget(null)}
+                      className="px-2.5 py-1 bg-dark-600 text-dark-200 rounded text-xs hover:bg-dark-500 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>

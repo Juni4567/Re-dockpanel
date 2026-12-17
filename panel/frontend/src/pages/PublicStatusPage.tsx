@@ -55,6 +55,7 @@ export default function PublicStatusPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [email, setEmail] = useState("");
+  const [subscribing, setSubscribing] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
   const [subscribeError, setSubscribeError] = useState("");
 
@@ -78,6 +79,11 @@ export default function PublicStatusPage() {
   }, [data?.accent_color]);
 
   const subscribe = async () => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setSubscribeError("Please enter an email address.");
+      return;
+    }
     // The response status is what says whether anyone was subscribed. Setting
     // the confirmation unconditionally reported "Subscribed!" for a refusal —
     // a disabled status page, a rejected address — and the visitor then waited
@@ -88,11 +94,12 @@ export default function PublicStatusPage() {
     // whole-page failure screen below, so reusing it would replace the status
     // page with an error card over a mistyped address.
     setSubscribeError("");
+    setSubscribing(true);
     try {
       const res = await fetch("/api/status-page/subscribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: trimmedEmail }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -102,6 +109,8 @@ export default function PublicStatusPage() {
       setSubscribed(true);
     } catch {
       setSubscribeError("Could not reach the server. Please try again.");
+    } finally {
+      setSubscribing(false);
     }
   };
 
@@ -259,11 +268,22 @@ export default function PublicStatusPage() {
               <>
                 <p className="text-sm text-dark-300 font-mono mb-3">Subscribe to incident updates</p>
                 <div className="flex gap-2 max-w-md mx-auto">
-                  <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com"
-                    className="flex-1 px-3 py-2 bg-dark-950 border border-dark-600 rounded-lg text-sm font-mono text-dark-50 outline-none focus:border-rust-500" />
-                  <button onClick={subscribe}
-                    className="px-4 py-2 bg-rust-600 text-white rounded-lg text-sm font-mono font-medium hover:bg-rust-700">
-                    Subscribe
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={e => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    aria-label="Email address for status updates"
+                    disabled={subscribing}
+                    className="flex-1 px-3 py-2 bg-dark-950 border border-dark-600 rounded-lg text-sm font-mono text-dark-50 outline-none focus:border-rust-500 disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={subscribe}
+                    disabled={subscribing || !email.trim()}
+                    className="px-4 py-2 bg-rust-600 text-white rounded-lg text-sm font-mono font-medium hover:bg-rust-700 disabled:opacity-50"
+                  >
+                    {subscribing ? "Subscribing..." : "Subscribe"}
                   </button>
                 </div>
                 {subscribeError && (

@@ -2096,6 +2096,7 @@ export default function Sites() {
                                 to={`/files/${site.domain}`}
                                 className="p-1.5 rounded text-dark-300 hover:text-dark-100 hover:bg-dark-700 transition-colors"
                                 title="File Manager"
+                                aria-label={`File Manager for ${site.domain}`}
                               >
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
@@ -2105,6 +2106,7 @@ export default function Sites() {
                                 to={`/mail?domain=${site.domain}`}
                                 className={`p-1.5 rounded hover:bg-dark-700 transition-colors ${m?.has_mail ? "text-rust-400" : "text-dark-300 hover:text-dark-100"}`}
                                 title={isDesktopApp() ? "Local Mail Catcher" : (m?.has_mail ? "Mail configured" : "Mail")}
+                                aria-label={isDesktopApp() ? `Local Mail Catcher for ${site.domain}` : (m?.has_mail ? `Mail configured for ${site.domain}` : `Mail for ${site.domain}`)}
                               >
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
@@ -2114,6 +2116,7 @@ export default function Sites() {
                                 to={`/databases?search=${site.domain}`}
                                 className={`p-1.5 rounded hover:bg-dark-700 transition-colors ${m?.has_database ? "text-accent-400" : "text-dark-300 hover:text-dark-100"}`}
                                 title={m?.has_database ? "Database connected" : "Databases"}
+                                aria-label={m?.has_database ? `Database connected for ${site.domain}` : `Databases for ${site.domain}`}
                               >
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7v10c0 2 1.5 3 3.5 3s3.5-1 3.5-3V7M4 7c0-2 1.5-3 3.5-3s3.5 1 3.5 3M4 7c0 2 1.5 3 3.5 3s3.5-1 3.5-3m7-3v10c0 2 1.5 3 3.5 3s3.5-1 3.5-3V4m0 0c0-2 1.5-3 3.5-3s3.5 1 3.5 3m0 0c0 2 1.5 3 3.5 3s3.5-1 3.5-3" />
@@ -2125,6 +2128,7 @@ export default function Sites() {
                                     to={`/sites/${site.id}?tab=wordpress`}
                                     className="p-1.5 rounded hover:bg-dark-700 text-accent-400 transition-colors"
                                     title="Manage WordPress"
+                                    aria-label={`Manage WordPress for ${site.domain}`}
                                   >
                                     <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
                                       <path d="M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 10-10S17.514 2 12 2zm0 2c1.67 0 3.214.52 4.488 1.401L5.401 16.488A7.957 7.957 0 0 1 4 12c0-4.411 3.589-8 8-8zm0 16c-1.67 0-3.214-.52-4.488-1.401L18.599 7.512A7.957 7.957 0 0 1 20 12c0 4.411-3.589 8-8 8z" />
@@ -2293,6 +2297,7 @@ export default function Sites() {
                                 to={`/files/${site.domain}`}
                                 className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-dark-100 transition-colors"
                                 title="File Manager"
+                                aria-label={`File Manager for ${site.domain}`}
                               >
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
@@ -2302,6 +2307,7 @@ export default function Sites() {
                                 to={`/mail?domain=${site.domain}`}
                                 className={`p-1.5 rounded hover:bg-dark-700 transition-colors ${m?.has_mail ? "text-rust-400" : "text-dark-300 hover:text-dark-100"}`}
                                 title={isDesktopApp() ? "Local Mail Catcher" : (m?.has_mail ? "Mail configured" : "Mail")}
+                                aria-label={isDesktopApp() ? `Local Mail Catcher for ${site.domain}` : (m?.has_mail ? `Mail configured for ${site.domain}` : `Mail for ${site.domain}`)}
                               >
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
@@ -2311,6 +2317,7 @@ export default function Sites() {
                                 to={`/databases?search=${site.domain}`}
                                 className={`p-1.5 rounded hover:bg-dark-700 transition-colors ${m?.has_database ? "text-accent-400" : "text-dark-300 hover:text-dark-100"}`}
                                 title={m?.has_database ? "Database connected" : "Databases"}
+                                aria-label={m?.has_database ? `Database connected for ${site.domain}` : `Databases for ${site.domain}`}
                               >
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7v10c0 2 1.5 3 3.5 3s3.5-1 3.5-3V7M4 7c0-2 1.5-3 3.5-3s3.5 1 3.5 3M4 7c0 2 1.5 3 3.5 3s3.5-1 3.5-3m7-3v10c0 2 1.5 3 3.5 3s3.5-1 3.5-3V4m0 0c0-2 1.5-3 3.5-3s3.5 1 3.5 3m0 0c0 2 1.5 3 3.5 3s3.5-1 3.5-3" />
@@ -2322,6 +2329,7 @@ export default function Sites() {
                                     to={`/sites/${site.id}?tab=wordpress`}
                                     className="p-1.5 rounded hover:bg-dark-700 text-accent-400 transition-colors"
                                     title="Manage WordPress"
+                                    aria-label={`Manage WordPress for ${site.domain}`}
                                   >
                                     <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
                                       <path d="M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 10-10S17.514 2 12 2zm0 2c1.67 0 3.214.52 4.488 1.401L5.401 16.488A7.957 7.957 0 0 1 4 12c0-4.411 3.589-8 8-8zm0 16c-1.67 0-3.214-.52-4.488-1.401L18.599 7.512A7.957 7.957 0 0 1 20 12c0 4.411-3.589 8-8 8z" />

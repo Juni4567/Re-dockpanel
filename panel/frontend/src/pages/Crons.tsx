@@ -235,9 +235,9 @@ export default function Crons() {
               onChange={(e) => {
                 const domain = site?.domain || "DOMAIN";
                 const templates: Record<string, { label: string; command: string; schedule: string }> = {
-                  "wp-cron": { label: "WordPress Cron", command: `cd /var/www/${domain}/public && php wp-cron.php`, schedule: "*/15 * * * *" },
-                  "laravel-schedule": { label: "Laravel Scheduler", command: `cd /var/www/${domain} && php artisan schedule:run`, schedule: "* * * * *" },
-                  "log-cleanup": { label: "Log Cleanup (30 days)", command: `find /var/log/nginx -name '*.log' -mtime +30 -delete`, schedule: "0 3 * * 0" },
+                  "wp-cron": { label: "WordPress Cron", command: desktop ? "php wp-cron.php" : `cd /var/www/${domain}/public && php wp-cron.php`, schedule: "*/15 * * * *" },
+                  "laravel-schedule": { label: "Laravel Scheduler", command: desktop ? "php artisan schedule:run" : `cd /var/www/${domain} && php artisan schedule:run`, schedule: "* * * * *" },
+                  "log-cleanup": { label: "Log Cleanup (30 days)", command: desktop ? "find logs -name '*.log' -mtime +30 -delete" : `find /var/log/nginx -name '*.log' -mtime +30 -delete`, schedule: "0 3 * * 0" },
                   "disk-check": { label: "Disk Usage Alert", command: `df -h / | awk 'NR==2{if($5+0>90)print "DISK WARNING: "$5}'`, schedule: "0 */6 * * *" },
                 };
                 const tmpl = templates[e.target.value];
@@ -275,7 +275,7 @@ export default function Crons() {
               value={command}
               onChange={(e) => setCommand(e.target.value)}
               required
-              placeholder="/usr/bin/php /var/www/example.com/artisan schedule:run"
+              placeholder={desktop ? "php artisan schedule:run" : "/usr/bin/php /var/www/example.com/artisan schedule:run"}
               className="w-full px-3 py-2.5 border border-dark-500 rounded-lg focus:ring-2 focus:ring-accent-500 focus:border-accent-500 outline-none text-sm font-mono"
             />
             <p className="text-xs text-dark-300 mt-1">Shell command to execute</p>

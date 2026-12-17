@@ -1393,6 +1393,7 @@ export default function Files() {
                                 )}
                                 className="p-1 text-dark-300 hover:text-dark-50 hover:bg-dark-700 rounded transition-colors"
                                 title="Download"
+                                aria-label="Download"
                                 download
                               >
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>

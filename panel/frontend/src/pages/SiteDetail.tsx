@@ -1986,21 +1986,25 @@ export default function SiteDetail() {
               >
                 {appActionLoading === "stop" ? "Stopping..." : "⏹ Stop"}
               </button>
-              <Link
-                to={`/sites/${id}/deploy`}
-                className="px-3 py-1.5 bg-rust-500 hover:bg-rust-600 text-white text-xs font-semibold rounded-lg transition-colors flex items-center gap-1 ml-1"
-              >
-                🚀 Git Deploy
-              </Link>
+              {!desktop && (
+                <Link
+                  to={`/sites/${id}/deploy`}
+                  className="px-3 py-1.5 bg-rust-500 hover:bg-rust-600 text-white text-xs font-semibold rounded-lg transition-colors flex items-center gap-1 ml-1"
+                >
+                  🚀 Git Deploy
+                </Link>
+              )}
             </div>
           </div>
 
           <div className="p-5">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono">
               <div className="p-3 bg-dark-900 rounded-lg border border-dark-700">
-                <span className="text-dark-400 block mb-1">Service Unit</span>
-                <span className="text-dark-100 font-semibold truncate block" title={appStatus?.service_name}>
-                  {appStatus?.service_name || `dockpanel-app-${site.domain.replace(/\./g, "-")}`}
+                <span className="text-dark-400 block mb-1">{desktop ? "Process" : "Service Unit"}</span>
+                <span className="text-dark-100 font-semibold truncate block" title={desktop ? site.domain : appStatus?.service_name}>
+                  {desktop
+                    ? (appStatus?.pid ? `Local worker (PID ${appStatus.pid})` : site.domain)
+                    : (appStatus?.service_name || `dockpanel-app-${site.domain.replace(/\./g, "-")}`)}
                 </span>
               </div>
               <div className="p-3 bg-dark-900 rounded-lg border border-dark-700">
@@ -2064,7 +2068,7 @@ export default function SiteDetail() {
               {showAppLogs && (
                 <div className="mt-3 bg-dark-950 border border-dark-700 rounded-lg p-3 overflow-hidden shadow-inner">
                   <pre className="text-xs font-mono text-dark-200 max-h-64 overflow-y-auto whitespace-pre-wrap break-words leading-relaxed select-text">
-                    {appLogs || (appLogsLoading ? "Fetching logs from journalctl..." : "No logs available.")}
+                    {appLogs || (appLogsLoading ? (desktop ? "Loading local process logs..." : "Fetching logs from journalctl...") : "No logs available.")}
                   </pre>
                 </div>
               )}
@@ -3078,6 +3082,7 @@ export default function SiteDetail() {
                         <span className="text-dark-200 font-mono truncate max-w-[300px]">{r.target}</span>
                       </div>
                       <button
+                        type="button"
                         onClick={async () => {
                           try {
                             await api.post(`/sites/${id}/redirects/remove`, { source: r.source });
@@ -3089,6 +3094,7 @@ export default function SiteDetail() {
                         }}
                         className="p-1 text-dark-300 hover:text-danger-500 transition-colors"
                         title="Remove"
+                        aria-label={`Remove redirect ${r.source}`}
                       >
                         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -3317,6 +3323,7 @@ export default function SiteDetail() {
                     <div key={i} className="flex items-center justify-between bg-dark-900 rounded-lg px-4 py-3">
                       <span className="text-sm text-dark-100 font-mono">{alias}</span>
                       <button
+                        type="button"
                         onClick={async () => {
                           try {
                             await api.post(`/sites/${id}/aliases/remove`, { alias });
@@ -3328,6 +3335,7 @@ export default function SiteDetail() {
                         }}
                         className="p-1 text-dark-300 hover:text-danger-500 transition-colors"
                         title="Remove"
+                        aria-label={`Remove alias ${alias}`}
                       >
                         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -3556,6 +3564,7 @@ export default function SiteDetail() {
                           <button
                             type="button"
                             title={`Disable ${ext}`}
+                            aria-label={`Disable ${ext}`}
                             disabled={installingExt === ext}
                             onClick={async () => {
                               setInstallingExt(ext);

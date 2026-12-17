@@ -65,7 +65,10 @@ export default function LayoutSwitcher({ variant = "dark", compact = false }: Pr
     <div ref={ref}>
       <button
         ref={btnRef}
+        type="button"
         onClick={toggle}
+        aria-label="Switch layout"
+        aria-expanded={open}
         className={`flex items-center gap-1.5 rounded-lg text-xs font-medium transition-colors text-dark-400 hover:text-dark-200 hover:bg-dark-600/15 ${
           compact ? "p-1.5" : "px-2 py-1.5"
         }`}

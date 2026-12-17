@@ -53,14 +53,15 @@ export default function Servers() {
 
   const executeDelete = useCallback(async () => {
     if (!pendingDelete) return;
+    const target = pendingDelete;
     setPendingDelete(null);
     try {
-      await api.delete(`/servers/${pendingDelete.id}`);
+      await api.delete(`/servers/${target.id}`);
       await refreshServers();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Failed to delete server");
     }
-  }, [refreshServers]);
+  }, [pendingDelete, refreshServers]);
 
   const executeRotate = useCallback(async () => {
     if (!pendingRotate) return;
@@ -246,7 +247,7 @@ export default function Servers() {
                   </h3>
                   <p className="text-sm text-dark-300 mt-0.5">
                     {s.ip_address || "127.0.0.1"} &middot; {s.status}
-                    {s.agent_version && ` &middot; v${s.agent_version}`}
+                    {s.agent_version && ` \u00b7 v${s.agent_version}`}
                   </p>
                   <p className="text-[11px] text-dark-400 mt-0.5 font-mono">
                     Last seen {relTime(s.last_seen_at)}
