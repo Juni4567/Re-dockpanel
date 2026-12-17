@@ -70,10 +70,12 @@ function restoreWarning(b: Backup): string {
 
 interface BackupSchedule {
   id: string;
-  destination_id: string | null;
+  destination_id?: string | null;
   schedule: string;
   retention_count: number;
   enabled: boolean;
+  s3_configured?: boolean;
+  s3_auto_upload?: boolean;
   last_run: string | null;
   last_status: string | null;
 }
@@ -118,6 +120,8 @@ export default function Backups() {
   const [schedDestId, setSchedDestId] = useState("");
   const [schedRetention, setSchedRetention] = useState("7");
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [uploadingS3, setUploadingS3] = useState<string | null>(null);
+  const [s3NeedsConfigLink, setS3NeedsConfigLink] = useState(false);
   // Whether the destination list came back at all. An empty picker and a picker
   // that failed to load render the same way unless something remembers which
   // happened, and the honest sentence to show is different for each.
@@ -129,8 +133,8 @@ export default function Backups() {
   useEffect(() => {
     api.get<Site>(`/sites/${id}`).then(setSite).catch(() => {});
     loadBackups();
+    loadSchedule();
     if (!desktop) {
-      loadSchedule();
       api.get<BackupDestination[]>("/backup-destinations/selectable")
         .then((d) => { setDestinations(d); setDestinationsFailed(false); })
         .catch(() => setDestinationsFailed(true));
@@ -223,6 +227,59 @@ export default function Backups() {
     }
   };
 
+  const handleDesktopScheduleChange = async (nextSchedule: "off" | "daily" | "weekly") => {
+    setSavingSchedule(true);
+    setS3NeedsConfigLink(false);
+    setMessage({ text: "", type: "" });
+    try {
+      await api.put(`/sites/${id}/backup-schedule`, {
+        schedule: nextSchedule,
+        enabled: nextSchedule !== "off",
+      });
+      await loadSchedule();
+      setMessage({
+        text:
+          nextSchedule === "off"
+            ? "Scheduled backups turned off"
+            : `Scheduled backups set to ${nextSchedule}`,
+        type: "success",
+      });
+    } catch (e) {
+      setMessage({
+        text: e instanceof Error ? e.message : "Failed to update backup schedule",
+        type: "error",
+      });
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleUploadS3 = async (backupId: string) => {
+    setUploadingS3(backupId);
+    setS3NeedsConfigLink(false);
+    setMessage({ text: "", type: "" });
+    try {
+      const res = await api.post<{ ok?: boolean; key?: string; bucket?: string }>(
+        `/sites/${id}/backups/${encodeURIComponent(backupId)}/upload-s3`
+      );
+      setMessage({
+        text:
+          res.bucket && res.key
+            ? `Uploaded backup to s3://${res.bucket}/${res.key}`
+            : "Uploaded backup to S3/R2",
+        type: "success",
+      });
+    } catch (e) {
+      const errMsg = e instanceof Error ? e.message : "S3 upload failed";
+      if (/not enabled|required|not configured/i.test(errMsg)) {
+        setS3NeedsConfigLink(true);
+      }
+      setMessage({ text: errMsg, type: "error" });
+    } finally {
+      setUploadingS3(null);
+    }
+  };
+
   return (
     <SiteWorkspaceShell
       siteId={id || ""}
@@ -277,7 +334,15 @@ export default function Backups() {
           }`}
           role="alert"
         >
-          {message.text}
+          <span>{message.text}</span>
+          {s3NeedsConfigLink && (
+            <Link
+              to="/settings?tab=general"
+              className="ml-2 underline font-medium hover:opacity-80"
+            >
+              Configure S3/R2 in Settings
+            </Link>
+          )}
         </div>
       )}
 
@@ -300,6 +365,85 @@ export default function Backups() {
             setRestoring(null);
           }}
         />
+      )}
+
+      {/* Scheduled Backups (Desktop) */}
+      {desktop && (
+        <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mb-6">
+          <div className="px-5 py-3 border-b border-dark-600 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
+                Scheduled Backups
+              </h3>
+            </div>
+            <Link
+              to="/settings?tab=general"
+              className="text-xs text-rust-400 hover:text-rust-300 underline font-medium"
+            >
+              Global retention &amp; S3 settings
+            </Link>
+          </div>
+          <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-2">
+              <div className="inline-flex rounded-lg border border-dark-600 bg-dark-900 p-1 gap-1" role="group" aria-label="Backup schedule frequency">
+                {(["off", "daily", "weekly"] as const).map((freq) => {
+                  const current = (schedule?.schedule || "off").toLowerCase();
+                  const active = current === freq;
+                  const label = freq === "off" ? "Off" : freq === "daily" ? "Daily" : "Weekly";
+                  return (
+                    <button
+                      key={freq}
+                      type="button"
+                      disabled={savingSchedule}
+                      onClick={() => handleDesktopScheduleChange(freq)}
+                      aria-pressed={active}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors disabled:opacity-50 ${
+                        active
+                          ? "bg-rust-500 text-white"
+                          : "text-dark-200 hover:bg-dark-700 hover:text-dark-50"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-dark-300 font-mono">
+                {schedule?.last_run
+                  ? `Last run: ${new Date(schedule.last_run).toLocaleString()}`
+                  : "Last run: Never"}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-xs text-dark-200">
+              <div className="px-3 py-2 rounded-lg bg-dark-900 border border-dark-600">
+                <span className="text-dark-400 block text-[11px]">Retention</span>
+                <span className="font-mono text-dark-100">
+                  {`Keep latest ${schedule?.retention_count ?? 5}`}
+                </span>
+              </div>
+              <div className="px-3 py-2 rounded-lg bg-dark-900 border border-dark-600">
+                <span className="text-dark-400 block text-[11px]">S3 Auto-Upload</span>
+                {schedule?.s3_configured ? (
+                  <span
+                    className={`font-medium ${
+                      schedule.s3_auto_upload ? "text-rust-400" : "text-dark-200"
+                    }`}
+                  >
+                    {schedule.s3_auto_upload ? "Enabled" : "Disabled"}
+                  </span>
+                ) : (
+                  <span className="text-warn-400">
+                    Not configured{" "}
+                    <Link to="/settings?tab=general" className="underline hover:text-warn-300">
+                      Configure
+                    </Link>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Scheduled Backups (server-only) */}
@@ -483,7 +627,7 @@ export default function Backups() {
                 <th scope="col" className="text-left text-xs font-medium text-dark-200 uppercase font-mono tracking-widest px-5 py-3 w-40">
                   Created
                 </th>
-                <th scope="col" className="text-right text-xs font-medium text-dark-200 uppercase font-mono tracking-widest px-5 py-3 w-40">
+                <th scope="col" className="text-right text-xs font-medium text-dark-200 uppercase font-mono tracking-widest px-5 py-3 w-56">
                   Actions
                 </th>
               </tr>
@@ -540,6 +684,28 @@ export default function Backups() {
                       >
                         Download
                       </a>
+                      {desktop && (
+                        <button
+                          type="button"
+                          onClick={() => handleUploadS3(backup.id)}
+                          disabled={uploadingS3 === backup.id}
+                          title={
+                            schedule && schedule.s3_configured === false
+                              ? "Configure S3/R2 in General Settings first"
+                              : "Upload this archive to configured S3/R2 bucket"
+                          }
+                          className="px-3 py-1 bg-accent-500/10 text-accent-300 rounded-md text-xs font-medium hover:bg-accent-500/20 disabled:opacity-50 transition-colors inline-flex items-center gap-1.5"
+                        >
+                          {uploadingS3 === backup.id ? (
+                            <>
+                              <span className="w-3 h-3 border-2 border-accent-300/30 border-t-accent-300 rounded-full animate-spin" />
+                              Uploading...
+                            </>
+                          ) : (
+                            "Upload to S3"
+                          )}
+                        </button>
+                      )}
                       {restoreTarget === backup.id ? (
                         <div className="inline-flex items-center gap-1.5">
                           <span className="text-[10px] text-danger-400 font-mono mr-1">

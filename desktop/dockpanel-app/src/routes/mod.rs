@@ -298,10 +298,6 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
                 .delete(site_backup_schedule_delete_handler),
         )
         .route(
-            "/sites/{id}/backups/schedule",
-            put(site_backup_schedule_put_handler),
-        )
-        .route(
             "/desktop/backups/s3-config",
             get(desktop_s3_config_get_handler).put(desktop_s3_config_put_handler),
         )

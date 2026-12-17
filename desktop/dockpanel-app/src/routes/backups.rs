@@ -267,6 +267,36 @@ pub(crate) async fn delete_backup_handler(
     }
 }
 
+pub(crate) fn s3_schedule_flags(cfg: &crate::backup_scheduler::S3BackupConfig) -> (bool, bool) {
+    let has_secret = cfg.has_secret || !cfg.secret_access_key.trim().is_empty();
+    let configured = cfg.enabled
+        && !cfg.endpoint.trim().is_empty()
+        && !cfg.bucket.trim().is_empty()
+        && !cfg.access_key_id.trim().is_empty()
+        && has_secret;
+    let auto_upload = configured && cfg.auto_upload;
+    (configured, auto_upload)
+}
+
+pub(crate) fn build_schedule_payload(
+    site: &state::LocalSite,
+    retention_count: usize,
+    s3_configured: bool,
+    s3_auto_upload: bool,
+) -> serde_json::Value {
+    let enabled = !site.backup_schedule.eq_ignore_ascii_case("off");
+    serde_json::json!({
+        "id": site.id,
+        "schedule": site.backup_schedule,
+        "enabled": enabled,
+        "retention_count": retention_count,
+        "s3_configured": s3_configured,
+        "s3_auto_upload": s3_auto_upload,
+        "last_run": site.last_scheduled_backup_at,
+        "last_status": if site.last_scheduled_backup_at.is_some() { Some("success") } else { None::<&str> },
+    })
+}
+
 pub(crate) async fn site_backup_schedule_get_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -274,21 +304,14 @@ pub(crate) async fn site_backup_schedule_get_handler(
     let Some(site) = state.get_site(&id) else {
         return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
-    let enabled = !site.backup_schedule.eq_ignore_ascii_case("off");
     let keep = state
         .get_settings()
         .get("backup_retention_count")
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(backups::DEFAULT_BACKUP_RETENTION_COUNT);
-    Json(serde_json::json!({
-        "id": site.id,
-        "schedule": site.backup_schedule,
-        "enabled": enabled,
-        "retention_count": keep,
-        "last_run": site.last_scheduled_backup_at,
-        "last_status": if site.last_scheduled_backup_at.is_some() { Some("success") } else { None::<&str> },
-    }))
-    .into_response()
+    let s3_cfg = crate::backup_scheduler::load_s3_config(&state, false);
+    let (s3_configured, s3_auto_upload) = s3_schedule_flags(&s3_cfg);
+    Json(build_schedule_payload(&site, keep, s3_configured, s3_auto_upload)).into_response()
 }
 
 pub(crate) async fn site_backup_schedule_put_handler(
@@ -378,6 +401,92 @@ pub(crate) async fn site_backup_upload_s3_handler(
             Json(serde_json::json!({ "ok": true, "key": key, "bucket": cfg.bucket })).into_response()
         }
         Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_site() -> state::LocalSite {
+        state::LocalSite {
+            id: "s1".to_string(),
+            domain: "demo.local".to_string(),
+            runtime: "php".to_string(),
+            php_version: "8.4".to_string(),
+            document_root: "C:\\sites\\demo.local".to_string(),
+            status: "active".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            ssl_enabled: true,
+            php_preset: Some("wordpress".to_string()),
+            enabled: true,
+            max_upload_mb: 64,
+            php_memory_mb: 256,
+            php_max_workers: 4,
+            app_command: None,
+            proxy_port: None,
+            aliases: vec![],
+            redirects: vec![],
+            xdebug_mode: "off".to_string(),
+            xdebug_port: 9003,
+            background_processes: vec![],
+            local_cron_enabled: false,
+            staging_safe_mode: false,
+            multisite_mode: None,
+            backup_schedule: "daily".to_string(),
+            last_scheduled_backup_at: Some("2026-12-16T02:00:00Z".to_string()),
+        }
+    }
+
+    #[test]
+    fn test_schedule_response_includes_s3_flags() {
+        let site = sample_site();
+        let default_cfg = crate::backup_scheduler::S3BackupConfig::default();
+        let (def_configured, def_auto) = s3_schedule_flags(&default_cfg);
+        assert!(!def_configured);
+        assert!(!def_auto);
+
+        let default_payload = build_schedule_payload(&site, 5, def_configured, def_auto);
+        assert_eq!(default_payload["id"], "s1");
+        assert_eq!(default_payload["schedule"], "daily");
+        assert_eq!(default_payload["enabled"], true);
+        assert_eq!(default_payload["retention_count"], 5);
+        assert_eq!(default_payload["s3_configured"], false);
+        assert_eq!(default_payload["s3_auto_upload"], false);
+        assert_eq!(default_payload["last_run"], "2026-12-16T02:00:00Z");
+        assert_eq!(default_payload["last_status"], "success");
+
+        let configured_cfg = crate::backup_scheduler::S3BackupConfig {
+            enabled: true,
+            auto_upload: true,
+            endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+            region: "auto".to_string(),
+            bucket: "my-backups".to_string(),
+            prefix: "dockpanel-desktop".to_string(),
+            access_key_id: "AKIAEXAMPLE".to_string(),
+            secret_access_key: String::new(),
+            has_secret: true,
+        };
+        let (s3_configured, s3_auto_upload) = s3_schedule_flags(&configured_cfg);
+        assert!(s3_configured);
+        assert!(s3_auto_upload);
+
+        let payload = build_schedule_payload(&site, 7, s3_configured, s3_auto_upload);
+        assert_eq!(payload["s3_configured"], true);
+        assert_eq!(payload["s3_auto_upload"], true);
+        assert_eq!(payload["retention_count"], 7);
+
+        let manual_only_cfg = crate::backup_scheduler::S3BackupConfig {
+            auto_upload: false,
+            ..configured_cfg
+        };
+        let (manual_configured, manual_auto) = s3_schedule_flags(&manual_only_cfg);
+        assert!(manual_configured);
+        assert!(!manual_auto);
+        let manual_payload = build_schedule_payload(&site, 5, manual_configured, manual_auto);
+        assert_eq!(manual_payload["s3_configured"], true);
+        assert_eq!(manual_payload["s3_auto_upload"], false);
     }
 }
 
