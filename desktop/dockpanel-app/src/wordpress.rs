@@ -5089,13 +5089,26 @@ fn prefetch_plugin_vuln_feeds(slugs: &[String]) -> HashMap<String, serde_json::V
     }
 
     if !to_fetch.is_empty() {
-        let fetch_fut = async {
+        let fallback_rt = || -> Option<&'static tokio::runtime::Runtime> {
+            static FALLBACK_RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+            FALLBACK_RT
+                .get_or_init(|| {
+                    tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .enable_all()
+                        .build()
+                        .ok()
+                })
+                .as_ref()
+        };
+
+        let fetch_fut = async move {
             let Some(client) = wporg_http_client() else {
                 return Vec::new();
             };
             let sem = Arc::new(tokio::sync::Semaphore::new(6));
             let mut join_set = tokio::task::JoinSet::new();
-            for slug in to_fetch.iter().cloned() {
+            for slug in to_fetch {
                 let permit_sem = sem.clone();
                 join_set.spawn(async move {
                     let Ok(_permit) = permit_sem.acquire_owned().await else {
@@ -5125,20 +5138,18 @@ fn prefetch_plugin_vuln_feeds(slugs: &[String]) -> HashMap<String, serde_json::V
             out
         };
 
-        let fetched_pairs = if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.block_on(fetch_fut)
+        let fetched_pairs = if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::spawn(move || {
+                fallback_rt()
+                    .map(|rt| rt.block_on(fetch_fut))
+                    .unwrap_or_default()
+            })
+            .join()
+            .unwrap_or_default()
         } else {
-            static FALLBACK_RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
-            match FALLBACK_RT.get_or_init(|| {
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                    .ok()
-            }) {
-                Some(rt) => rt.block_on(fetch_fut),
-                None => Vec::new(),
-            }
+            fallback_rt()
+                .map(|rt| rt.block_on(fetch_fut))
+                .unwrap_or_default()
         };
 
         for (slug, fetched) in fetched_pairs {
