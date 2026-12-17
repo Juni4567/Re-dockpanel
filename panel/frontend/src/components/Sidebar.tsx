@@ -6,7 +6,8 @@ import { Icon } from "../data/icons";
 import LayoutSwitcher from "./LayoutSwitcher";
 import { PANEL_VERSION } from "../constants";
 import { isDesktopApp, getCommandShortcutLabel } from "../utils/desktop";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
+import { useDialogA11y } from "./Modal";
 
 function ServerSelector() {
   const { servers, activeServer, setActiveServerId } = useServer();
@@ -81,6 +82,9 @@ export default function Sidebar({ showHeader = false, flatNav = false }: Sidebar
   const branding = useBranding();
   const isLight = state.theme === "clean" || state.theme === "arctic";
   const isDesktop = isDesktopApp();
+  const asideRef = useRef<HTMLElement>(null);
+  const closeSidebar = useCallback(() => state.setSidebarOpen(false), [state.setSidebarOpen]);
+  useDialogA11y(state.sidebarOpen, asideRef, closeSidebar);
 
   const visibleGroups = state.visibleGroups;
 
@@ -88,6 +92,11 @@ export default function Sidebar({ showHeader = false, flatNav = false }: Sidebar
 
   return (
     <aside
+      ref={asideRef}
+      role={state.sidebarOpen ? "dialog" : undefined}
+      aria-modal={state.sidebarOpen ? true : undefined}
+      aria-label={state.sidebarOpen ? "Navigation menu" : undefined}
+      tabIndex={state.sidebarOpen ? -1 : undefined}
       className={`fixed inset-y-0 left-0 z-50 w-64 bg-dark-950 border-r border-dark-600 text-dark-50 flex flex-col shrink-0 transform transition-transform duration-200 ease-in-out md:relative md:translate-x-0 ${
         state.sidebarOpen ? "translate-x-0" : "-translate-x-full"
       }`}

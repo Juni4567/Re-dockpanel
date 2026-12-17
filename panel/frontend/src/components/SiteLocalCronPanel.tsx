@@ -156,7 +156,7 @@ export default function SiteLocalCronPanel({ siteId, initialData }: SiteLocalCro
           </div>
         )}
         {output && (
-          <pre className="px-3 py-2 rounded bg-emerald-500/10 border border-emerald-500/30 text-xs font-mono text-emerald-300 whitespace-pre-wrap break-words">
+          <pre data-surface="terminal" className="px-3 py-2 rounded bg-emerald-500/10 border border-emerald-500/30 text-xs font-mono text-emerald-300 whitespace-pre-wrap break-words">
             {output}
           </pre>
         )}

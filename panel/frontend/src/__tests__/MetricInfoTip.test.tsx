@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 import React from "react";
 import { renderToString } from "react-dom/server";
-import { computePopoverPosition, MetricInfoTip } from "../components/FieldHelp";
+// @ts-ignore -- @types/node is not in frontend devDependencies
+import fs from "node:fs";
+import { computePopoverPosition, InfoTip, MetricInfoTip } from "../components/FieldHelp";
 
 describe("computePopoverPosition", () => {
   const panelSize = { width: 304, height: 180 };
@@ -76,8 +78,8 @@ describe("computePopoverPosition", () => {
   });
 });
 
-describe("MetricInfoTip SSR", () => {
-  it("renders button cleanly in SSR without throwing or warning", () => {
+describe("MetricInfoTip & InfoTip SSR", () => {
+  it("renders MetricInfoTip button cleanly in SSR without throwing or warning", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const html = renderToString(
@@ -89,5 +91,30 @@ describe("MetricInfoTip SSR", () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it("renders InfoTip button cleanly in SSR without throwing or warning", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const html = renderToString(
+        React.createElement(InfoTip, { id: "sites.create.domain" })
+      );
+      expect(html).toContain('aria-label="More about Domain"');
+      expect(html).toContain('aria-expanded="false"');
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("constrains portalled MetricInfoTip and InfoTip height with scroll overflow", () => {
+    const src = fs.readFileSync(new URL("../components/FieldHelp.tsx", import.meta.url), "utf-8") as string;
+    const metricStart = src.indexOf("export function MetricInfoTip");
+    expect(metricStart).toBeGreaterThan(-1);
+    const metricSrc = src.slice(metricStart);
+    expect(metricSrc).toContain("max-h-[calc(100vh-24px)] overflow-y-auto");
+    const infoTipSrc = src.slice(src.indexOf("export function InfoTip"), metricStart);
+    expect(infoTipSrc).toContain("createPortal");
+    expect(infoTipSrc).toContain("max-h-[calc(100vh-24px)] overflow-y-auto");
   });
 });

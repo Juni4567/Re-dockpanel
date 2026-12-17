@@ -3299,7 +3299,7 @@ export default function Settings() {
             {healthLoading && !health ? (
               <div className="text-center text-sm text-dark-300 py-4">Checking health...</div>
             ) : !health ? (
-              <div className="text-center text-sm text-danger-500 py-4">Could not reach health endpoint</div>
+              <div className="text-center text-sm text-danger-400 py-4">Could not reach health endpoint</div>
             ) : (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">

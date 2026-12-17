@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 export type ModalSize = "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "5xl";
@@ -24,6 +24,120 @@ const FOCUSABLE_SELECTOR = [
 
 const modalStack: string[] = [];
 let savedBodyOverflow: string | null = null;
+
+export interface DialogA11yOptions {
+  closeOnEscape?: boolean;
+}
+
+/**
+ * Shared accessible dialog behavior for modals, drawers, command palettes, and fullscreen overlays:
+ * - Tracks stacked overlays so Escape and Tab trapping apply only to the topmost active dialog
+ * - Ref-counts body scroll lock via the stack and restores prior overflow when the last overlay closes
+ * - Traps Tab / Shift+Tab focus within `containerRef`
+ * - Moves initial focus to `initialFocusRef` (or first visible focusable, or container) and restores prior focus on close
+ */
+export function useDialogA11y(
+  active: boolean,
+  containerRef: RefObject<HTMLElement | null>,
+  onClose: () => void,
+  initialFocusRef?: RefObject<HTMLElement | null>,
+  options?: DialogA11yOptions,
+): void {
+  const instanceId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const closeOnEscape = options?.closeOnEscape ?? true;
+  const closeOnEscapeRef = useRef(closeOnEscape);
+  closeOnEscapeRef.current = closeOnEscape;
+
+  useEffect(() => {
+    if (!active || typeof document === "undefined") return;
+
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    if (modalStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    modalStack.push(instanceId);
+
+    const getVisibleFocusables = () => {
+      if (!containerRef.current) return [] as HTMLElement[];
+      return Array.from(
+        containerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+    };
+
+    // Move focus into the dialog (preferred ref first, else first visible focusable, else container)
+    const focusTimer = setTimeout(() => {
+      if (modalStack[modalStack.length - 1] !== instanceId) return;
+      if (initialFocusRef?.current) {
+        initialFocusRef.current.focus();
+      } else if (containerRef.current) {
+        const visible = getVisibleFocusables();
+        if (visible.length > 0) {
+          visible[0].focus();
+        } else {
+          const all = containerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
+          if (all.length > 0) {
+            all[0].focus();
+          } else {
+            containerRef.current.focus();
+          }
+        }
+      }
+    }, 0);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Only the topmost dialog in the stack handles Escape and Tab trapping
+      if (modalStack[modalStack.length - 1] !== instanceId) return;
+
+      if (e.key === "Escape" && closeOnEscapeRef.current) {
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === "Tab" && containerRef.current) {
+        const focusables = getVisibleFocusables();
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (
+            document.activeElement === first ||
+            !containerRef.current.contains(document.activeElement)
+          ) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (
+          document.activeElement === last ||
+          !containerRef.current.contains(document.activeElement)
+        ) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener("keydown", handleKeyDown);
+      const stackIdx = modalStack.lastIndexOf(instanceId);
+      if (stackIdx !== -1) modalStack.splice(stackIdx, 1);
+      if (modalStack.length === 0 && savedBodyOverflow !== null) {
+        document.body.style.overflow = savedBodyOverflow;
+        savedBodyOverflow = null;
+      }
+      if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+        previouslyFocused.focus();
+      }
+    };
+  }, [active, containerRef, initialFocusRef, instanceId]);
+}
 
 export interface ModalProps {
   isOpen: boolean;
@@ -76,80 +190,13 @@ export default function Modal({
   const generatedId = useId();
   const titleId = customTitleId ?? generatedId;
   const dialogRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const handleClose = useCallback(() => {
+    if (!preventClose) onClose();
+  }, [preventClose, onClose]);
 
-  useEffect(() => {
-    if (!isOpen || typeof document === "undefined") return;
-
-    const previouslyFocused = document.activeElement as HTMLElement | null;
-    if (modalStack.length === 0) {
-      savedBodyOverflow = document.body.style.overflow;
-      document.body.style.overflow = "hidden";
-    }
-    modalStack.push(generatedId);
-
-    // Move focus into the dialog (preferred ref first, else first focusable element, else dialog container)
-    const focusTimer = setTimeout(() => {
-      if (modalStack[modalStack.length - 1] !== generatedId) return;
-      if (initialFocusRef?.current) {
-        initialFocusRef.current.focus();
-      } else if (dialogRef.current) {
-        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
-        if (focusables.length > 0) {
-          focusables[0].focus();
-        } else {
-          dialogRef.current.focus();
-        }
-      }
-    }, 0);
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Only the topmost modal in the stack handles Escape and Tab trapping
-      if (modalStack[modalStack.length - 1] !== generatedId) return;
-
-      if (e.key === "Escape" && closeOnEscape && !preventClose) {
-        e.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key === "Tab" && dialogRef.current) {
-        const focusables = Array.from(
-          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
-        if (focusables.length === 0) {
-          e.preventDefault();
-          return;
-        }
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey) {
-          if (document.activeElement === first || !dialogRef.current.contains(document.activeElement)) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (document.activeElement === last || !dialogRef.current.contains(document.activeElement)) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      clearTimeout(focusTimer);
-      document.removeEventListener("keydown", handleKeyDown);
-      const stackIdx = modalStack.lastIndexOf(generatedId);
-      if (stackIdx !== -1) modalStack.splice(stackIdx, 1);
-      if (modalStack.length === 0 && savedBodyOverflow !== null) {
-        document.body.style.overflow = savedBodyOverflow;
-        savedBodyOverflow = null;
-      }
-      if (previouslyFocused && typeof previouslyFocused.focus === "function") {
-        previouslyFocused.focus();
-      }
-    };
-  }, [isOpen, closeOnEscape, preventClose, initialFocusRef, generatedId]);
+  useDialogA11y(isOpen, dialogRef, handleClose, initialFocusRef, {
+    closeOnEscape: closeOnEscape && !preventClose,
+  });
 
   if (!isOpen) return null;
 

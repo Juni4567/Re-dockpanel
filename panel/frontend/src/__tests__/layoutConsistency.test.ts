@@ -153,4 +153,44 @@ describe("layout & header consistency", () => {
     expect(updatesSrc).toContain("Failed to load updates");
     expect(updatesSrc).toMatch(/<button[\s\S]*?>[\s\S]*?Retry[\s\S]*?<\/button>/);
   });
+
+  it("does not nest Rollback or Explain with AI buttons inside the GitDeploys row expand button", () => {
+    const gitDeploysSrc = readSource("../pages/GitDeploys.tsx");
+    const rowMatch = gitDeploysSrc.match(
+      /history\.map\([\s\S]*?expandedLog === entry\.id && entry\.output/
+    );
+    expect(rowMatch).not.toBeNull();
+    const rowMarkup = rowMatch![0];
+    const expandStart = rowMarkup.indexOf("setExpandedLog(expandedLog === entry.id");
+    expect(expandStart).toBeGreaterThan(-1);
+    const firstCloseBtn = rowMarkup.indexOf("</button>", expandStart);
+    expect(firstCloseBtn).toBeGreaterThan(expandStart);
+    const expandBody = rowMarkup.slice(expandStart, firstCloseBtn);
+    expect(expandBody).not.toContain("<button");
+    expect(expandBody).not.toContain("Rollback");
+    expect(expandBody).not.toContain("Explain with AI");
+  });
+
+  it("has zero bg-rust-500 text-dark-950 low-contrast pairings in panel/frontend/src", () => {
+    const files: URL[] = [];
+    const walk = (dirUrl: URL) => {
+      for (const entry of fs.readdirSync(dirUrl, { withFileTypes: true })) {
+        if (entry.name === "__tests__") continue;
+        const child = new URL(entry.isDirectory() ? `${entry.name}/` : entry.name, dirUrl);
+        if (entry.isDirectory()) {
+          walk(child);
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          files.push(child);
+        }
+      }
+    };
+    walk(new URL("../", import.meta.url));
+    expect(files.length).toBeGreaterThan(20);
+    for (const fileUrl of files) {
+      const src = fs.readFileSync(fileUrl, "utf-8") as string;
+      expect(src, `${fileUrl.pathname} should not pair bg-rust-500 with text-dark-950`).not.toMatch(
+        /bg-rust-500[^"`\n]*text-dark-950|text-dark-950[^"`\n]*bg-rust-500/
+      );
+    }
+  });
 });

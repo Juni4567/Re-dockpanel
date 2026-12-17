@@ -1149,7 +1149,7 @@ export default function GitDeploys() {
                     <span className="text-xs text-dark-300 font-mono">stdout + stderr</span>
                     <button onClick={loadContainerLogs} className="text-xs text-rust-400 hover:text-rust-300 transition-colors">Refresh</button>
                   </div>
-                  <pre className="p-4 text-[11px] font-mono text-dark-200 bg-dark-950 max-h-80 overflow-y-auto overflow-x-auto whitespace-pre-wrap">
+                  <pre data-surface="terminal" className="p-4 text-[11px] font-mono text-dark-200 bg-dark-950 max-h-80 overflow-y-auto overflow-x-auto whitespace-pre-wrap">
                     {containerLogs || "No logs available"}
                   </pre>
                 </div>
@@ -1209,50 +1209,56 @@ export default function GitDeploys() {
               <div className="divide-y divide-dark-600">
                 {history.map((entry, idx) => (
                   <div key={entry.id}>
-                    <button
-                      onClick={() => setExpandedLog(expandedLog === entry.id ? null : entry.id)}
-                      className="w-full px-5 py-3 flex items-center justify-between hover:bg-dark-700/30 transition-colors text-left"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium shrink-0 ${statusBadge(entry.status)}`}>
-                          {entry.status}
-                        </span>
-                        <code className="text-xs text-dark-200 bg-dark-700 px-1.5 py-0.5 rounded font-mono shrink-0">
-                          {entry.commit_hash.substring(0, 8)}
-                        </code>
-                        {entry.commit_message && (
-                          <span className="text-sm text-dark-100 truncate">{entry.commit_message}</span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-3 shrink-0 ml-3">
-                        <span className="text-xs text-dark-300 bg-dark-700 px-1.5 py-0.5 rounded">{entry.triggered_by}</span>
-                        {entry.duration_ms != null && (
-                          <span className="text-xs text-dark-200 font-mono">{(entry.duration_ms / 1000).toFixed(1)}s</span>
-                        )}
-                        <span className="text-xs text-dark-300">{new Date(entry.created_at).toLocaleString()}</span>
-                        {/* Rollback button — not on the first (latest) entry if it's running */}
-                        {!(idx === 0 && (entry.status === "deploying" || entry.status === "running")) && (
-                          <button
-                            onClick={(e) => { e.stopPropagation(); handleRollback(entry.id); }}
-                            className="px-2 py-0.5 bg-warn-500/10 text-warn-400 rounded text-xs font-medium hover:bg-warn-500/20 transition-colors"
-                          >
-                            Rollback
-                          </button>
-                        )}
-                        {entry.status === "failed" && (
-                          <button
-                            onClick={(e) => { e.stopPropagation(); setExpandedLog(entry.id); explainWithAi(entry.id); }}
-                            disabled={aiExplain[entry.id]?.loading}
-                            className="px-2 py-0.5 bg-accent-500/10 text-accent-400 rounded text-xs font-medium hover:bg-accent-500/20 transition-colors disabled:opacity-50"
-                          >
-                            {aiExplain[entry.id]?.loading ? "Explaining..." : "Explain with AI"}
-                          </button>
-                        )}
-                        <svg className={`w-4 h-4 text-dark-300 transition-transform ${expandedLog === entry.id ? "rotate-180" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
-                        </svg>
-                      </div>
-                    </button>
+                    <div className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-dark-700/30 transition-colors">
+                      <button
+                        type="button"
+                        aria-expanded={expandedLog === entry.id}
+                        onClick={() => setExpandedLog(expandedLog === entry.id ? null : entry.id)}
+                        className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium shrink-0 ${statusBadge(entry.status)}`}>
+                            {entry.status}
+                          </span>
+                          <code className="text-xs text-dark-200 bg-dark-700 px-1.5 py-0.5 rounded font-mono shrink-0">
+                            {entry.commit_hash.substring(0, 8)}
+                          </code>
+                          {entry.commit_message && (
+                            <span className="text-sm text-dark-100 truncate">{entry.commit_message}</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="text-xs text-dark-300 bg-dark-700 px-1.5 py-0.5 rounded">{entry.triggered_by}</span>
+                          {entry.duration_ms != null && (
+                            <span className="text-xs text-dark-200 font-mono">{(entry.duration_ms / 1000).toFixed(1)}s</span>
+                          )}
+                          <span className="text-xs text-dark-300">{new Date(entry.created_at).toLocaleString()}</span>
+                          <svg className={`w-4 h-4 text-dark-300 transition-transform ${expandedLog === entry.id ? "rotate-180" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+                          </svg>
+                        </div>
+                      </button>
+                      {/* Rollback button — not on the first (latest) entry if it's running */}
+                      {!(idx === 0 && (entry.status === "deploying" || entry.status === "running")) && (
+                        <button
+                          type="button"
+                          onClick={() => handleRollback(entry.id)}
+                          className="px-2 py-0.5 bg-warn-500/10 text-warn-400 rounded text-xs font-medium hover:bg-warn-500/20 transition-colors shrink-0"
+                        >
+                          Rollback
+                        </button>
+                      )}
+                      {entry.status === "failed" && (
+                        <button
+                          type="button"
+                          onClick={() => { setExpandedLog(entry.id); explainWithAi(entry.id); }}
+                          disabled={aiExplain[entry.id]?.loading}
+                          className="px-2 py-0.5 bg-accent-500/10 text-accent-400 rounded text-xs font-medium hover:bg-accent-500/20 transition-colors disabled:opacity-50 shrink-0"
+                        >
+                          {aiExplain[entry.id]?.loading ? "Explaining..." : "Explain with AI"}
+                        </button>
+                      )}
+                    </div>
                     {expandedLog === entry.id && entry.output && (
                       <div className="px-5 pb-4 space-y-3">
                         <pre className="bg-dark-900 text-dark-100 rounded-lg p-4 text-xs font-mono overflow-x-auto max-h-64 overflow-y-auto whitespace-pre-wrap border border-dark-500">

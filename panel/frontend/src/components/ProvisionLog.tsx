@@ -376,6 +376,7 @@ export default function ProvisionLog({
           </div>
           <pre
             ref={logContainerRef}
+            data-surface="terminal"
             className="p-3 text-xs font-mono text-dark-200 max-h-72 overflow-y-auto whitespace-pre-wrap break-words leading-relaxed select-text"
           >
             {allLogs}

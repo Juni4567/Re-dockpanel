@@ -49,68 +49,50 @@ export function FieldHelp({ id, className = "" }: { id: FieldGuidanceId; classNa
  */
 export function InfoTip({ id, className = "" }: { id: FieldGuidanceId; className?: string }) {
   const guidance = FIELD_GUIDANCE[id];
-  const [open, setOpen] = useState(false);
-  const [alignRight, setAlignRight] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement>(null);
+  const { open, setOpen, pos, wrapRef, btnRef, panelRef } = usePortalledPopover<HTMLSpanElement>(288, 160);
   const panelId = useId();
-
-  // Flip the panel to the right edge when opening it left-aligned would run it
-  // off the viewport.
-  //
-  // Several of these (i)s sit on the right-hand column of a two-column form or
-  // inside a narrow modal, where a fixed left-aligned 18rem panel is simply cut
-  // off — help text the user cannot finish reading is the same defect as help
-  // text that isn't there. Measured on open rather than guessed from the layout,
-  // because the same component is used in both columns.
-  useLayoutEffect(() => {
-    if (!open || !wrapRef.current) return;
-    const { left } = wrapRef.current.getBoundingClientRect();
-    const PANEL_WIDTH = 288; // w-72
-    const MARGIN = 16;
-    setAlignRight(left + PANEL_WIDTH + MARGIN > window.innerWidth);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
 
   if (!guidance.more) return null;
 
   return (
     <span ref={wrapRef} className={`relative inline-block align-middle ml-1.5 ${className}`}>
       <button
+        ref={btnRef}
         type="button"
         aria-label={`More about ${guidance.label}`}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        onClick={() => setOpen((v) => !v)}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
         // `normal-case` because several call sites sit inside uppercase
         // headings, where the glyph would otherwise render as a bare "I".
         className="w-4 h-4 rounded-full border border-dark-500 text-dark-300 text-[10px] leading-none font-medium normal-case hover:border-dark-400 hover:text-dark-100 transition-colors"
       >
         i
       </button>
-      {open && (
-        <span
-          id={panelId}
-          role="note"
-          className={`absolute ${alignRight ? "right-0" : "left-0"} top-6 z-20 w-72 max-w-[calc(100vw-2rem)] p-3 rounded border border-dark-600 bg-dark-900 shadow-lg text-xs text-dark-100 font-normal normal-case tracking-normal`}
-        >
-          {guidance.more}
-        </span>
-      )}
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <span
+            ref={panelRef}
+            id={panelId}
+            role="note"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              top: pos?.top ?? 0,
+              left: pos?.left ?? 0,
+              zIndex: 60,
+              visibility: pos ? "visible" : "hidden",
+            }}
+            className="w-72 max-w-[calc(100vw-24px)] max-h-[calc(100vh-24px)] overflow-y-auto p-3 rounded border border-dark-600 bg-dark-900 shadow-lg text-xs text-dark-100 font-normal normal-case tracking-normal"
+          >
+            {guidance.more}
+          </span>,
+          document.body
+        )}
     </span>
   );
 }
@@ -132,6 +114,76 @@ export interface MetricInfoTipProps {
 }
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+/**
+ * Shared positioning + dismissal state for portalled `(i)` help popovers.
+ * Ignores scroll events on unrelated containers (such as auto-scrolling log viewers)
+ * and scrolling inside the popover itself.
+ */
+function usePortalledPopover<PanelEl extends HTMLElement>(fallbackWidth: number, fallbackHeight: number) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number; placement: "bottom" | "top" } | null>(null);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<PanelEl>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    if (!btnRef.current) return;
+    const rect = btnRef.current.getBoundingClientRect();
+    const panelWidth = panelRef.current?.offsetWidth || fallbackWidth;
+    const panelHeight = panelRef.current?.offsetHeight || fallbackHeight;
+    setPos(
+      computePopoverPosition(
+        rect,
+        { width: window.innerWidth, height: window.innerHeight },
+        { width: panelWidth, height: panelHeight }
+      )
+    );
+  }, [open, fallbackWidth, fallbackHeight]);
+
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (target && (wrapRef.current?.contains(target) || panelRef.current?.contains(target))) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    const onScroll = (e: Event) => {
+      const target = e.target;
+      if (
+        target === document ||
+        target === window ||
+        (typeof Node !== "undefined" &&
+          target instanceof Node &&
+          !panelRef.current?.contains(target) &&
+          btnRef.current !== null &&
+          target.contains(btnRef.current))
+      ) {
+        setOpen(false);
+      }
+    };
+    const onResize = () => setOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [open]);
+
+  return { open, setOpen, pos, wrapRef, btnRef, panelRef };
+}
 
 /**
  * Compute viewport-clamped fixed coordinates for a portalled popover,
@@ -173,53 +225,8 @@ export function MetricInfoTip({
   onCtaClick,
   className = "",
 }: MetricInfoTipProps) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; left: number; placement: "bottom" | "top" } | null>(null);
-  const wrapRef = useRef<HTMLSpanElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
+  const { open, setOpen, pos, wrapRef, btnRef, panelRef } = usePortalledPopover<HTMLDivElement>(304, 180);
   const panelId = useId();
-
-  useIsomorphicLayoutEffect(() => {
-    if (!open) {
-      setPos(null);
-      return;
-    }
-    if (!btnRef.current) return;
-    const rect = btnRef.current.getBoundingClientRect();
-    const panelWidth = panelRef.current?.offsetWidth || 304;
-    const panelHeight = panelRef.current?.offsetHeight || 180;
-    setPos(
-      computePopoverPosition(
-        rect,
-        { width: window.innerWidth, height: window.innerHeight },
-        { width: panelWidth, height: panelHeight }
-      )
-    );
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (wrapRef.current?.contains(target) || panelRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    const onViewportChange = () => setOpen(false);
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", onViewportChange, true);
-    window.addEventListener("resize", onViewportChange);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", onViewportChange, true);
-      window.removeEventListener("resize", onViewportChange);
-    };
-  }, [open]);
 
   return (
     <span ref={wrapRef} className={`relative inline-flex items-center align-middle ${className}`}>
@@ -253,7 +260,7 @@ export function MetricInfoTip({
               zIndex: 60,
               visibility: pos ? "visible" : "hidden",
             }}
-            className="w-76 max-w-[calc(100vw-24px)] p-3.5 rounded-lg border border-dark-600 bg-dark-900 shadow-2xl text-left font-normal normal-case tracking-normal space-y-2"
+            className="w-76 max-w-[calc(100vw-24px)] max-h-[calc(100vh-24px)] overflow-y-auto p-3.5 rounded-lg border border-dark-600 bg-dark-900 shadow-2xl text-left font-normal normal-case tracking-normal space-y-2"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-dark-50">{label}</span>

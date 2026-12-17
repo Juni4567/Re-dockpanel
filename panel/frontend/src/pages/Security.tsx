@@ -1664,7 +1664,7 @@ export default function Security() {
                     className="px-4 py-2 text-sm font-mono bg-rust-500 hover:bg-rust-600 text-white rounded-lg">Unlock System</button>
                 ) : (
                   <button onClick={() => setPendingConfirm({ type: "lockdown", label: "Activate lockdown? All non-admin access will be blocked." })}
-                    className="px-4 py-2 text-sm font-mono bg-warn-500 hover:bg-warn-600 text-white rounded-lg">Activate Lockdown</button>
+                    className="px-4 py-2 text-sm font-mono bg-warn-500/15 hover:bg-warn-500/25 text-warn-400 border border-warn-500/30 rounded-lg">Activate Lockdown</button>
                 )}
                 <button onClick={() => setPendingConfirm({ type: "panic", label: "EMERGENCY: Kill all terminals, block non-admins, disable registration?" })}
                   className="px-3 py-2 text-sm font-mono bg-danger-500 hover:bg-danger-600 text-white rounded-lg">Panic Button</button>

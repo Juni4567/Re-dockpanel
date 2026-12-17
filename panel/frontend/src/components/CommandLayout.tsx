@@ -44,6 +44,7 @@ export function CommandHeaderChrome({ showHeader }: { showHeader: boolean }) {
           className="p-2 md:hidden rounded-lg text-dark-400 hover:text-dark-50"
           onClick={() => state.setSidebarOpen(true)}
           aria-label="Open menu"
+          aria-expanded={state.sidebarOpen}
         >
           <svg
             className="w-5 h-5"
@@ -196,6 +197,7 @@ export function CommandHeaderChrome({ showHeader }: { showHeader: boolean }) {
         onClick={() => state.setSidebarOpen(true)}
         className="p-2 text-dark-200 hover:text-dark-50 hover:bg-dark-700 rounded-lg"
         aria-label="Open sidebar"
+        aria-expanded={state.sidebarOpen}
       >
         <svg
           className="w-6 h-6"

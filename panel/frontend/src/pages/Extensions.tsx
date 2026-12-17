@@ -170,7 +170,7 @@ export default function Extensions() {
           <h1 className="text-2xl font-bold text-dark-50 font-mono">Extensions</h1>
           <p className="text-sm text-dark-300 mt-1">Webhook-based integrations that receive DockPanel events</p>
         </div>
-        <button onClick={() => { setCreating(!creating); setNewKey(null); setError(""); }} className="px-4 py-2 bg-rust-500 text-dark-950 rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors">
+        <button onClick={() => { setCreating(!creating); setNewKey(null); setError(""); }} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors">
           + Add Extension
         </button>
       </div>
@@ -272,7 +272,7 @@ export default function Extensions() {
             </div>
           </div>
           <div className="flex gap-3">
-            <button onClick={handleCreate} disabled={!formName.trim() || !formUrl.trim()} className="px-4 py-2 bg-rust-500 text-dark-950 rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Create Extension</button>
+            <button onClick={handleCreate} disabled={!formName.trim() || !formUrl.trim()} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Create Extension</button>
             <button onClick={() => setCreating(false)} className="px-4 py-2 bg-dark-700 text-dark-200 rounded-lg text-sm hover:bg-dark-600 transition-colors">Cancel</button>
           </div>
         </div>

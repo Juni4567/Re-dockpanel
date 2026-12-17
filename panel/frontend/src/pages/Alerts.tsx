@@ -507,7 +507,7 @@ export default function Alerts() {
                               </button>
                               <button
                                 onClick={() => handleAcknowledge(alert.id, ackComment)}
-                                className="px-2.5 py-1 bg-warn-500 text-white rounded-lg text-xs font-medium hover:bg-warn-600"
+                                className="px-2.5 py-1 bg-warn-500/15 text-warn-400 border border-warn-500/30 rounded-lg text-xs font-medium hover:bg-warn-500/25"
                               >
                                 Acknowledge
                               </button>

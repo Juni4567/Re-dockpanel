@@ -137,7 +137,7 @@ export default function Servers() {
         <div className="flex items-center gap-2">
           <button
             onClick={() => { setCreating(!creating); setInstallScript(null); setError(""); }}
-            className="px-4 py-2 bg-rust-500 text-dark-950 rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors"
+            className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors"
           >
             + Add Server
           </button>
@@ -206,7 +206,7 @@ export default function Servers() {
             </div>
           </div>
           <div className="flex gap-3">
-            <button onClick={handleCreate} disabled={!form.name.trim()} className="px-4 py-2 bg-rust-500 text-dark-950 rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+            <button onClick={handleCreate} disabled={!form.name.trim()} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
               Create Server
             </button>
             <button onClick={() => setCreating(false)} className="px-4 py-2 bg-dark-700 text-dark-200 rounded-lg text-sm hover:bg-dark-600 transition-colors">
@@ -218,7 +218,7 @@ export default function Servers() {
             <div className="mt-4 space-y-2">
               <p className="text-sm text-dark-200">Run this command on the remote server to install the DockPanel agent:</p>
               <div className="relative">
-                <pre className="bg-dark-950 border border-dark-600 rounded-lg p-4 text-sm text-rust-400 font-mono overflow-x-auto whitespace-pre-wrap">{installScript}</pre>
+                <pre data-surface="terminal" className="bg-dark-950 border border-dark-600 rounded-lg p-4 text-sm text-rust-400 font-mono overflow-x-auto whitespace-pre-wrap">{installScript}</pre>
                 <button
                   onClick={() => navigator.clipboard.writeText(installScript)}
                   className="absolute top-2 right-2 px-2 py-1 bg-dark-700 text-dark-200 rounded text-xs hover:bg-dark-600 transition-colors"
@@ -303,7 +303,7 @@ export default function Servers() {
                   </div>
                 </div>
                 <div className="flex gap-2">
-                  <button onClick={() => handleEdit(s.id)} className="px-3 py-1.5 bg-rust-500 text-dark-950 rounded text-xs font-bold hover:bg-rust-400 transition-colors">Save</button>
+                  <button onClick={() => handleEdit(s.id)} className="px-3 py-1.5 bg-rust-500 text-white rounded text-xs font-bold hover:bg-rust-400 transition-colors">Save</button>
                   <button onClick={() => setEditing(null)} className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded text-xs hover:bg-dark-600 transition-colors">Cancel</button>
                 </div>
               </div>

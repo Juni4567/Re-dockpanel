@@ -1,9 +1,11 @@
+import { useCallback, useRef } from "react";
 import { NavLink, Link, useNavigate } from "react-router-dom";
 import { useLayoutState, badgeCount } from "../hooks/useLayoutState";
 import { useServer } from "../context/ServerContext";
 import { useBranding } from "../context/BrandingContext";
 import { Icon } from "../data/icons";
 import LayoutSwitcher from "./LayoutSwitcher";
+import { useDialogA11y } from "./Modal";
 import { PANEL_VERSION } from "../constants";
 import { isDesktopApp, getCommandShortcutLabel } from "../utils/desktop";
 
@@ -65,6 +67,7 @@ export function AtlasTopbarChrome() {
     notifCount,
     apiHealthy,
     canSeeHealth,
+    sidebarOpen,
     setSidebarOpen,
     visibleGroups,
   } = useLayoutState();
@@ -82,6 +85,7 @@ export function AtlasTopbarChrome() {
           className="md:hidden p-2 text-dark-200 hover:text-dark-50 mr-2"
           onClick={() => setSidebarOpen(true)}
           aria-label="Open navigation"
+          aria-expanded={sidebarOpen}
         >
           <Icon name="hamburger" className="w-5 h-5" />
         </button>
@@ -294,6 +298,9 @@ export function AtlasMobileDrawer() {
   const isDesktop = isDesktopApp();
   const { servers, activeServer, setActiveServerId } = useServer();
   const navigate = useNavigate();
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const closeDrawer = useCallback(() => setSidebarOpen(false), [setSidebarOpen]);
+  useDialogA11y(sidebarOpen, drawerRef, closeDrawer);
 
   if (!sidebarOpen) return null;
 
@@ -305,7 +312,14 @@ export function AtlasMobileDrawer() {
         onClick={() => setSidebarOpen(false)}
       />
 
-      <div className="absolute inset-y-0 left-0 w-72 bg-dark-950 border-r border-dark-600 flex flex-col overflow-y-auto">
+      <div
+        ref={drawerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Navigation menu"
+        tabIndex={-1}
+        className="absolute inset-y-0 left-0 w-72 bg-dark-950 border-r border-dark-600 flex flex-col overflow-y-auto focus:outline-none"
+      >
         <div className="flex items-center justify-between px-4 py-4 border-b border-dark-600">
           <Link
             to="/"

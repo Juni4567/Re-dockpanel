@@ -1261,7 +1261,7 @@ export default function WordPressToolkit() {
                 <button
                   onClick={() => handleBulkUpdate("core")}
                   disabled={updating}
-                  className="px-3 py-1.5 bg-warn-500 text-white rounded-lg text-xs font-medium hover:bg-warn-600 disabled:opacity-50"
+                  className="px-3 py-1.5 bg-warn-500/15 text-warn-400 border border-warn-500/30 rounded-lg text-xs font-medium hover:bg-warn-500/25 disabled:opacity-50"
                 >
                   Update Core
                 </button>

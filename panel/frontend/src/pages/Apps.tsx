@@ -680,7 +680,7 @@ export default function Apps() {
     if (!f) return "bg-dark-700 text-dark-300";
     if (f.critical_count > 0) return "bg-danger-500/15 text-danger-400";
     if (f.high_count > 0) return "bg-warn-500/15 text-warn-400";
-    if (f.medium_count > 0) return "bg-warn-500/10 text-warn-500";
+    if (f.medium_count > 0) return "bg-warn-500/10 text-warn-400";
     if (f.low_count + f.unknown_count > 0) return "bg-accent-500/10 text-accent-400";
     return "bg-rust-500/15 text-rust-400";
   };
@@ -3299,7 +3299,7 @@ volumes:
                 {composeChecks && (composeChecks.warnings.length > 0 || composeChecks.info.length > 0) && (
                   <div className="mb-4 rounded-lg border border-dark-500 bg-dark-900 p-3 space-y-1">
                     {composeChecks.warnings.map((w, i) => (
-                      <p key={`w${i}`} className="text-xs text-warn-500">
+                      <p key={`w${i}`} className="text-xs text-warn-400">
                         {w.service ? <span className="font-mono">{w.service}: </span> : null}{w.message}
                       </p>
                     ))}
@@ -3356,7 +3356,7 @@ volumes:
                         {svc.volumes.length > 0 && (
                           <div className="mt-1.5 flex gap-2 flex-wrap">
                             {svc.volumes.map((v, i) => (
-                              <span key={i} className="px-1.5 py-0.5 bg-warn-500/10 text-warn-500 rounded text-[10px] font-mono">
+                              <span key={i} className="px-1.5 py-0.5 bg-warn-500/10 text-warn-400 rounded text-[10px] font-mono">
                                 {v}
                               </span>
                             ))}
@@ -3572,8 +3572,8 @@ volumes:
                           <div className="text-[10px] uppercase font-mono text-warn-400 tracking-widest">High</div>
                         </div>
                         <div className="bg-warn-500/5 rounded p-3 text-center">
-                          <div className="text-2xl font-bold text-warn-500">{finding.medium_count}</div>
-                          <div className="text-[10px] uppercase font-mono text-warn-500 tracking-widest">Medium</div>
+                          <div className="text-2xl font-bold text-warn-400">{finding.medium_count}</div>
+                          <div className="text-[10px] uppercase font-mono text-warn-400 tracking-widest">Medium</div>
                         </div>
                         <div className="bg-accent-500/10 rounded p-3 text-center">
                           <div className="text-2xl font-bold text-accent-400">{finding.low_count}</div>
@@ -3637,7 +3637,7 @@ volumes:
                                 const sevClass =
                                   sev === "critical" ? "bg-danger-500/15 text-danger-400" :
                                   sev === "high" ? "bg-warn-500/15 text-warn-400" :
-                                  sev === "medium" ? "bg-warn-500/10 text-warn-500" :
+                                  sev === "medium" ? "bg-warn-500/10 text-warn-400" :
                                   sev === "low" ? "bg-accent-500/10 text-accent-400" :
                                   "bg-dark-700 text-dark-300";
                                 const isCveId = /^CVE-\d{4}-\d{4,}$/i.test(v.cve);

@@ -205,7 +205,7 @@ export function WpFleetExtensionManager({ kind, sites, initialSiteId }: WpExtens
             type="button"
             onClick={updateAll}
             disabled={actionLoading === "update-all"}
-            className={`${isPlugin ? "" : "ml-auto "}px-3 py-2 bg-warn-500 text-white rounded-lg text-sm font-medium hover:bg-warn-600 disabled:opacity-50 flex items-center gap-2 transition-colors`}
+            className={`${isPlugin ? "" : "ml-auto "}px-3 py-2 bg-warn-500/15 text-warn-400 border border-warn-500/30 rounded-lg text-sm font-medium hover:bg-warn-500/25 disabled:opacity-50 flex items-center gap-2 transition-colors`}
           >
             {actionLoading === "update-all" ? <MiniSpinner /> : null}
             Update All {pluralCap} ({updatableCount})

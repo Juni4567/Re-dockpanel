@@ -325,7 +325,7 @@ export default function Migration() {
       <div className="flex items-center gap-2 text-xs font-mono">
         {[1, 2, 3, 4].map((s) => (
           <div key={s} className={`flex items-center gap-1 ${step >= s ? "text-rust-400" : "text-dark-400"}`}>
-            <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${step >= s ? "bg-rust-500 text-dark-950" : "bg-dark-700 text-dark-400"}`}>{s}</div>
+            <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${step >= s ? "bg-rust-500 text-white" : "bg-dark-700 text-dark-400"}`}>{s}</div>
             <span className="hidden sm:inline">{["Source", "Review", "Import", "Done"][s - 1]}</span>
             {s < 4 && <span className="text-dark-600 mx-1">&mdash;</span>}
           </div>
@@ -365,7 +365,7 @@ export default function Migration() {
                 <button
                   key={m.id}
                   onClick={() => setInputMode(m.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${inputMode === m.id ? "bg-rust-500 text-dark-950" : "bg-dark-900 text-dark-300 border border-dark-600 hover:border-dark-400"}`}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${inputMode === m.id ? "bg-rust-500 text-white" : "bg-dark-900 text-dark-300 border border-dark-600 hover:border-dark-400"}`}
                 >
                   {m.label}
                 </button>
@@ -408,7 +408,7 @@ export default function Migration() {
           <button
             onClick={handleAnalyze}
             disabled={(inputMode === "path" ? !backupPath.trim() : !backupUrl.trim()) || analyzing}
-            className="px-5 py-2.5 bg-rust-500 text-dark-950 rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50"
+            className="px-5 py-2.5 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50"
           >
             {analyzing ? "Analyzing..." : "Analyze Backup"}
           </button>
@@ -557,7 +557,7 @@ export default function Migration() {
               onClick={handleImport}
               disabled={(selectedSites.size === 0 && selectedDbs.size === 0) || dbsWithoutSite.length > 0}
               title={dbsWithoutSite.length > 0 ? `Choose a site for: ${dbsWithoutSite.join(", ")}` : undefined}
-              className="px-5 py-2.5 bg-rust-500 text-dark-950 rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50"
+              className="px-5 py-2.5 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors disabled:opacity-50"
             >
               Import {selectedSites.size + selectedDbs.size} item{selectedSites.size + selectedDbs.size !== 1 ? "s" : ""}
             </button>
@@ -633,7 +633,7 @@ export default function Migration() {
             {/* `Link`, not `<a href>`: an anchor to an in-app route reloads the
                 whole SPA — it discards the router, refetches the bundle and
                 throws away the migration result the operator is looking at. */}
-            <Link to="/sites" className="px-4 py-2 bg-rust-500 text-dark-950 rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors">
+            <Link to="/sites" className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors">
               View Sites
             </Link>
             <Link to="/databases" className="px-4 py-2 bg-dark-700 text-dark-200 rounded-lg text-sm hover:bg-dark-600 transition-colors">

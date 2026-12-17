@@ -1,10 +1,11 @@
-import { useState, type FocusEvent } from "react";
+import { useCallback, useRef, useState, type FocusEvent } from "react";
 import { NavLink, Link, useNavigate } from "react-router-dom";
 import { useLayoutState, badgeCount } from "../hooks/useLayoutState";
 import { useServer } from "../context/ServerContext";
 import { useBranding } from "../context/BrandingContext";
 import { Icon } from "../data/icons";
 import LayoutSwitcher from "./LayoutSwitcher";
+import { useDialogA11y } from "./Modal";
 import { PANEL_VERSION } from "../constants";
 import { isDesktopApp, getCommandShortcutLabel } from "../utils/desktop";
 
@@ -34,6 +35,9 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
   const [pinned, setPinned] = useState(
     () => localStorage.getItem("dp-glass-pinned") === "true"
   );
+  const asideRef = useRef<HTMLElement>(null);
+  const closeDrawer = useCallback(() => setSidebarOpen(false), [setSidebarOpen]);
+  useDialogA11y(sidebarOpen, asideRef, closeDrawer);
 
   const togglePin = () => {
     setPinned((prev) => {
@@ -143,6 +147,11 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
       />
 
       <aside
+        ref={asideRef}
+        role={sidebarOpen ? "dialog" : undefined}
+        aria-modal={sidebarOpen ? true : undefined}
+        aria-label={sidebarOpen ? "Navigation menu" : undefined}
+        tabIndex={sidebarOpen ? -1 : undefined}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         onFocus={() => setFocusedWithin(true)}
@@ -255,6 +264,8 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
         >
           <button
             type="button"
+            tabIndex={showLabels ? 0 : -1}
+            aria-hidden={!showLabels}
             onClick={() =>
               window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }))
             }
@@ -493,7 +504,7 @@ export function GlassSidebarChrome({ flatNav }: { flatNav: boolean }) {
 }
 
 export function GlassMobileHeaderChrome() {
-  const { setSidebarOpen } = useLayoutState();
+  const { sidebarOpen, setSidebarOpen } = useLayoutState();
   const branding = useBranding();
 
   return (
@@ -503,6 +514,7 @@ export function GlassMobileHeaderChrome() {
         onClick={() => setSidebarOpen(true)}
         className="p-2 text-dark-300 hover:text-dark-50 hover:bg-dark-700/30 rounded-lg"
         aria-label="Open sidebar"
+        aria-expanded={sidebarOpen}
       >
         <Icon name="hamburger" className="w-6 h-6" />
       </button>

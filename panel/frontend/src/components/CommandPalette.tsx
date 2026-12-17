@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import { useServer } from "../context/ServerContext";
 import { isNavVisible, navFlagsFor } from "../data/navItems";
 import { isDesktopApp } from "../utils/desktop";
+import { useDialogA11y } from "./Modal";
 
 /**
  * Matches Ctrl+K or Cmd+K regardless of key case.
@@ -62,8 +63,12 @@ export default function CommandPalette() {
   const cacheRef = useRef<LiveCache | null>(null);
   const lastServerIdRef = useRef<string | null | undefined>(undefined);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+
+  const closePalette = useCallback(() => setOpen(false), []);
+  useDialogA11y(open, dialogRef, closePalette, inputRef);
 
   const go = useCallback((path: string) => {
     navigate(path);
@@ -292,7 +297,7 @@ export default function CommandPalette() {
     }
   }, [selectedIndex, query, open]);
 
-  // Keyboard shortcut to open
+  // Keyboard shortcut to open/toggle (Escape, scroll lock, focus trap & focus restore handled by useDialogA11y)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (isCommandPaletteShortcut(e)) {
@@ -301,20 +306,10 @@ export default function CommandPalette() {
         setQuery("");
         setSelectedIndex(0);
       }
-      if (e.key === "Escape" && open) {
-        setOpen(false);
-      }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [open]);
-
-  // Focus input when opened
-  useEffect(() => {
-    if (open) {
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
-  }, [open]);
+  }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
@@ -345,10 +340,12 @@ export default function CommandPalette() {
     >
       <div className="fixed inset-0 bg-black/60 backdrop-blur-sm" />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="relative w-full max-w-lg mx-4 bg-dark-800 rounded-lg shadow-xl border border-dark-600 overflow-hidden"
+        tabIndex={-1}
+        className="relative w-full max-w-lg mx-4 bg-dark-800 rounded-lg shadow-xl border border-dark-600 overflow-hidden focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search input */}

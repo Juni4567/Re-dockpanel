@@ -112,10 +112,24 @@ describe("theme CSS integrity (index.css)", () => {
       "text-amber-300",
       "text-amber-200",
       "text-red-300",
+      "text-sky-300",
+      "text-violet-300",
+      "text-indigo-300",
       "bg-red-950",
       "bg-emerald-950",
     ]) {
       expect(css).toContain(cls);
     }
+    expect(css).toMatch(/:is\(\[data-theme="arctic"\],\s*\[data-theme="clean"\]\)\s+\[class\*="text-sky-300"\]:not\(\[class\*="hover:text-sky-300"\]\)[\s\S]*?#0369a1/);
+    expect(css).toMatch(/:is\(\[data-theme="arctic"\],\s*\[data-theme="clean"\]\)\s+\[class\*="text-violet-300"\]:not\(\[class\*="hover:text-violet-300"\]\)[\s\S]*?#6d28d9/);
+    expect(css).toMatch(/:is\(\[data-theme="arctic"\],\s*\[data-theme="clean"\]\)\s+\[class\*="text-indigo-300"\]:not\(\[class\*="hover:text-indigo-300"\]\)[\s\S]*?#4338ca/);
+  });
+
+  it("tightens clean-theme modal text, hover-tinted rust buttons, and terminal pre exclusions", () => {
+    expect(css).toContain('[data-theme="clean"] .dp-modal p:not([class*="text-"])');
+    expect(css).toContain('[data-theme="clean"] .dp-modal span:not([class*="text-"])');
+    expect(css).toContain('button[class*="bg-rust-500"]:not([class*="hover:bg-rust-500"]):not([class*="bg-rust-500/"])');
+    expect(css).toContain('[data-theme="clean"] code:not([data-surface="terminal"]):not([data-surface="terminal"] *)');
+    expect(css).toContain('[data-theme="clean"] pre:not([data-surface="terminal"]):not([data-surface="terminal"] *)');
   });
 });

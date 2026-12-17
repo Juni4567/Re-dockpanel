@@ -3440,7 +3440,7 @@ export default function SiteDetail() {
                   </button>
                 </div>
               </div>
-              <pre ref={logPreRef} className="p-4 text-[11px] font-mono text-dark-200 bg-dark-950 max-h-80 overflow-y-auto overflow-x-auto whitespace-pre-wrap">
+              <pre ref={logPreRef} data-surface="terminal" className="p-4 text-[11px] font-mono text-dark-200 bg-dark-950 max-h-80 overflow-y-auto overflow-x-auto whitespace-pre-wrap">
                 {(() => {
                   const content = logType === "access" ? accessLogs : logType === "error" ? errorLogs : phpErrors;
                   if (!content && logsLoading) return "Loading logs...";

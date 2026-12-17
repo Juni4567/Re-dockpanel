@@ -6,7 +6,7 @@ import { UPLOAD_MAX_FILE_BYTES, uploadTooLargeMessage } from "../constants";
 import { showGlobalNotification } from "../context/NotificationContext";
 import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
 import ConfirmDialog from "../components/ConfirmDialog";
-import Modal from "../components/Modal";
+import Modal, { useDialogA11y } from "../components/Modal";
 import { MetricInfoTip } from "../components/FieldHelp";
 import { formatDate as formatDateShared, formatSize as formatSizeShared } from "../utils/format";
 import { useWordPressDetected } from "../hooks/useWordPressDetected";
@@ -92,6 +92,9 @@ export default function Files() {
   const [editorTabTrapped, setEditorTabTrapped] = useState(true);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const editorDialogRef = useRef<HTMLDivElement>(null);
+  const exitEditorFullscreen = useCallback(() => setEditorFullscreen(false), []);
+  useDialogA11y(Boolean(editing && editorFullscreen), editorDialogRef, exitEditorFullscreen, editorRef);
   const treeContainerRef = useRef<HTMLDivElement>(null);
   const isDirty = editing !== null && editorContent !== savedContent;
 
@@ -1425,13 +1428,26 @@ export default function Files() {
 
         {/* Editor Panel */}
         {editing && (
-          <div
-            className={`bg-dark-800 rounded-lg border border-dark-600 flex flex-col overflow-hidden shadow-2xl ${
-              editorFullscreen
-                ? "fixed inset-4 z-50 bg-dark-900 border-rust-500/50"
-                : "w-full lg:w-1/2 h-[520px] lg:h-[650px]"
-            }`}
-          >
+          <>
+            {editorFullscreen && (
+              <div
+                className="fixed inset-0 bg-black/60 z-40"
+                role="presentation"
+                onClick={exitEditorFullscreen}
+              />
+            )}
+            <div
+              ref={editorDialogRef}
+              role={editorFullscreen ? "dialog" : undefined}
+              aria-modal={editorFullscreen ? true : undefined}
+              aria-label={editorFullscreen ? `Fullscreen editor for ${editing}` : undefined}
+              tabIndex={editorFullscreen ? -1 : undefined}
+              className={`bg-dark-800 rounded-lg border border-dark-600 flex flex-col overflow-hidden shadow-2xl ${
+                editorFullscreen
+                  ? "fixed inset-4 z-50 bg-dark-900 border-rust-500/50 focus:outline-none"
+                  : "w-full lg:w-1/2 h-[520px] lg:h-[650px]"
+              }`}
+            >
             {/* Editor Top Bar */}
             <div className="px-4 py-2.5 bg-dark-900 border-b border-dark-600 flex items-center justify-between shrink-0 font-mono text-xs">
               <div className="flex items-center gap-2 overflow-hidden">
@@ -1536,6 +1552,7 @@ export default function Files() {
               spellCheck={false}
             />
           </div>
+          </>
         )}
       </div>
 
