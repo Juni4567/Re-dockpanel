@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { api } from "../api";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 
 // The guidance layer's renderer.
 //
@@ -65,28 +66,35 @@ export function firstBlocker(results: PrereqResult[] | null): PrereqResult | nul
 }
 
 function CopyButton({ value, label }: { value: string; label: string }) {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyToClipboard({ timeoutMs: 1500 });
+  const [copyFailed, setCopyFailed] = useState(false);
+
+  useEffect(() => {
+    setCopyFailed(false);
+  }, [value]);
 
   return (
-    <button
-      type="button"
-      aria-label={`Copy ${label}`}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        } catch {
-          // Clipboard is unavailable over plain HTTP, which is exactly how the
-          // documented install is first reached. Say so instead of doing nothing.
-          setCopied(false);
-          window.prompt(`Copy ${label}:`, value);
-        }
-      }}
-      className="px-2 py-0.5 bg-dark-700 text-dark-100 rounded text-[10px] font-medium hover:bg-dark-600 transition-colors shrink-0"
-    >
-      {copied ? "Copied" : "Copy"}
-    </button>
+    <span className="inline-flex items-center gap-1.5 flex-wrap shrink-0 max-w-full">
+      <button
+        type="button"
+        aria-label={`Copy ${label}`}
+        onClick={async () => {
+          const ok = await copy(value);
+          setCopyFailed(!ok);
+        }}
+        className="px-2 py-0.5 bg-dark-700 text-dark-100 rounded text-[10px] font-medium hover:bg-dark-600 transition-colors shrink-0"
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+      {copyFailed && (
+        <span className="inline-flex items-center gap-1 text-[10px] text-warn-400">
+          <span>Copy failed — select manually:</span>
+          <code className="px-1.5 py-0.5 rounded bg-dark-900 border border-dark-700 font-mono text-dark-100 select-all break-all">
+            {value}
+          </code>
+        </span>
+      )}
+    </span>
   );
 }
 

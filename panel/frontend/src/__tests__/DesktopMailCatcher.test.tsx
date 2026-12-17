@@ -42,6 +42,21 @@ describe("DesktopMailCatcher Component", () => {
     expect(html).toContain("SMTP Config");
   });
 
+  it("omits nested <main> tag and uses responsive xl:grid-cols-12 inbox layout with compact folder select", () => {
+    const html = renderToString(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ["/mail?domain=mysite.test"] },
+        React.createElement(DesktopMailCatcher)
+      )
+    );
+
+    expect(html).not.toContain("<main");
+    expect(html).toContain('aria-label="Email viewer"');
+    expect(html).toContain("xl:grid-cols-12");
+    expect(html).toContain('aria-label="Mailbox folder"');
+  });
+
   it("computes nextUnreadCountAfterOpen accurately without clamping errors", () => {
     expect(nextUnreadCountAfterOpen(5, false)).toBe(4);
     expect(nextUnreadCountAfterOpen(0, false)).toBe(0);

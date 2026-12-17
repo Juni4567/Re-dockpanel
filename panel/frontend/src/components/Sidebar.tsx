@@ -268,7 +268,7 @@ export default function Sidebar({ showHeader = false, flatNav = false }: Sidebar
             </div>
             <button
               onClick={state.logout}
-              className="p-1.5 text-dark-400 hover:text-dark-100 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
+              className="p-1.5 text-dark-400 hover:text-dark-100 rounded-lg transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
               title="Logout"
               aria-label="Logout"
             >

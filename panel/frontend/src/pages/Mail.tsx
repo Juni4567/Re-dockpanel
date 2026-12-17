@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { useActionFeedback } from "../hooks/useActionFeedback";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useAuth } from "../context/AuthContext";
 import { useState, useEffect } from "react";
 import { api } from "../api";
@@ -165,6 +166,32 @@ interface TlsStatus {
   outbound_enforced: boolean;
 }
 
+function ManualCopyNotice({
+  fallback,
+  onDismiss,
+}: {
+  fallback: { label: string; value: string };
+  onDismiss: () => void;
+}) {
+  return (
+    <div className="mt-2 px-2.5 py-2 rounded bg-warn-500/10 border border-warn-500/30 text-[11px] text-warn-400 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+        <span>Copy failed — select manually ({fallback.label}):</span>
+        <code className="px-1.5 py-0.5 rounded bg-dark-950 border border-dark-700 font-mono text-dark-50 select-all break-all">
+          {fallback.value}
+        </code>
+      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        className="text-[10px] text-dark-300 hover:text-dark-100 shrink-0"
+      >
+        Dismiss
+      </button>
+    </div>
+  );
+}
+
 export default function Mail() {
   if (isDesktopApp()) {
     return <DesktopMailCatcher />;
@@ -269,15 +296,15 @@ function ServerMailAdmin() {
   const [testLoginPassword, setTestLoginPassword] = useState("");
   const [testingLogin, setTestingLogin] = useState(false);
   const [testLoginResult, setTestLoginResult] = useState<MailboxLoginTestResult | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const { copiedKey, copy: copyToClipboard } = useCopyToClipboard({ timeoutMs: 1500 });
+  const [manualCopyFallback, setManualCopyFallback] = useState<{ key: string; label: string; value: string } | null>(null);
 
   const copyText = async (key: string, value: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
-    } catch {
-      window.prompt(`Copy ${label}:`, value);
+    const ok = await copyToClipboard(value, key);
+    if (ok) {
+      setManualCopyFallback(null);
+    } else {
+      setManualCopyFallback({ key, label, value });
     }
   };
 
@@ -1579,6 +1606,13 @@ function ServerMailAdmin() {
                                   </button>
                                 </div>
                               </div>
+                              {manualCopyFallback &&
+                                [`split-${i}`, `host-${i}`, `fqdn-${i}`, `val-${i}`].includes(manualCopyFallback.key) && (
+                                  <ManualCopyNotice
+                                    fallback={manualCopyFallback}
+                                    onDismiss={() => setManualCopyFallback(null)}
+                                  />
+                                )}
                             </div>
                           );
                         })}
@@ -1615,6 +1649,12 @@ function ServerMailAdmin() {
                           </div>
                         ))}
                       </div>
+                      {manualCopyFallback?.key.startsWith("client-") && (
+                        <ManualCopyNotice
+                          fallback={manualCopyFallback}
+                          onDismiss={() => setManualCopyFallback(null)}
+                        />
+                      )}
                     </div>
                   </div>
                 )}

@@ -84,7 +84,35 @@ describe("layout & header consistency", () => {
 
     const dmcSrc = readSource("../components/DesktopMailCatcher.tsx");
     expect(dmcSrc).toContain(
-      'className="bg-dark-900 border border-dark-600 rounded-lg overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[620px]"'
+      'className="bg-dark-900 border border-dark-600 rounded-lg overflow-hidden grid grid-cols-1 md:grid-cols-12 xl:grid-cols-12 min-h-[620px]"'
     );
+  });
+
+  it("contains no native browser dialog calls (alert/confirm/prompt) in pages or components", () => {
+    const files: URL[] = [];
+    const walk = (dirUrl: URL) => {
+      for (const entry of fs.readdirSync(dirUrl, { withFileTypes: true })) {
+        if (entry.name === "__tests__") continue;
+        const child = new URL(entry.isDirectory() ? `${entry.name}/` : entry.name, dirUrl);
+        if (entry.isDirectory()) {
+          walk(child);
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          files.push(child);
+        }
+      }
+    };
+    walk(new URL("../pages/", import.meta.url));
+    walk(new URL("../components/", import.meta.url));
+    expect(files.length).toBeGreaterThan(20);
+    for (const fileUrl of files) {
+      const src = fs.readFileSync(fileUrl, "utf-8") as string;
+      const stripped = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(?<!:)\/\/.*$/gm, "");
+      expect(stripped, `${fileUrl.pathname} should not call window.confirm/alert/prompt`).not.toMatch(
+        /\bwindow\.(confirm|alert|prompt)\s*\(/
+      );
+      expect(stripped, `${fileUrl.pathname} should not call bare confirm/alert/prompt`).not.toMatch(
+        /(?<![.\w$])(confirm|alert|prompt)\s*\(/
+      );
+    }
   });
 });

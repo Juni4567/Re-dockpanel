@@ -6,6 +6,7 @@ import { logger } from "../utils/logger";
 import { renderMarkdown } from "../utils/markdown";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import Modal from "../components/Modal";
+import ConfirmDialog from "../components/ConfirmDialog";
 import Tabs from "../components/Tabs";
 
 function extractApiError(e: unknown, fallback: string): string {
@@ -558,6 +559,7 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
   const [draftSeverity, setDraftSeverity] = useState("warning");
   const [seeding, setSeeding] = useState(false);
   const [confirmSeed, setConfirmSeed] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
 
   const fetchRunbooks = async () => {
     try {
@@ -584,6 +586,7 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
   const closeEdit = () => {
     setEditing(null);
     setDraft("");
+    setConfirmRestore(false);
   };
 
   const saveEdit = async () => {
@@ -604,7 +607,7 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
 
   const restoreDefault = async () => {
     if (!editing) return;
-    if (!confirm(`Restore default runbook for ${editing.alert_type}? This discards your edits.`)) return;
+    setConfirmRestore(false);
     try {
       await api.delete(`/alerts/runbooks/${editing.alert_type}`);
       onMessage({ text: `Restored default for ${editing.alert_type}`, type: "success" });
@@ -754,7 +757,7 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
               {editing && !editing.is_default && (
                 <button
                   type="button"
-                  onClick={restoreDefault}
+                  onClick={() => setConfirmRestore(true)}
                   className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-500 rounded-lg text-sm"
                 >
                   Restore default
@@ -814,6 +817,16 @@ function RunbooksTab({ onMessage }: { onMessage: (m: { text: string; type: strin
           </div>
         </div>
       </Modal>
+      {confirmRestore && editing && (
+        <ConfirmDialog
+          title="Restore Default Runbook?"
+          label={`Restore default runbook for ${editing.alert_type}? This discards your edits.`}
+          confirmLabel="Restore Default"
+          tone="danger"
+          onConfirm={restoreDefault}
+          onCancel={() => setConfirmRestore(false)}
+        />
+      )}
     </div>
   );
 }

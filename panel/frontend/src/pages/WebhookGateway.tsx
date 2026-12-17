@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api } from "../api";
 import { formatDate } from "../utils/format";
+import ConfirmDialog from "../components/ConfirmDialog";
 
 interface Endpoint {
   id: string; name: string; description: string | null; token: string;
@@ -39,6 +40,7 @@ export default function WebhookGateway() {
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [routes, setRoutes] = useState<Route[]>([]);
   const [inspecting, setInspecting] = useState<Delivery | null>(null);
+  const [confirmReplay, setConfirmReplay] = useState<Delivery | null>(null);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useActionFeedback("webhooks");
 
@@ -161,19 +163,21 @@ export default function WebhookGateway() {
   // sends an externally-supplied body onward under the panel's own credentials,
   // so it asks first instead of firing on the click that sits beside a red
   // Invalid badge.
-  const replayDelivery = async (d: Delivery) => {
-    if (d.signature_valid === false &&
-        !window.confirm(
-          "This delivery failed signature verification and was never forwarded.\n\n" +
-          "Replaying sends it to this endpoint's matching routes anyway, with their stored headers attached.\n\n" +
-          "Replay it?"
-        )) return;
+  const executeReplay = async (d: Delivery) => {
     try {
       const r = await api.post<{ replayed_to: number }>(`/webhook-gateway/deliveries/${d.id}/replay`, {});
       setMessage({ text: `Replayed to ${r.replayed_to} route(s)`, type: "success" });
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Failed", type: "error" });
     }
+  };
+
+  const replayDelivery = (d: Delivery) => {
+    if (d.signature_valid === false && confirmReplay?.id !== d.id) {
+      setConfirmReplay(d);
+      return;
+    }
+    void executeReplay(d);
   };
 
   const tabs: { key: Tab; label: string }[] = [
@@ -528,6 +532,24 @@ export default function WebhookGateway() {
             </div>
           )}
         </div>
+      )}
+
+      {confirmReplay && (
+        <ConfirmDialog
+          title="Replay Unverified Delivery?"
+          label={
+            "This delivery failed signature verification and was never forwarded.\n\n" +
+            "Replaying sends it to this endpoint's matching routes anyway, with their stored headers attached."
+          }
+          confirmLabel="Replay Delivery"
+          tone="danger"
+          onConfirm={() => {
+            const target = confirmReplay;
+            setConfirmReplay(null);
+            void executeReplay(target);
+          }}
+          onCancel={() => setConfirmReplay(null)}
+        />
       )}
     </div>
   );
