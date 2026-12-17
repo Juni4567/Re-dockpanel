@@ -739,108 +739,745 @@ fn dir_is_occupied(path: &str) -> bool {
     }
 }
 
-/// Put carried trees back, most recent move first.
+/// Put carried trees back, most recent move first, after restoring prefixed archive filenames.
 ///
 /// Best-effort by necessity — it runs on a path that is already failing — but
 /// never silent. A tree that cannot be put back is an archive the panel will
 /// look for under the old name and not find, which is the exact defect the
 /// carry exists to prevent, so both paths go into the log at ERROR.
-fn undo_backup_carry(carried: &[(String, String)], old_domain: &str) {
+fn undo_backup_carry(
+    carried: &[(String, String)],
+    old_domain: &str,
+    renamed_backup_files: &[(std::path::PathBuf, std::path::PathBuf)],
+) {
+    for (old_file, new_file) in renamed_backup_files.iter().rev() {
+        if let Err(e) = std::fs::rename(new_file, old_file) {
+            tracing::error!(
+                "Rolling back rename of {old_domain}, failed restoring backup filename {} -> {}: {e}",
+                new_file.display(),
+                old_file.display()
+            );
+        }
+    }
     for (old_tree, new_tree) in carried.iter().rev() {
         if let Err(e) = std::fs::rename(new_tree, old_tree) {
             tracing::error!(
-                "Rolling back the rename of {old_domain}, but {new_tree} could not be put back                  at {old_tree}: {e}. Those archives are on disk under the new name while the                  panel will look for them under the old one."
+                "Rolling back the rename of {old_domain}, but {new_tree} could not be put back \
+                 at {old_tree}: {e}. Those archives are on disk under the new name while the \
+                 panel will look for them under the old one."
             );
         }
     }
 }
 
-async fn rename_site(
+fn ensure_target_dir_free(
+    move_directory: bool,
+    new_dir: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if move_directory && std::path::Path::new(new_dir).exists() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "success": false,
+                "error": format!("Target directory {new_dir} already exists"),
+                "message": format!("Target directory {new_dir} already exists"),
+            })),
+        ));
+    }
+    Ok(())
+}
+
+fn rewrite_vhost_text(
+    content: &str,
+    old_domain: &str,
+    new_domain: &str,
+    old_pool: &str,
+    new_pool: &str,
+) -> String {
+    content
+        .replace(old_domain, new_domain)
+        .replace(&format!("fpm-{old_pool}.sock"), &format!("fpm-{new_pool}.sock"))
+        .replace(&format!("fastcgi/{old_pool}"), &format!("fastcgi/{new_pool}"))
+        .replace(&format!("rl_{old_pool}"), &format!("rl_{new_pool}"))
+        .replace(&format!("fc_{old_pool}"), &format!("fc_{new_pool}"))
+        .replace(&format!("bot_{old_pool}"), &format!("bot_{new_pool}"))
+        .replace(&format!("$bad_bot_{old_pool}"), &format!("$bad_bot_{new_pool}"))
+        .replace(
+            &format!("/etc/modsecurity/sites/{old_pool}.conf"),
+            &format!("/etc/modsecurity/sites/{new_pool}.conf"),
+        )
+}
+
+async fn resolve_php_socket_for_rename(cfg: &mut SiteConfig, new_pool: &str) {
+    if cfg.runtime != "php" {
+        return;
+    }
+    let Some(ref socket) = cfg.php_socket else {
+        return;
+    };
+    let socket_path = socket.strip_prefix("unix:").unwrap_or(socket);
+    let Some(ver) = socket_path
+        .strip_prefix("/run/php/php")
+        .and_then(|s| s.strip_suffix("-fpm.sock"))
+    else {
+        return;
+    };
+    if let Some(real_socket) = crate::services::pkg::resolve_php_fpm_socket(ver).await {
+        cfg.php_socket = Some(format!("unix:{real_socket}"));
+    }
+    let pool_conf = format!("/etc/php/{ver}/fpm/pool.d/{new_pool}.conf");
+    if std::path::Path::new(&pool_conf).exists() {
+        let candidate = format!("/run/php/php{ver}-fpm-{new_pool}.sock");
+        for _ in 0..15 {
+            if std::path::Path::new(&candidate).exists() {
+                cfg.php_socket = Some(format!("unix:{candidate}"));
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+}
+
+struct RenameArtifactsRollback {
+    old_dir: String,
+    new_dir: String,
+    dir_moved: bool,
+    old_ssl: String,
+    new_ssl: String,
+    ssl_moved: bool,
+    ssl_copied: bool,
+    moved_logs: Vec<(String, String)>,
+    moved_pools: Vec<(String, String, String, String)>,
+    moved_jail: Option<(String, String, String)>,
+    moved_file_overlays: Vec<(String, String, Option<String>)>,
+    moved_fastcgi: Option<(String, String)>,
+    old_parked: String,
+    new_parked: String,
+    prev_parked: Option<String>,
+    app_svc_state: Option<services::app_process::AppServiceMigrationState>,
+    sftp_detach: Option<services::sftp_accounts::SftpDetachState>,
+    sftp_state: Option<services::sftp_accounts::SftpMigrationState>,
+    prev_crontab: Option<String>,
+}
+
+async fn rollback_moved_artifacts(rb: &RenameArtifactsRollback) {
+    if let Some(ref prev_cron) = rb.prev_crontab {
+        if let Err(e) = services::wordpress::restore_auto_update_crontab(prev_cron).await {
+            tracing::error!("Rollback failed restoring crontab: {e}");
+        }
+    }
+    if let Some(ref sftp) = rb.sftp_state {
+        services::sftp_accounts::rollback_domain_move(sftp).await;
+    } else if let Some(ref detach) = rb.sftp_detach {
+        services::sftp_accounts::restore_detached_mount(detach).await;
+    }
+    if let Some(ref app_svc) = rb.app_svc_state {
+        services::app_process::rollback_app_service(app_svc);
+    }
+    for (ver, old_p, new_p, orig) in rb.moved_pools.iter().rev() {
+        std::fs::write(old_p, orig).ok();
+        if old_p != new_p {
+            std::fs::remove_file(new_p).ok();
+        }
+        let _ = services::nginx::reload_php_fpm(ver).await;
+    }
+    if let Some(ref orig_parked) = rb.prev_parked {
+        std::fs::write(&rb.old_parked, orig_parked).ok();
+        std::fs::remove_file(&rb.new_parked).ok();
+    }
+    for (old_p, new_p, orig_opt) in rb.moved_file_overlays.iter().rev() {
+        if let Some(orig) = orig_opt {
+            std::fs::write(old_p, orig).ok();
+            std::fs::remove_file(new_p).ok();
+        } else if std::path::Path::new(new_p).exists() {
+            std::fs::rename(new_p, old_p).ok();
+        }
+    }
+    if let Some((ref old_fc, ref new_fc)) = rb.moved_fastcgi {
+        if std::path::Path::new(new_fc).exists() {
+            std::fs::rename(new_fc, old_fc).ok();
+        }
+    }
+    if let Some((ref old_j, ref new_j, ref orig_j)) = rb.moved_jail {
+        std::fs::write(old_j, orig_j).ok();
+        if old_j != new_j {
+            std::fs::remove_file(new_j).ok();
+        }
+        let _ = safe_command_sync("systemctl")
+            .args(["reload", "fail2ban"])
+            .output();
+    }
+    for (old_l, new_l) in rb.moved_logs.iter().rev() {
+        if std::path::Path::new(new_l).exists() {
+            std::fs::rename(new_l, old_l).ok();
+        }
+    }
+    if rb.ssl_moved && std::path::Path::new(&rb.new_ssl).exists() {
+        std::fs::rename(&rb.new_ssl, &rb.old_ssl).ok();
+    } else if rb.ssl_copied && std::path::Path::new(&rb.new_ssl).exists() {
+        std::fs::remove_dir_all(&rb.new_ssl).ok();
+    }
+    if rb.dir_moved && std::path::Path::new(&rb.new_dir).exists() {
+        std::fs::rename(&rb.new_dir, &rb.old_dir).ok();
+    }
+}
+
+fn rename_err(status: StatusCode, msg: String, rolled_back: bool) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        status,
+        Json(serde_json::json!({
+            "ok": false,
+            "success": false,
+            "error": msg,
+            "message": msg,
+            "rolled_back": rolled_back,
+        })),
+    )
+}
+
+/// POST /nginx/sites/{domain}/rename-preflight — Validate rename preconditions and detect impacts.
+async fn preflight_site_rename(
     Path(old_domain): Path<String>,
     Json(body): Json<serde_json::Value>,
-) -> Result<Json<NginxResponse>, (StatusCode, Json<NginxResponse>)> {
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let mut blockers: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
     if !is_valid_domain(&old_domain) {
-        return Err((StatusCode::BAD_REQUEST, Json(NginxResponse {
-            success: false, message: "Invalid old domain format".into(),
-        })));
+        blockers.push("Invalid current domain format".to_string());
     }
 
-    let new_domain = body.get("new_domain")
+    let new_domain = body
+        .get("new_domain")
         .and_then(|v| v.as_str())
-        .unwrap_or("");
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    if !is_valid_domain(&new_domain) {
+        blockers.push("Invalid new domain format".to_string());
+    } else if new_domain == old_domain.to_ascii_lowercase() {
+        blockers.push("New domain is the same as current domain".to_string());
+    }
+
+    let move_directory = body
+        .get("move_directory")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let (old_conf, old_parked) = services::nginx::vhost_paths(&old_domain);
+    let old_conf_exists = std::path::Path::new(&old_conf).exists();
+    let is_disabled = std::path::Path::new(&old_parked).exists();
+    if !old_conf_exists && !is_disabled {
+        blockers.push(format!("No nginx config found for {old_domain}"));
+    }
+
+    let old_dir = format!("/var/www/{old_domain}");
+    let new_dir = format!("/var/www/{new_domain}");
+    if move_directory && !new_domain.is_empty() && std::path::Path::new(&new_dir).exists() {
+        blockers.push(format!("Target directory {new_dir} already exists"));
+    }
+
+    if is_valid_domain(&new_domain) && new_domain != old_domain.to_ascii_lowercase() {
+        if let Some(conflict_path) =
+            services::nginx::find_vhost_alias_conflict(&new_domain, &old_domain)
+        {
+            blockers.push(format!(
+                "{new_domain} is already served as a server_name alias in {conflict_path}"
+            ));
+        }
+
+        for (old_tree, new_tree) in domain_backup_trees(&old_domain, &new_domain) {
+            if std::path::Path::new(&old_tree).exists() && dir_is_occupied(&new_tree) {
+                blockers.push(format!(
+                    "Target backup directory {new_tree} is not empty while {old_tree} has backups to move"
+                ));
+            }
+        }
+
+        let new_conf = format!("{}/{new_domain}.conf", services::nginx::sites_dir());
+        if std::path::Path::new(&new_conf).exists() {
+            warnings.push(format!(
+                "An unmanaged nginx vhost already exists at {new_conf} and would be displaced"
+            ));
+        }
+    }
+
+    let old_pool = old_domain.replace('.', "_");
+    let has_wp_hardening =
+        std::path::Path::new(&format!("/etc/nginx/wp-hardening/{old_domain}.conf")).exists();
+    let has_modsecurity =
+        std::path::Path::new(&format!("/etc/modsecurity/sites/{old_pool}.conf")).exists();
+    let has_fastcgi_cache =
+        std::path::Path::new(&format!("/var/cache/nginx/fastcgi/{old_pool}")).exists();
+    let has_password_protection =
+        std::path::Path::new(&format!("/etc/nginx/auth/{old_domain}.conf")).exists()
+            || std::path::Path::new(&format!("/etc/nginx/htpasswd/{old_domain}")).exists();
+    let has_redirects =
+        std::path::Path::new(&format!("/etc/nginx/redirects/{old_domain}.conf")).exists();
+    let has_app_service = services::app_process::owned_service_name(&old_domain).is_some();
+    let has_sftp_jail =
+        std::path::Path::new(&format!("/var/dockpanel-sftp/{old_domain}")).exists()
+            || services::sftp_accounts::find_owned_uid(&old_domain).is_some();
+    let has_wp_auto_update_cron = services::wordpress::has_auto_update_cron(&old_domain).await;
+
+    let wp_detected = services::wordpress::wp_config_path_in_dir(&old_dir).is_some();
+    let is_multisite = services::wordpress::is_multisite_in_dir(&old_dir);
+    let env_detected = services::wordpress::env_path_in_dir(&old_dir).is_some();
+
+    if is_multisite {
+        warnings.push(
+            "WordPress Multisite detected — subsite domain mappings in wp_blogs/wp_site may need manual updates".to_string(),
+        );
+    }
+    if std::path::Path::new(&format!("/etc/dockpanel/ssl/{old_domain}")).exists()
+        && services::ownership::cert_dir_in_use_elsewhere(&old_domain)
+    {
+        warnings.push(
+            "SSL directory is shared with other vhosts (wildcard) and will be copied rather than moved".to_string(),
+        );
+    }
+    if is_valid_domain(&new_domain) {
+        let old_jail = format!("nginx-{}", old_domain.replace('.', "-"));
+        let new_jail = format!("nginx-{}", new_domain.replace('.', "-"));
+        let old_jail_path = format!("/etc/fail2ban/jail.d/{old_jail}.conf");
+        let new_jail_path = format!("/etc/fail2ban/jail.d/{new_jail}.conf");
+        if std::path::Path::new(&old_jail_path).exists() {
+            let old_ours = services::ownership::fail2ban_jail(&old_jail_path, &old_domain).may_delete();
+            let dst_free = !std::path::Path::new(&new_jail_path).exists()
+                || services::ownership::fail2ban_jail(&new_jail_path, &new_domain).may_delete();
+            if !(old_ours && dst_free) {
+                warnings.push(format!(
+                    "Fail2Ban jail {old_jail_path} shares a mangled filename with another domain and will be left in place"
+                ));
+            }
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "valid": blockers.is_empty(),
+        "current_domain": old_domain,
+        "normalized_domain": new_domain,
+        "blockers": blockers,
+        "warnings": warnings,
+        "impacts": {
+            "wordpress_detected": wp_detected,
+            "is_multisite": is_multisite,
+            "env_file_detected": env_detected,
+            "has_wp_hardening": has_wp_hardening,
+            "has_modsecurity": has_modsecurity,
+            "has_fastcgi_cache": has_fastcgi_cache,
+            "has_password_protection": has_password_protection,
+            "has_redirects": has_redirects,
+            "has_app_service": has_app_service,
+            "has_sftp_jail": has_sftp_jail,
+            "has_wp_auto_update_cron": has_wp_auto_update_cron,
+            "is_disabled": is_disabled,
+        }
+    })))
+}
+
+async fn rename_site(
+    State(state): State<AppState>,
+    Path(old_domain): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !is_valid_domain(&old_domain) {
+        return Err(rename_err(
+            StatusCode::BAD_REQUEST,
+            "Invalid old domain format".into(),
+            false,
+        ));
+    }
+
+    let new_domain = body
+        .get("new_domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
 
     if !is_valid_domain(new_domain) {
-        return Err((StatusCode::BAD_REQUEST, Json(NginxResponse {
-            success: false, message: "Invalid new domain format".into(),
-        })));
+        return Err(rename_err(
+            StatusCode::BAD_REQUEST,
+            "Invalid new domain format".into(),
+            false,
+        ));
+    }
+    if new_domain.eq_ignore_ascii_case(&old_domain) {
+        return Err(rename_err(
+            StatusCode::BAD_REQUEST,
+            "New domain is the same as current domain".into(),
+            false,
+        ));
     }
 
-    let old_conf = format!("{}/{old_domain}.conf", services::nginx::sites_dir());
-    if !std::path::Path::new(&old_conf).exists() {
-        return Err((StatusCode::NOT_FOUND, Json(NginxResponse {
-            success: false, message: format!("No nginx config for {old_domain}"),
-        })));
+    let _site_guards = crate::site_lock::lock_sites(&old_domain, new_domain).await;
+
+    let mut site_config: Option<SiteConfig> = match body.get("site_config") {
+        Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).map_err(|e| {
+            rename_err(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid site_config payload: {e}"),
+                false,
+            )
+        })?),
+        _ => None,
+    };
+
+    let custom_root_passed = site_config
+        .as_ref()
+        .and_then(|c| c.root.as_deref())
+        .map(|r| !r.trim().is_empty() && r.trim() != "/var/www")
+        .unwrap_or(false);
+    let move_directory = body
+        .get("move_directory")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(!custom_root_passed);
+    let add_old_domain_redirect = body
+        .get("add_old_domain_redirect")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let rewrite_urls = body
+        .get("rewrite_urls")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let (old_conf, old_parked) = services::nginx::vhost_paths(&old_domain);
+    let (new_conf, new_parked) = services::nginx::vhost_paths(new_domain);
+    if !std::path::Path::new(&old_conf).exists() && !std::path::Path::new(&old_parked).exists() {
+        return Err(rename_err(
+            StatusCode::NOT_FOUND,
+            format!("No nginx config for {old_domain}"),
+            false,
+        ));
     }
+
+    let old_dir = format!("/var/www/{old_domain}");
+    let new_dir = format!("/var/www/{new_domain}");
+    ensure_target_dir_free(move_directory, &new_dir)?;
 
     // 0. Refuse, before anything moves, if a backup tree is already occupied at
     //    the destination.
-    //
-    //    This is not a hypothetical collision — every completed site delete
-    //    manufactures one. The panel writes a pre-delete archive for a site it is
-    //    about to remove and records no row for it, then the site row goes and the
-    //    cascade takes the backup rows with it. The directory outlives every
-    //    record of itself. Rename another site onto that domain and two tenants'
-    //    archives become one listing, with no ownership filter between them and a
-    //    restore one click away.
-    //
-    //    Refusing costs the operator one directory they can inspect and remove.
-    //    Merging costs them somebody else's site restored over their webroot.
     let backup_trees = domain_backup_trees(&old_domain, new_domain);
     for (old_tree, new_tree) in &backup_trees {
         if std::path::Path::new(old_tree).exists() && dir_is_occupied(new_tree) {
-            return Err((StatusCode::CONFLICT, Json(NginxResponse {
-                success: false,
-                message: format!(
-                    "{new_tree} already holds files. {old_domain} has backups that must move \
-                     there, and merging them would put two sites' archives in one listing. \
-                     Move or delete that directory, then rename again."
-                ),
-            })));
+            return Err((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "success": false,
+                    "error": format!(
+                        "{new_tree} already holds files. {old_domain} has backups that must move \
+                         there, and merging them would put two sites' archives in one listing. \
+                         Move or delete that directory, then rename again."
+                    ),
+                    "message": format!(
+                        "{new_tree} already holds files. {old_domain} has backups that must move \
+                         there, and merging them would put two sites' archives in one listing. \
+                         Move or delete that directory, then rename again."
+                    ),
+                })),
+            ));
         }
     }
+
+    let mut steps: Vec<serde_json::Value> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    let sftp_detach = match services::sftp_accounts::prepare_domain_move(&old_domain).await {
+        Ok(d) => d,
+        Err(e) => {
+            return Err(rename_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed preparing SFTP mount for rename: {e}"),
+                false,
+            ));
+        }
+    };
 
     // 1. Rename site directory
-    let old_dir = format!("/var/www/{old_domain}");
-    let new_dir = format!("/var/www/{new_domain}");
-    if std::path::Path::new(&old_dir).exists() {
+    let mut dir_moved = false;
+    if move_directory && std::path::Path::new(&old_dir).exists() {
         if let Err(e) = std::fs::rename(&old_dir, &new_dir) {
-            return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(NginxResponse {
-                success: false, message: format!("Failed to rename site directory: {e}"),
-            })));
+            if let Some(ref detach) = sftp_detach {
+                services::sftp_accounts::restore_detached_mount(detach).await;
+            }
+            return Err(rename_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to rename site directory: {e}"),
+                true,
+            ));
         }
+        dir_moved = true;
         tracing::info!("Renamed site dir: {old_dir} → {new_dir}");
+        steps.push(serde_json::json!({
+            "step": "site_dir",
+            "status": "done",
+            "detail": format!("Moved {old_dir} -> {new_dir}"),
+        }));
+    } else {
+        steps.push(serde_json::json!({
+            "step": "site_dir",
+            "status": "skipped",
+            "detail": "Site directory kept in place",
+        }));
     }
 
-    // 2. Read nginx config and replace domain + pool slug references
+    let mut rb = RenameArtifactsRollback {
+        old_dir: old_dir.clone(),
+        new_dir: new_dir.clone(),
+        dir_moved,
+        old_ssl: format!("/etc/dockpanel/ssl/{old_domain}"),
+        new_ssl: format!("/etc/dockpanel/ssl/{new_domain}"),
+        ssl_moved: false,
+        ssl_copied: false,
+        moved_logs: Vec::new(),
+        moved_pools: Vec::new(),
+        moved_jail: None,
+        moved_file_overlays: Vec::new(),
+        moved_fastcgi: None,
+        old_parked: old_parked.clone(),
+        new_parked: new_parked.clone(),
+        prev_parked: None,
+        app_svc_state: None,
+        sftp_detach,
+        sftp_state: None,
+        prev_crontab: None,
+    };
+
+    // 5. Rename/copy SSL certificates directory BEFORE rendering new vhost.
+    if std::path::Path::new(&rb.old_ssl).exists() {
+        if services::ownership::cert_dir_in_use_elsewhere(&old_domain) {
+            let warn_msg = format!(
+                "{} is referenced by another vhost — copied to {} instead of moving. Reissue a certificate for {new_domain} before expiry.",
+                rb.old_ssl, rb.new_ssl
+            );
+            tracing::warn!("{warn_msg}");
+            warnings.push(warn_msg);
+            if let Err(e) = copy_dir_shallow(&rb.old_ssl, &rb.new_ssl) {
+                tracing::warn!("Could not copy {} to {}: {e}", rb.old_ssl, rb.new_ssl);
+                warnings.push(format!("Could not copy SSL directory: {e}"));
+            } else {
+                rb.ssl_copied = true;
+            }
+        } else if std::fs::rename(&rb.old_ssl, &rb.new_ssl).is_ok() {
+            rb.ssl_moved = true;
+        }
+    }
+
+    // 6. Rename log files
+    for suffix in &["access.log", "error.log"] {
+        let old_log = format!("/var/log/nginx/{old_domain}.{suffix}");
+        let new_log = format!("/var/log/nginx/{new_domain}.{suffix}");
+        if std::path::Path::new(&old_log).exists() && std::fs::rename(&old_log, &new_log).is_ok() {
+            rb.moved_logs.push((old_log, new_log));
+        }
+    }
+
+    // 7. Rename PHP-FPM pool configs via dynamic scan of /etc/php/*/fpm/pool.d
     let old_pool = old_domain.replace('.', "_");
     let new_pool = new_domain.replace('.', "_");
-    let config_content = std::fs::read_to_string(&old_conf).unwrap_or_default();
-    let new_content = config_content
-        .replace(&old_domain, new_domain)
-        .replace(&format!("fpm-{old_pool}.sock"), &format!("fpm-{new_pool}.sock"))
-        .replace(&format!("fastcgi/{old_pool}"), &format!("fastcgi/{new_pool}"));
+    for version in services::nginx::installed_php_fpm_versions() {
+        let old_pool_path = format!("/etc/php/{version}/fpm/pool.d/{old_pool}.conf");
+        let new_pool_path = format!("/etc/php/{version}/fpm/pool.d/{new_pool}.conf");
+        if std::path::Path::new(&old_pool_path).exists() {
+            if let Ok(pool_content) = std::fs::read_to_string(&old_pool_path) {
+                let updated = pool_content
+                    .replace(&old_pool, &new_pool)
+                    .replace(&old_domain, new_domain);
+                if std::fs::write(&new_pool_path, updated).is_ok() {
+                    if old_pool_path != new_pool_path {
+                        std::fs::remove_file(&old_pool_path).ok();
+                    }
+                    let _ = services::nginx::reload_php_fpm(&version).await;
+                    rb.moved_pools.push((
+                        version,
+                        old_pool_path,
+                        new_pool_path,
+                        pool_content,
+                    ));
+                }
+            }
+        }
+    }
 
-    // 3. Write new nginx config.
-    //
-    // Snapshot the destination first. This is the writer the v2.52.0
-    // `restore_or_remove` retrofit missed, and it replaces a path that
-    // `domain_claim` cannot vouch for: the claim guard clears a name against
-    // `sites`, `git_deploys` and Docker-app labels, and never looks at the
-    // filesystem — so a vhost the OPERATOR wrote by hand (`webmail.example.com`,
-    // a legacy config predating the panel) is claimable, and was silently
-    // overwritten here and then bare-deleted on rollback. The tenant's own
-    // config came back; the operator's never existed anywhere else.
-    let new_conf = format!("{}/{new_domain}.conf", services::nginx::sites_dir());
+    // 8. Rename Fail2Ban jail (ownership-guarded on both source and destination).
+    let old_jail = format!("nginx-{}", old_domain.replace('.', "-"));
+    let new_jail = format!("nginx-{}", new_domain.replace('.', "-"));
+    let old_jail_path = format!("/etc/fail2ban/jail.d/{old_jail}.conf");
+    let new_jail_path = format!("/etc/fail2ban/jail.d/{new_jail}.conf");
+    let jail_is_ours =
+        services::ownership::fail2ban_jail(&old_jail_path, &old_domain).may_delete();
+    let destination_is_free = !std::path::Path::new(&new_jail_path).exists()
+        || services::ownership::fail2ban_jail(&new_jail_path, new_domain).may_delete();
+    if std::path::Path::new(&old_jail_path).exists() && !(jail_is_ours && destination_is_free) {
+        let w = format!(
+            "Fail2Ban jail {old_jail_path} shares a name with another domain and was left in place"
+        );
+        tracing::warn!(
+            "Not migrating {old_jail_path}: ours={jail_is_ours}, destination_free={destination_is_free}"
+        );
+        warnings.push(w);
+    } else if std::path::Path::new(&old_jail_path).exists() {
+        if let Ok(jail_content) = std::fs::read_to_string(&old_jail_path) {
+            let updated = jail_content
+                .replace(&old_jail, &new_jail)
+                .replace(&old_domain, new_domain);
+            if std::fs::write(&new_jail_path, updated).is_ok() {
+                if old_jail_path != new_jail_path {
+                    std::fs::remove_file(&old_jail_path).ok();
+                }
+                let _ = safe_command_sync("systemctl")
+                    .args(["reload", "fail2ban"])
+                    .output();
+                rb.moved_jail = Some((old_jail_path, new_jail_path, jail_content));
+            }
+        }
+    }
+
+    // 9. Migrate redirects, auth (rewriting auth_basic_user_file), htpasswd, wp-hardening,
+    //    modsecurity (rewriting audit log path), and fastcgi cache dir BEFORE rendering vhost.
+    for dir in &["/etc/nginx/redirects", "/etc/nginx/wp-hardening"] {
+        let old_file = format!("{dir}/{old_domain}.conf");
+        let new_file = format!("{dir}/{new_domain}.conf");
+        if std::path::Path::new(&old_file).exists() {
+            if let Some(parent) = std::path::Path::new(&new_file).parent() {
+                std::fs::create_dir_all(parent).ok();
+            }
+            if std::fs::rename(&old_file, &new_file).is_ok() {
+                rb.moved_file_overlays.push((old_file, new_file, None));
+            }
+        }
+    }
+
+    // htpasswd (plain and optional .conf)
+    for (old_ht, new_ht) in &[
+        (
+            format!("/etc/nginx/htpasswd/{old_domain}"),
+            format!("/etc/nginx/htpasswd/{new_domain}"),
+        ),
+        (
+            format!("/etc/nginx/htpasswd/{old_domain}.conf"),
+            format!("/etc/nginx/htpasswd/{new_domain}.conf"),
+        ),
+    ] {
+        if std::path::Path::new(old_ht).exists() && std::fs::rename(old_ht, new_ht).is_ok() {
+            rb.moved_file_overlays
+                .push((old_ht.clone(), new_ht.clone(), None));
+        }
+    }
+
+    // auth/{domain}.conf: rewrite auth_basic_user_file /etc/nginx/htpasswd/{old} -> {new}
+    let old_auth = format!("/etc/nginx/auth/{old_domain}.conf");
+    let new_auth = format!("/etc/nginx/auth/{new_domain}.conf");
+    if std::path::Path::new(&old_auth).exists() {
+        if let Ok(auth_content) = std::fs::read_to_string(&old_auth) {
+            let updated_auth = auth_content
+                .replace(
+                    &format!("/etc/nginx/htpasswd/{old_domain}"),
+                    &format!("/etc/nginx/htpasswd/{new_domain}"),
+                )
+                .replace(&old_domain, new_domain);
+            std::fs::create_dir_all("/etc/nginx/auth").ok();
+            if std::fs::write(&new_auth, updated_auth).is_ok() {
+                std::fs::remove_file(&old_auth).ok();
+                rb.moved_file_overlays
+                    .push((old_auth, new_auth, Some(auth_content)));
+            }
+        }
+    }
+
+    // modsecurity/sites/{old_pool}.conf: move and rewrite audit log path
+    let old_modsec = format!("/etc/modsecurity/sites/{old_pool}.conf");
+    let new_modsec = format!("/etc/modsecurity/sites/{new_pool}.conf");
+    if std::path::Path::new(&old_modsec).exists() {
+        if let Ok(modsec_content) = std::fs::read_to_string(&old_modsec) {
+            let updated_modsec = modsec_content
+                .replace(
+                    &format!("/var/log/modsecurity/{old_pool}_audit.log"),
+                    &format!("/var/log/modsecurity/{new_pool}_audit.log"),
+                )
+                .replace(&old_pool, &new_pool)
+                .replace(&old_domain, new_domain);
+            std::fs::create_dir_all("/etc/modsecurity/sites").ok();
+            if std::fs::write(&new_modsec, updated_modsec).is_ok() {
+                if old_modsec != new_modsec {
+                    std::fs::remove_file(&old_modsec).ok();
+                }
+                rb.moved_file_overlays
+                    .push((old_modsec, new_modsec, Some(modsec_content)));
+            }
+        }
+    }
+
+    // FastCGI cache dir
+    let old_fastcgi = format!("/var/cache/nginx/fastcgi/{old_pool}");
+    let new_fastcgi = format!("/var/cache/nginx/fastcgi/{new_pool}");
+    if std::path::Path::new(&old_fastcgi).exists() && old_fastcgi != new_fastcgi {
+        std::fs::create_dir_all("/var/cache/nginx/fastcgi").ok();
+        if std::fs::rename(&old_fastcgi, &new_fastcgi).is_ok() {
+            rb.moved_fastcgi = Some((old_fastcgi, new_fastcgi));
+        }
+    }
+
+    // 2 & 3. Read old vhost, build new vhost (rendering via SiteConfig if supplied), snapshot displaced target.
+    let config_content = std::fs::read_to_string(&old_conf).unwrap_or_default();
+    let old_parked_exists = std::path::Path::new(&old_parked).exists();
+    let old_parked_content = if old_parked_exists {
+        std::fs::read_to_string(&old_parked).ok()
+    } else {
+        None
+    };
+
+    if let Some(ref mut cfg) = site_config {
+        resolve_php_socket_for_rename(cfg, &new_pool).await;
+        if let Some(ref cert) = cfg.ssl_cert {
+            let old_prefix = format!("/etc/dockpanel/ssl/{old_domain}/");
+            if let Some(rest) = cert.strip_prefix(&old_prefix) {
+                cfg.ssl_cert = Some(format!("/etc/dockpanel/ssl/{new_domain}/{rest}"));
+            }
+        }
+        if let Some(ref key) = cfg.ssl_key {
+            let old_prefix = format!("/etc/dockpanel/ssl/{old_domain}/");
+            if let Some(rest) = key.strip_prefix(&old_prefix) {
+                cfg.ssl_key = Some(format!("/etc/dockpanel/ssl/{new_domain}/{rest}"));
+            }
+        }
+    }
+
+    let render_target_vhost = |prev_source: &str, cfg_opt: Option<&SiteConfig>| -> Result<String, String> {
+        if let Some(cfg) = cfg_opt {
+            let rendered = services::nginx::render_site_config(&state.templates, new_domain, cfg)
+                .map_err(|e| format!("Failed rendering nginx vhost: {e}"))?;
+            let mut result = services::nginx::apply_vhost_overlays(new_domain, &rendered, None);
+            for alias in services::nginx::extract_custom_aliases(prev_source, &old_domain) {
+                let (updated, _) = services::nginx::rewrite_server_name_add(&result, &alias);
+                result = updated;
+            }
+            Ok(result)
+        } else {
+            Ok(rewrite_vhost_text(
+                prev_source,
+                &old_domain,
+                new_domain,
+                &old_pool,
+                &new_pool,
+            ))
+        }
+    };
+
+    let new_content = if old_parked_exists {
+        rewrite_vhost_text(&config_content, &old_domain, new_domain, &old_pool, &new_pool)
+    } else {
+        match render_target_vhost(&config_content, site_config.as_ref()) {
+            Ok(c) => c,
+            Err(e) => {
+                rollback_moved_artifacts(&rb).await;
+                return Err(rename_err(StatusCode::INTERNAL_SERVER_ERROR, e, true));
+            }
+        }
+    };
+
     let displaced = std::fs::read_to_string(&new_conf).ok();
     if let Some(ref bytes) = displaced {
         tracing::warn!(
@@ -849,32 +1486,25 @@ async fn rename_site(
             bytes.len()
         );
     }
-    if let Err(e) = std::fs::write(&new_conf, &new_content) {
-        // Rollback directory rename
-        if std::path::Path::new(&new_dir).exists() {
-            std::fs::rename(&new_dir, &old_dir).ok();
+    if std::path::Path::new(&old_conf).exists() {
+        if let Err(e) = std::fs::write(&new_conf, &new_content) {
+            rollback_moved_artifacts(&rb).await;
+            return Err(rename_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to write new config: {e}"),
+                true,
+            ));
         }
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(NginxResponse {
-            success: false, message: format!("Failed to write new config: {e}"),
-        })));
+
+        // 4. Remove old config
+        std::fs::remove_file(&old_conf).ok();
     }
 
-    // 4. Remove old config
-    std::fs::remove_file(&old_conf).ok();
-
     // 4b. Carry the parked body across too, if this site is disabled.
-    //
-    // What step 3 just rewrote is whatever nginx has in service, and for a
-    // disabled site that is the maintenance stub — which would leave the real
-    // body parked under the OLD name, where enabling the site will never look.
-    // The site becomes unenableable through the panel while its configuration
-    // sits on disk under a name nothing reads.
-    let (_, old_parked) = services::nginx::vhost_paths(&old_domain);
-    let (_, new_parked) = services::nginx::vhost_paths(new_domain);
-    if std::path::Path::new(&old_parked).exists() {
-        match std::fs::read_to_string(&old_parked) {
-            Ok(parked) => {
-                let carried = parked.replace(&old_domain, new_domain);
+    if let Some(parked) = old_parked_content.as_ref() {
+        rb.prev_parked = Some(parked.clone());
+        match render_target_vhost(parked, site_config.as_ref()) {
+            Ok(carried) => {
                 if std::fs::write(&new_parked, &carried).is_ok() {
                     std::fs::remove_file(&old_parked).ok();
                     tracing::info!(
@@ -888,139 +1518,90 @@ async fn rename_site(
                 }
             }
             Err(e) => tracing::warn!(
-                "Could not read the parked configuration for disabled site {old_domain}: {e}"
+                "Could not render parked configuration for disabled site {old_domain}: {e}"
             ),
         }
     }
 
-    // 5. Rename SSL certificates directory.
-    //
-    // A DNS-01 wildcard is issued once under the zone apex and every site in the
-    // zone points its `ssl_certificate` at that one directory. MOVING it because
-    // one of those sites was renamed leaves all the others pointing at a path
-    // that no longer exists — which does not fail now, because nginx is already
-    // serving from memory, but fails the next `nginx -t` anybody triggers and
-    // leaves nginx down at the next restart, for every site on the box. v2.53.0
-    // guarded the delete paths against exactly this and did not reach the rename.
-    //
-    // When it is shared we copy instead of moving: the renamed site's vhost was
-    // rewritten to the new path two steps ago, so leaving the directory alone
-    // would take the whole server's config invalid — the same outage from the
-    // other side. A copy is a duplicate that renewal will not refresh, and that
-    // is worth saying out loud rather than discovering at expiry.
-    let old_ssl = format!("/etc/dockpanel/ssl/{old_domain}");
-    let new_ssl = format!("/etc/dockpanel/ssl/{new_domain}");
-    if std::path::Path::new(&old_ssl).exists() {
-        if services::ownership::cert_dir_in_use_elsewhere(&old_domain) {
-            tracing::warn!(
-                "{old_ssl} is referenced by another vhost — copying it to {new_ssl} instead of \
-                 moving it, so the sites still pointing at it keep working. The copy is a \
-                 snapshot: reissue a certificate for {new_domain} before the original expires."
-            );
-            if let Err(e) = copy_dir_shallow(&old_ssl, &new_ssl) {
-                tracing::warn!("Could not copy {old_ssl} to {new_ssl}: {e}");
+    // Node/Python systemd unit migration
+    match services::app_process::migrate_app_service(&old_domain, new_domain, move_directory) {
+        Ok(state_opt) => {
+            if state_opt.is_some() {
+                steps.push(serde_json::json!({
+                    "step": "app_service",
+                    "status": "done",
+                    "detail": format!("Migrated systemd app unit for {old_domain} -> {new_domain}"),
+                }));
             }
-        } else {
-            std::fs::rename(&old_ssl, &new_ssl).ok();
+            rb.app_svc_state = state_opt;
+        }
+        Err(e) => {
+            std::fs::write(&old_conf, &config_content).ok();
+            services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
+            rollback_moved_artifacts(&rb).await;
+            return Err(rename_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed migrating systemd app unit: {e}"),
+                true,
+            ));
         }
     }
 
-    // 6. Rename log files
-    for suffix in &["access.log", "error.log"] {
-        let old_log = format!("/var/log/nginx/{old_domain}.{suffix}");
-        let new_log = format!("/var/log/nginx/{new_domain}.{suffix}");
-        if std::path::Path::new(&old_log).exists() {
-            std::fs::rename(&old_log, &new_log).ok();
-        }
-    }
-
-    // 7. Rename PHP-FPM pool configs (replace pool slug AND domain, reload FPM, and track for rollback)
-    let mut moved_pools: Vec<(String, String, String, String)> = Vec::new();
-    for version in &["8.1", "8.2", "8.3", "8.4", "8.5"] {
-        let old_pool_path = format!("/etc/php/{version}/fpm/pool.d/{old_pool}.conf");
-        let new_pool_path = format!("/etc/php/{version}/fpm/pool.d/{new_pool}.conf");
-        if std::path::Path::new(&old_pool_path).exists() {
-            if let Ok(pool_content) = std::fs::read_to_string(&old_pool_path) {
-                let updated = pool_content
-                    .replace(&old_pool, &new_pool)
-                    .replace(&old_domain, new_domain);
-                if std::fs::write(&new_pool_path, updated).is_ok() {
-                    std::fs::remove_file(&old_pool_path).ok();
-                    let _ = services::nginx::reload_php_fpm(version).await;
-                    moved_pools.push((
-                        (*version).to_string(),
-                        old_pool_path,
-                        new_pool_path,
-                        pool_content,
-                    ));
-                }
+    // SFTP chroot & mount unit migration
+    if let Some(detach) = rb.sftp_detach.take() {
+        match services::sftp_accounts::finish_domain_move(detach, new_domain, move_directory).await
+        {
+            Ok(sftp_state) => {
+                rb.sftp_state = Some(sftp_state);
+                steps.push(serde_json::json!({
+                    "step": "sftp",
+                    "status": "done",
+                    "detail": format!("Migrated SFTP chroot and mount unit to {new_domain}"),
+                }));
+            }
+            Err(e) => {
+                std::fs::write(&old_conf, &config_content).ok();
+                services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
+                rollback_moved_artifacts(&rb).await;
+                return Err(rename_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed migrating SFTP account: {e}"),
+                    true,
+                ));
             }
         }
     }
 
-    // 8. Rename Fail2Ban jail.
-    //
-    // `nginx-{domain with '.' → '-'}` is the non-injective key v2.53.0 fixed on
-    // the create and remove paths by reading each jail's own `logpath`. The
-    // rename path was missed, and it does both halves of the damage at once:
-    // it DELETES the file at the old name (which may be `a.b.com`'s jail while
-    // the caller is renaming `a-b.com`) and WRITES the destination (which may be
-    // a third domain's). Both are answered the same way — open the file and ask.
-    let old_jail = format!("nginx-{}", old_domain.replace('.', "-"));
-    let new_jail = format!("nginx-{}", new_domain.replace('.', "-"));
-    let old_jail_path = format!("/etc/fail2ban/jail.d/{old_jail}.conf");
-    let new_jail_path = format!("/etc/fail2ban/jail.d/{new_jail}.conf");
-    let jail_is_ours =
-        services::ownership::fail2ban_jail(&old_jail_path, &old_domain).may_delete();
-    let destination_is_free = !std::path::Path::new(&new_jail_path).exists()
-        || services::ownership::fail2ban_jail(&new_jail_path, new_domain).may_delete();
-    if std::path::Path::new(&old_jail_path).exists() && !(jail_is_ours && destination_is_free) {
-        tracing::warn!(
-            "Not migrating {old_jail_path}: ours={jail_is_ours}, destination_free=\
-             {destination_is_free}. The jail name collapses '.' to '-', so one of these files \
-             protects a different domain."
-        );
-    } else if std::path::Path::new(&old_jail_path).exists() {
-        if let Ok(jail_content) = std::fs::read_to_string(&old_jail_path) {
-            let updated = jail_content
-                .replace(&old_jail, &new_jail)
-                .replace(&old_domain, new_domain);
-            std::fs::write(&new_jail_path, updated).ok();
-            std::fs::remove_file(&old_jail_path).ok();
-            let _ = safe_command_sync("systemctl")
-                .args(["reload", "fail2ban"])
-                .output();
+    // Root crontab # wp-auto-update-{old_domain} migration
+    match services::wordpress::migrate_auto_update_cron(&old_domain, new_domain, move_directory)
+        .await
+    {
+        Ok(prev_cron) => {
+            if prev_cron.is_some() {
+                steps.push(serde_json::json!({
+                    "step": "wp_auto_update_cron",
+                    "status": "done",
+                    "detail": format!("Migrated WordPress auto-update cron entry to {new_domain}"),
+                }));
+            }
+            rb.prev_crontab = prev_cron;
         }
-    }
-
-    // 9. Rename redirect/auth/htpasswd configs
-    for dir in &["/etc/nginx/redirects", "/etc/nginx/auth", "/etc/nginx/htpasswd"] {
-        let old_file = format!("{dir}/{old_domain}.conf");
-        let new_file = format!("{dir}/{new_domain}.conf");
-        if std::path::Path::new(&old_file).exists() {
-            std::fs::rename(&old_file, &new_file).ok();
-        }
-        // Also handle files without .conf extension (htpasswd)
-        let old_plain = format!("{dir}/{old_domain}");
-        let new_plain = format!("{dir}/{new_domain}");
-        if std::path::Path::new(&old_plain).exists() && !old_plain.ends_with(".conf") {
-            std::fs::rename(&old_plain, &new_plain).ok();
+        Err(e) => {
+            std::fs::write(&old_conf, &config_content).ok();
+            services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
+            rollback_moved_artifacts(&rb).await;
+            return Err(rename_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed migrating WordPress auto-update cron: {e}"),
+                true,
+            ));
         }
     }
 
     // 9c. Carry the backup trees.
-    //
-    // Last among the moves, deliberately. It is the heaviest and it is the only
-    // one whose failure aborts the rename, so putting it here keeps the undo a
-    // single self-contained loop and means a cheap failure earlier never has to
-    // unwind gigabytes.
-    //
-    // The result of each move is matched, never discarded. A move that lands on
-    // a destination which filled up since step 0 answers ENOTEMPTY, and
-    // swallowing that answer is precisely the "reports success while leaking"
-    // defect this whole step exists to close.
     let mut carried: Vec<(String, String)> = Vec::new();
     let mut files_renamed = 0usize;
+    let mut renamed_backup_files: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
     for (old_tree, new_tree) in &backup_trees {
         if !std::path::Path::new(old_tree).exists() {
             continue;
@@ -1034,41 +1615,27 @@ async fn rename_site(
                 tracing::info!("Carried backups for {old_domain}: {old_tree} to {new_tree}");
             }
             Err(e) => {
-                undo_backup_carry(&carried, &old_domain);
-                for (ver, old_p, new_p, orig) in &moved_pools {
-                    std::fs::write(old_p, orig).ok();
-                    std::fs::remove_file(new_p).ok();
-                    let _ = services::nginx::reload_php_fpm(ver).await;
-                }
+                undo_backup_carry(&carried, &old_domain, &renamed_backup_files);
                 std::fs::write(&old_conf, &config_content).ok();
                 services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
-                if std::path::Path::new(&new_dir).exists() {
-                    std::fs::rename(&new_dir, &old_dir).ok();
-                }
-                // A destination that filled up is the operator's to clear, so it
-                // gets a status that carries this sentence to them. Anything else
-                // is this machine's fault and keeps its incident id.
+                rollback_moved_artifacts(&rb).await;
                 let status = match e.kind() {
                     std::io::ErrorKind::DirectoryNotEmpty
                     | std::io::ErrorKind::AlreadyExists => StatusCode::CONFLICT,
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 };
-                return Err((status, Json(NginxResponse {
-                    success: false,
-                    message: format!(
+                return Err(rename_err(
+                    status,
+                    format!(
                         "Could not move {old_tree} to {new_tree}: {e}. The rename was rolled \
                          back and {old_domain} is unchanged."
                     ),
-                })));
+                    true,
+                ));
             }
         }
     }
 
-    // The archive names carry the old domain as a prefix, and that prefix is load
-    // bearing rather than decorative: off-site retention is handed the site's
-    // live domain and uses it to choose which remote objects it may delete. Left
-    // alone, remote pruning silently stops matching this site's archives — and
-    // starts matching the previous occupant's if the old name is ever reused.
     if !carried.is_empty() {
         let moved_dir = format!("/var/backups/dockpanel/{new_domain}");
         let old_prefix = format!("{old_domain}-");
@@ -1082,83 +1649,162 @@ async fn rename_site(
                     continue;
                 };
                 let renamed = format!("{new_prefix}{rest}");
-                if let Err(e) = std::fs::rename(
-                    std::path::Path::new(&moved_dir).join(&name),
-                    std::path::Path::new(&moved_dir).join(&renamed),
-                ) {
+                let old_path = std::path::Path::new(&moved_dir).join(&name);
+                let new_path = std::path::Path::new(&moved_dir).join(&renamed);
+                if let Err(e) = std::fs::rename(&old_path, &new_path) {
                     tracing::warn!("Could not rename archive {name} to {renamed}: {e}");
                 } else {
+                    renamed_backup_files.push((old_path, new_path));
                     files_renamed += 1;
                 }
             }
         }
 
-        // A moved directory keeps the mode it was created with, and archives are
-        // created with the process umask rather than the tightened one. The
-        // repair otherwise runs only at agent start, so a tree created since the
-        // last restart would ride to its new name still world-traversable.
         services::backups::secure_backup_tree();
         tracing::info!(
             "Backup carry for {old_domain} to {new_domain}: {} trees, {files_renamed} archives renamed",
             carried.len()
         );
+        steps.push(serde_json::json!({
+            "step": "backups",
+            "status": "done",
+            "detail": format!("Carried {} backup tree(s), renamed {files_renamed} archive(s)", carried.len()),
+        }));
     }
 
-    // 10. Test and reload nginx
-    match services::nginx::test_config().await {
-        Ok(output) if output.success => {
-            if let Err(e) = services::nginx::reload().await {
-                return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(NginxResponse {
-                    success: false, message: format!("Config valid but reload failed: {e}"),
-                })));
-            }
-            tracing::info!("Domain renamed: {old_domain} → {new_domain}");
-            Ok(Json(NginxResponse {
-                success: true,
-                message: format!("Domain renamed from {old_domain} to {new_domain}"),
-            }))
+    // 10. Test and reload nginx (both failures trigger full rollback).
+    enum NginxApplyErr {
+        TestInvalid(String),
+        ReloadOrTestFailed(String),
+    }
+
+    let apply_res: Result<(), NginxApplyErr> = match services::nginx::test_config().await {
+        Ok(output) if output.success => match services::nginx::reload().await {
+            Ok(()) => Ok(()),
+            Err(e) => Err(NginxApplyErr::ReloadOrTestFailed(format!(
+                "Config valid but reload failed: {e}"
+            ))),
+        },
+        Ok(output) => Err(NginxApplyErr::TestInvalid(output.stderr)),
+        Err(e) => Err(NginxApplyErr::ReloadOrTestFailed(format!(
+            "Failed to test config: {e}"
+        ))),
+    };
+
+    match apply_res {
+        Ok(()) => {
+            steps.push(serde_json::json!({
+                "step": "nginx",
+                "status": "done",
+                "detail": format!("Updated nginx configuration and reloaded for {new_domain}"),
+            }));
         }
-        Ok(output) => {
-            // Rollback: restore old config, FPM pools, backup trees, and put back
-            // whatever we displaced at the destination rather than deleting it.
-            for (ver, old_p, new_p, orig) in &moved_pools {
-                std::fs::write(old_p, orig).ok();
-                std::fs::remove_file(new_p).ok();
-                let _ = services::nginx::reload_php_fpm(ver).await;
-            }
+        Err(NginxApplyErr::TestInvalid(stderr)) => {
+            undo_backup_carry(&carried, &old_domain, &renamed_backup_files);
             std::fs::write(&old_conf, &config_content).ok();
-            undo_backup_carry(&carried, &old_domain);
             let restored = services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
-            if std::path::Path::new(&new_dir).exists() {
-                std::fs::rename(&new_dir, &old_dir).ok();
-            }
-            Err((StatusCode::BAD_REQUEST, Json(NginxResponse {
-                success: false,
-                message: format!(
-                    "Nginx config test failed after rename: {}{}",
-                    output.stderr,
+            rollback_moved_artifacts(&rb).await;
+            return Err(rename_err(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Nginx config test failed after rename: {stderr}{}",
                     services::nginx::restore_note(restored)
                 ),
-            })))
+                true,
+            ));
         }
-        Err(e) => {
-            for (ver, old_p, new_p, orig) in &moved_pools {
-                std::fs::write(old_p, orig).ok();
-                std::fs::remove_file(new_p).ok();
-                let _ = services::nginx::reload_php_fpm(ver).await;
-            }
+        Err(NginxApplyErr::ReloadOrTestFailed(err_msg)) => {
+            undo_backup_carry(&carried, &old_domain, &renamed_backup_files);
             std::fs::write(&old_conf, &config_content).ok();
-            undo_backup_carry(&carried, &old_domain);
-            services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
-            if std::path::Path::new(&new_dir).exists() {
-                std::fs::rename(&new_dir, &old_dir).ok();
-            }
-            Err((StatusCode::INTERNAL_SERVER_ERROR, Json(NginxResponse {
-                success: false,
-                message: format!("Failed to test config: {e}"),
-            })))
+            let restored = services::nginx::restore_or_remove(&new_conf, displaced.as_deref());
+            rollback_moved_artifacts(&rb).await;
+            return Err(rename_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{err_msg}{}", services::nginx::restore_note(restored)),
+                true,
+            ));
         }
     }
+
+    // Post-commit optional 301 redirect stub for old_domain (only when site is active).
+    if add_old_domain_redirect && !old_parked_exists {
+        let use_https = site_config
+            .as_ref()
+            .and_then(|c| c.ssl)
+            .unwrap_or(rb.ssl_moved || rb.ssl_copied);
+        let stub =
+            services::nginx::render_old_domain_redirect_stub(&old_domain, new_domain, use_https);
+        if let Err(e) = std::fs::write(&old_conf, &stub) {
+            let w = format!("Could not write 301 redirect stub for {old_domain}: {e}");
+            warnings.push(w.clone());
+            steps.push(serde_json::json!({
+                "step": "old_domain_redirect",
+                "status": "warn",
+                "detail": w,
+            }));
+        } else {
+            let stub_ok = matches!(services::nginx::test_config().await, Ok(o) if o.success)
+                && services::nginx::reload().await.is_ok();
+            if stub_ok {
+                steps.push(serde_json::json!({
+                    "step": "old_domain_redirect",
+                    "status": "done",
+                    "detail": format!("Installed 301 redirect stub {old_domain} -> {new_domain}"),
+                }));
+            } else {
+                std::fs::remove_file(&old_conf).ok();
+                let w = format!(
+                    "301 redirect stub for {old_domain} failed nginx validation and was removed"
+                );
+                warnings.push(w.clone());
+                steps.push(serde_json::json!({
+                    "step": "old_domain_redirect",
+                    "status": "warn",
+                    "detail": w,
+                }));
+            }
+        }
+    }
+
+    // Post-commit optional WordPress / .env URL rewrite.
+    if rewrite_urls {
+        let active_dir = if rb.dir_moved { &new_dir } else { &old_dir };
+        let content_domain = if rb.dir_moved {
+            new_domain
+        } else {
+            &old_domain
+        };
+        let rewrite_res = services::wordpress::rewrite_urls_for_rename(
+            active_dir,
+            content_domain,
+            &old_domain,
+            new_domain,
+            move_directory,
+        )
+        .await;
+        for (step, status, detail) in rewrite_res.steps {
+            steps.push(serde_json::json!({
+                "step": step,
+                "status": status,
+                "detail": detail,
+            }));
+        }
+        warnings.extend(rewrite_res.warnings);
+    }
+
+    tracing::info!("Domain renamed: {old_domain} → {new_domain}");
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "success": true,
+        "old_domain": old_domain,
+        "new_domain": new_domain,
+        "message": format!("Domain renamed from {old_domain} to {new_domain}"),
+        "steps": steps,
+        "warnings": warnings,
+        "moved_backups": files_renamed,
+        "ssl_moved": rb.ssl_moved,
+        "ssl_copied": rb.ssl_copied,
+    })))
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -2832,6 +3478,7 @@ pub fn router() -> Router<AppState> {
         .route("/nginx/sites/{domain}", put(put_site))
         .route("/nginx/sites/{domain}", delete(delete_site))
         .route("/nginx/sites/{domain}", get(get_site))
+        .route("/nginx/sites/{domain}/rename-preflight", post(preflight_site_rename))
         .route("/nginx/sites/{domain}/rename", post(rename_site))
         .route("/nginx/sites/{domain}/disable", post(disable_site))
         .route("/nginx/sites/{domain}/enable", post(enable_site))

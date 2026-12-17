@@ -2906,6 +2906,7 @@ mod tests {
             panel_update_state: crate::services::panel_update::new_state_handle(),
             disk_usage_cache: Arc::new(Mutex::new(DiskUsageCache::default())),
             wp_detect_cache: Arc::new(Mutex::new(WpDetectCache::default())),
+            rename_locks: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 

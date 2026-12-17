@@ -3303,6 +3303,375 @@ pub async fn reset_admin_password(
     }))
 }
 
+/// Check whether root's crontab contains a line-anchored `# wp-auto-update-{domain}` entry.
+pub async fn has_auto_update_cron(domain: &str) -> bool {
+    let Ok(crontab) = crate::services::crontab::read_crontab().await else {
+        return false;
+    };
+    let marker = auto_update_marker(domain);
+    crontab.lines().any(|l| line_marked_for(l, &marker))
+}
+
+/// Migrate a line-anchored `# wp-auto-update-{old_domain}` crontab entry to `new_domain`.
+/// Returns `Ok(Some(previous_crontab))` if an entry was updated, `Ok(None)` if none existed.
+pub async fn migrate_auto_update_cron(
+    old_domain: &str,
+    new_domain: &str,
+    move_directory: bool,
+) -> Result<Option<String>, String> {
+    let current = crate::services::crontab::read_crontab().await?;
+    let old_marker = auto_update_marker(old_domain);
+    let new_marker = auto_update_marker(new_domain);
+
+    if !current.lines().any(|l| line_marked_for(l, &old_marker)) {
+        return Ok(None);
+    }
+
+    let old_public_arg = format!("--path=/var/www/{old_domain}/public");
+    let new_public_arg = format!("--path=/var/www/{new_domain}/public");
+    let old_root_arg = format!("--path=/var/www/{old_domain}");
+    let new_root_arg = format!("--path=/var/www/{new_domain}");
+
+    let updated_lines: Vec<String> = current
+        .lines()
+        .map(|line| {
+            if line_marked_for(line, &old_marker) {
+                let trimmed = line.trim_end();
+                let prefix = trimmed.strip_suffix(&old_marker).unwrap_or(trimmed);
+                let replaced = if move_directory {
+                    prefix
+                        .replace(&old_public_arg, &new_public_arg)
+                        .replace(&old_root_arg, &new_root_arg)
+                } else {
+                    prefix.to_string()
+                };
+                format!("{replaced}{new_marker}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+
+    let mut new_crontab = updated_lines.join("\n");
+    if !new_crontab.is_empty() && !new_crontab.ends_with('\n') {
+        new_crontab.push('\n');
+    }
+    crate::services::crontab::write_crontab(&new_crontab).await?;
+    Ok(Some(current))
+}
+
+/// Restore root's crontab from a saved snapshot.
+pub async fn restore_auto_update_crontab(previous: &str) -> Result<(), String> {
+    crate::services::crontab::write_crontab(previous).await
+}
+
+/// Locate `wp-config.php` under `site_dir/public` or `site_dir`.
+pub fn wp_config_path_in_dir(site_dir: &str) -> Option<std::path::PathBuf> {
+    let public_cfg = std::path::Path::new(site_dir)
+        .join("public")
+        .join("wp-config.php");
+    if public_cfg.is_file() {
+        return Some(public_cfg);
+    }
+    let root_cfg = std::path::Path::new(site_dir).join("wp-config.php");
+    if root_cfg.is_file() {
+        return Some(root_cfg);
+    }
+    None
+}
+
+/// Locate `.env` under `site_dir/public` or `site_dir`.
+pub fn env_path_in_dir(site_dir: &str) -> Option<std::path::PathBuf> {
+    let public_env = std::path::Path::new(site_dir).join("public").join(".env");
+    if public_env.is_file() {
+        return Some(public_env);
+    }
+    let root_env = std::path::Path::new(site_dir).join(".env");
+    if root_env.is_file() {
+        return Some(root_env);
+    }
+    None
+}
+
+/// Detect whether `site_dir` holds a WordPress Multisite configuration.
+pub fn is_multisite_in_dir(site_dir: &str) -> bool {
+    let Some(cfg_path) = wp_config_path_in_dir(site_dir) else {
+        return false;
+    };
+    let Ok(content) = std::fs::read_to_string(cfg_path) else {
+        return false;
+    };
+    let lower = content.to_ascii_lowercase();
+    lower.contains("domain_current_site")
+        || (lower.contains("multisite") && lower.contains("true"))
+}
+
+fn is_domain_boundary_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'.'
+}
+
+fn replace_domain_host_in_text(input: &str, old_domain: &str, new_domain: &str) -> String {
+    let needle = old_domain.trim().to_ascii_lowercase();
+    let new_clean = new_domain.trim();
+    if needle.is_empty() || needle.eq_ignore_ascii_case(new_clean) {
+        return input.to_string();
+    }
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while cursor < input.len() {
+        if let Some(rel) = lower[cursor..].find(&needle) {
+            let start = cursor + rel;
+            let end = start + needle.len();
+            let before_ok = start == 0 || !is_domain_boundary_char(bytes[start - 1]);
+            let after_ok = end == bytes.len() || !is_domain_boundary_char(bytes[end]);
+            if before_ok && after_ok {
+                out.push_str(&input[cursor..start]);
+                out.push_str(new_clean);
+                cursor = end;
+            } else {
+                out.push_str(&input[cursor..start + 1]);
+                cursor = start + 1;
+            }
+        } else {
+            out.push_str(&input[cursor..]);
+            break;
+        }
+    }
+    out
+}
+
+fn rewrite_wp_config_for_rename(
+    content: &str,
+    old_domain: &str,
+    new_domain: &str,
+) -> Option<String> {
+    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let has_trailing_newline = content.ends_with('\n');
+    let mut changed = false;
+    let mut out_lines = Vec::new();
+
+    for line in content.lines() {
+        let lower = line.to_ascii_lowercase();
+        let is_target_define = lower.contains("define")
+            && (lower.contains("'wp_home'")
+                || lower.contains("\"wp_home\"")
+                || lower.contains("'wp_siteurl'")
+                || lower.contains("\"wp_siteurl\"")
+                || lower.contains("'domain_current_site'")
+                || lower.contains("\"domain_current_site\""));
+        if is_target_define {
+            let rewritten = replace_domain_host_in_text(line, old_domain, new_domain);
+            if rewritten != line {
+                changed = true;
+            }
+            out_lines.push(rewritten);
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    if !changed {
+        return None;
+    }
+    let mut out = out_lines.join(line_ending);
+    if has_trailing_newline && !out.ends_with('\n') {
+        out.push_str(line_ending);
+    }
+    Some(out)
+}
+
+fn rewrite_env_for_rename(
+    content: &str,
+    old_domain: &str,
+    new_domain: &str,
+    move_directory: bool,
+) -> Option<String> {
+    const URL_KEYS: &[&str] = &[
+        "app_url",
+        "app.baseurl",
+        "site_url",
+        "vite_app_url",
+        "wp_home",
+        "wp_siteurl",
+        "next_public_site_url",
+        "nuxt_public_site_url",
+    ];
+    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let has_trailing_newline = content.ends_with('\n');
+    let old_dir = format!("/var/www/{old_domain}");
+    let new_dir = format!("/var/www/{new_domain}");
+
+    let mut changed = false;
+    let mut out_lines = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            out_lines.push(line.to_string());
+            continue;
+        }
+        let Some(eq_idx) = line.find('=') else {
+            out_lines.push(line.to_string());
+            continue;
+        };
+        let left = &line[..eq_idx];
+        let after_eq = &line[eq_idx + 1..];
+        let ws_len = after_eq.len() - after_eq.trim_start().len();
+        let eq_sep = &after_eq[..ws_len];
+        let raw_val = &after_eq[ws_len..];
+        let key_clean = left
+            .trim()
+            .strip_prefix("export ")
+            .unwrap_or(left.trim())
+            .trim()
+            .to_ascii_lowercase();
+
+        if URL_KEYS.contains(&key_clean.as_str()) {
+            let rewritten = replace_domain_host_in_text(raw_val, old_domain, new_domain);
+            if rewritten != raw_val {
+                changed = true;
+                out_lines.push(format!("{left}={eq_sep}{rewritten}"));
+            } else {
+                out_lines.push(line.to_string());
+            }
+        } else if move_directory && key_clean == "db_database" && raw_val.contains(&old_dir) {
+            let rewritten = raw_val.replace(&old_dir, &new_dir);
+            if rewritten != raw_val {
+                changed = true;
+                out_lines.push(format!("{left}={eq_sep}{rewritten}"));
+            } else {
+                out_lines.push(line.to_string());
+            }
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    if !changed {
+        return None;
+    }
+    let mut out = out_lines.join(line_ending);
+    if has_trailing_newline && !out.ends_with('\n') {
+        out.push_str(line_ending);
+    }
+    Some(out)
+}
+
+/// Outcome returned by [`rewrite_urls_for_rename`], including snapshots of modified files.
+pub struct UrlRewriteOutcome {
+    pub steps: Vec<(String, String, String)>,
+    pub warnings: Vec<String>,
+    pub saved_files: Vec<(std::path::PathBuf, Vec<u8>)>,
+}
+
+/// Update WordPress constants/DB URLs and `.env` URLs after a domain rename.
+pub async fn rewrite_urls_for_rename(
+    site_dir: &str,
+    content_domain: &str,
+    old_domain: &str,
+    new_domain: &str,
+    move_directory: bool,
+) -> UrlRewriteOutcome {
+    let mut steps = Vec::new();
+    let mut warnings = Vec::new();
+    let mut saved_files = Vec::new();
+
+    if let Some(wp_cfg_path) = wp_config_path_in_dir(site_dir) {
+        match std::fs::read(&wp_cfg_path) {
+            Ok(prev_bytes) => {
+                let prev_text = String::from_utf8_lossy(&prev_bytes);
+                if let Some(updated) =
+                    rewrite_wp_config_for_rename(&prev_text, old_domain, new_domain)
+                {
+                    if let Err(e) = std::fs::write(&wp_cfg_path, updated.as_bytes()) {
+                        let w = format!("Could not update wp-config.php URLs: {e}");
+                        warnings.push(w.clone());
+                        steps.push(("rewrite_wp_config".into(), "warn".into(), w));
+                    } else {
+                        saved_files.push((wp_cfg_path, prev_bytes));
+                        steps.push((
+                            "rewrite_wp_config".into(),
+                            "done".into(),
+                            "Updated wp-config.php domain constants".into(),
+                        ));
+                    }
+                }
+            }
+            Err(e) => {
+                let w = format!("Could not read wp-config.php: {e}");
+                warnings.push(w.clone());
+                steps.push(("rewrite_wp_config".into(), "warn".into(), w));
+            }
+        }
+
+        match search_replace(content_domain, old_domain, new_domain, false).await {
+            Ok(res) if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) => {
+                steps.push((
+                    "rewrite_wp_db".into(),
+                    "done".into(),
+                    format!("Ran wp search-replace {old_domain} -> {new_domain}"),
+                ));
+            }
+            Ok(res) => {
+                let msg = res
+                    .get("stderr")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("wp search-replace reported non-zero exit");
+                let w = format!("WordPress DB URL search-replace warning: {msg}");
+                warnings.push(w.clone());
+                steps.push(("rewrite_wp_db".into(), "warn".into(), w));
+            }
+            Err((_, e)) => {
+                let w = format!("WordPress DB URL search-replace skipped: {e}");
+                warnings.push(w.clone());
+                steps.push(("rewrite_wp_db".into(), "warn".into(), w));
+            }
+        }
+    }
+
+    if let Some(env_path) = env_path_in_dir(site_dir) {
+        match std::fs::read(&env_path) {
+            Ok(prev_bytes) => {
+                let prev_text = String::from_utf8_lossy(&prev_bytes);
+                if let Some(updated) =
+                    rewrite_env_for_rename(&prev_text, old_domain, new_domain, move_directory)
+                {
+                    if let Err(e) = std::fs::write(&env_path, updated.as_bytes()) {
+                        let w = format!("Could not update .env URLs: {e}");
+                        warnings.push(w.clone());
+                        steps.push(("rewrite_env".into(), "warn".into(), w));
+                    } else {
+                        saved_files.push((env_path, prev_bytes));
+                        steps.push((
+                            "rewrite_env".into(),
+                            "done".into(),
+                            "Updated .env URLs".into(),
+                        ));
+                    }
+                } else {
+                    steps.push((
+                        "rewrite_env".into(),
+                        "skipped".into(),
+                        "No .env URL entries matched old domain".into(),
+                    ));
+                }
+            }
+            Err(e) => {
+                let w = format!("Could not read .env: {e}");
+                warnings.push(w.clone());
+                steps.push(("rewrite_env".into(), "warn".into(), w));
+            }
+        }
+    }
+
+    UrlRewriteOutcome {
+        steps,
+        warnings,
+        saved_files,
+    }
+}
+
 #[cfg(test)]
 mod canonical_url_tests {
     use super::{

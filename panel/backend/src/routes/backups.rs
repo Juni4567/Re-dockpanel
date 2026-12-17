@@ -301,6 +301,85 @@ pub async fn create(
     }))))
 }
 
+/// Synchronously create and record a pre-operation backup (e.g., before domain rename).
+/// Uses [`site_database_specs`] so attached databases are included and tracked in `backups`.
+pub(crate) async fn create_sync_backup_for_site(
+    state: &AppState,
+    agent: &crate::services::agent::AgentHandle,
+    site_id: Uuid,
+    domain: &str,
+    reason: &str,
+) -> Result<String, ApiError> {
+    let site_dbs = site_database_specs(&state.db, &state.config.jwt_secret, site_id).await;
+    let db_expected = site_dbs.expected() as i32;
+    let agent_body = serde_json::json!({
+        "databases": site_dbs.specs,
+    });
+    tracing::info!("Creating {reason} backup for site {site_id} ({domain})");
+
+    let result = agent
+        .post_long(&format!("/backups/{domain}/create"), Some(agent_body), 240)
+        .await
+        .map_err(|e| agent_error("Pre-rename backup", e))?;
+
+    let filename = result
+        .get("filename")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if filename.is_empty() {
+        return Err(err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Agent backup creation returned no filename",
+        ));
+    }
+    let size_bytes = result
+        .get("size_bytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as i64;
+    let included_count = result
+        .get("databases_included")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0) as i32;
+    let sha256_hash = result
+        .get("sha256")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let previous_hash: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT sha256_hash FROM backups WHERE site_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(site_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+
+    sqlx::query(
+        "INSERT INTO backups (site_id, filename, size_bytes, sha256_hash, previous_hash, chain_valid, databases_included, databases_expected) \
+         VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7)",
+    )
+    .bind(site_id)
+    .bind(&filename)
+    .bind(size_bytes)
+    .bind(if sha256_hash.is_empty() {
+        None
+    } else {
+        Some(&sha256_hash)
+    })
+    .bind(previous_hash.as_deref())
+    .bind(included_count)
+    .bind(db_expected)
+    .execute(&state.db)
+    .await
+    .map_err(|e| internal_error("record pre-rename backup", e))?;
+
+    Ok(filename)
+}
+
 /// GET /api/sites/{id}/backups — List backups.
 pub async fn list(
     State(state): State<AppState>,

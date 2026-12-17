@@ -1278,6 +1278,138 @@ pub fn apply_vhost_overlays(domain: &str, rendered: &str, existing_conf: Option<
     result
 }
 
+/// Discover installed PHP-FPM version directory names under `/etc/php` (e.g. `"8.3"`, `"8.4"`).
+pub fn installed_php_fpm_versions() -> Vec<String> {
+    let mut versions = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/etc/php") {
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if std::path::Path::new(&format!("/etc/php/{name}/fpm/pool.d")).is_dir() {
+                versions.push(name);
+            }
+        }
+    }
+    versions.sort();
+    versions
+}
+
+/// Return the automatic `www.` / apex counterpart domain used by `vhost.conf` for `domain`.
+pub fn counterpart_domain(domain: &str) -> Option<String> {
+    if let Some(apex) = domain.strip_prefix("www.") {
+        Some(apex.to_string())
+    } else if domain.split('.').count() == 2 {
+        Some(format!("www.{domain}"))
+    } else {
+        None
+    }
+}
+
+/// Extract custom `server_name` aliases from an existing vhost, excluding `domain` and its automatic counterpart.
+pub fn extract_custom_aliases(conf_content: &str, domain: &str) -> Vec<String> {
+    let counterpart = counterpart_domain(domain);
+    extract_server_name_aliases(conf_content, domain)
+        .into_iter()
+        .filter(|alias| counterpart.as_deref() != Some(alias.as_str()))
+        .collect()
+}
+
+fn vhost_serves_domain(content: &str, target: &str) -> bool {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("server_name ") && trimmed.ends_with(';') {
+            let names = trimmed
+                .strip_prefix("server_name ")
+                .unwrap_or("")
+                .trim_end_matches(';')
+                .trim();
+            if names
+                .split_whitespace()
+                .any(|tok| tok.eq_ignore_ascii_case(target))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Scan vhost configs in `sites_dir` (and `parked_dir` when separate) for any other site serving `new_domain` as a `server_name` alias.
+pub fn find_vhost_alias_conflict(new_domain: &str, old_domain: &str) -> Option<String> {
+    let skip_live = format!("{old_domain}.conf");
+    let skip_parked = format!("{old_domain}.conf.disabled");
+    let live_dir = sites_dir();
+    let parked = parked_dir();
+
+    if let Ok(entries) = std::fs::read_dir(live_dir) {
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if !fname.ends_with(".conf")
+                || fname == skip_live
+                || fname == "dockpanel-panel.conf"
+            {
+                continue;
+            }
+            if let Ok(content) = std::fs::read_to_string(entry.path()) {
+                if vhost_serves_domain(&content, new_domain) {
+                    return Some(entry.path().display().to_string());
+                }
+            }
+        }
+    }
+
+    if parked != live_dir {
+        if let Ok(entries) = std::fs::read_dir(parked) {
+            for entry in entries.flatten() {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if fname == skip_parked || !fname.ends_with(".conf.disabled") {
+                    continue;
+                }
+                if let Ok(content) = std::fs::read_to_string(entry.path()) {
+                    if vhost_serves_domain(&content, new_domain) {
+                        return Some(entry.path().display().to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Render a lightweight HTTP 301 redirect vhost for `old_domain` pointing to `new_domain`.
+pub fn render_old_domain_redirect_stub(old_domain: &str, new_domain: &str, use_https: bool) -> String {
+    let bind_ip = detect_bind_ip();
+    let listen_v4 = if bind_ip.is_empty() {
+        "    listen 80;".to_string()
+    } else {
+        format!("    listen {bind_ip}:80;")
+    };
+    let server_names = match counterpart_domain(old_domain) {
+        Some(cp) => format!("{old_domain} {cp}"),
+        None => old_domain.to_string(),
+    };
+    let scheme = if use_https { "https" } else { "http" };
+    format!(
+        "# Temporary redirect created by DockPanel domain rename ({old_domain} -> {new_domain})\n\
+         server {{\n\
+         {listen_v4}\n\
+             listen [::]:80;\n\
+             server_name {server_names};\n\
+         \n\
+             location /.well-known/acme-challenge/ {{\n\
+                 root /var/www/acme;\n\
+             }}\n\
+         \n\
+             location / {{\n\
+                 return 301 {scheme}://{new_domain}$request_uri;\n\
+             }}\n\
+         }}\n"
+    )
+}
+
 /// Reload PHP-FPM for a given version (resolves Debian `php{v}-fpm` vs RHEL `php-fpm`).
 pub async fn reload_php_fpm(php_version: &str) -> Result<(), String> {
     let service = crate::services::pkg::service_name(&format!("php{php_version}-fpm")).await;

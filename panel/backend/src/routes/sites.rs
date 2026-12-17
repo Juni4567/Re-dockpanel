@@ -4285,16 +4285,7 @@ pub async fn thumbnail(
     if raw_domain.is_empty() || raw_domain.contains("..") {
         return (StatusCode::BAD_REQUEST, "Invalid domain").into_response();
     }
-    let clean_key: String = raw_domain
-        .to_ascii_lowercase()
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .split('/')
-        .next()
-        .unwrap_or("site")
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
-        .collect();
+    let clean_key = thumbnail_clean_key(raw_domain);
     let force_refresh = params
         .get("refresh")
         .map(|v| {
@@ -4408,7 +4399,181 @@ pub async fn thumbnail(
         .into_response()
 }
 
-/// PUT /api/sites/{id}/domain — Rename a site's domain.
+/// Per-site RAII guard preventing concurrent domain renames on the same site.
+pub(crate) struct RenameLockGuard {
+    locks: Arc<Mutex<HashSet<Uuid>>>,
+    site_id: Uuid,
+}
+
+impl RenameLockGuard {
+    pub(crate) fn try_acquire(
+        locks: &Arc<Mutex<HashSet<Uuid>>>,
+        site_id: Uuid,
+    ) -> Result<Self, ApiError> {
+        let mut guard = locks.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.insert(site_id) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "A domain rename is already in progress for this site",
+            ));
+        }
+        Ok(Self {
+            locks: Arc::clone(locks),
+            site_id,
+        })
+    }
+}
+
+impl Drop for RenameLockGuard {
+    fn drop(&mut self) {
+        let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.site_id);
+    }
+}
+
+fn thumbnail_clean_key(raw_domain: &str) -> String {
+    raw_domain
+        .to_ascii_lowercase()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split('/')
+        .next()
+        .unwrap_or("site")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn invalidate_wp_detect_cache(
+    cache: &Arc<Mutex<crate::WpDetectCache>>,
+    server_id: Option<Uuid>,
+    domain: &str,
+) {
+    let Some(sid) = server_id else {
+        return;
+    };
+    let clean = domain.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return;
+    }
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.entries.remove(&(sid, clean));
+}
+
+async fn invalidate_cloud_thumbnails_for_domain(domain: &str) {
+    let clean_key = thumbnail_clean_key(domain);
+    let thumb_dir = thumbnail_cache_dir();
+    let _ = tokio::fs::remove_file(thumb_dir.join(format!("{clean_key}.bin"))).await;
+    let _ = tokio::fs::remove_file(thumb_dir.join(format!("{clean_key}.ct"))).await;
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct RenameStepRecord {
+    step: String,
+    status: String,
+    detail: String,
+}
+
+fn push_step(steps: &mut Vec<RenameStepRecord>, step: &str, status: &str, detail: impl Into<String>) {
+    steps.push(RenameStepRecord {
+        step: step.to_string(),
+        status: status.to_string(),
+        detail: detail.into(),
+    });
+}
+
+#[derive(Debug, serde::Serialize)]
+struct RenamePreflightImpacts {
+    backups_count: i64,
+    crons_count: i64,
+    mail_domains_count: i64,
+    dns_zones_count: i64,
+    cdn_zones_count: i64,
+    has_password_protection: bool,
+    has_waf_modsec: bool,
+    has_redirects: bool,
+    has_systemd_unit: bool,
+    has_sftp_chroot: bool,
+    has_wp_auto_update_cron: bool,
+    is_staging_site: bool,
+    monitors_with_custom_paths: i64,
+    ssl_challenge: Option<String>,
+    ssl_cert_subject: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct RenamePreflightResponse {
+    valid: bool,
+    current_domain: String,
+    normalized_domain: String,
+    is_custom_root: bool,
+    default_move_directory: bool,
+    wordpress_detected: bool,
+    is_multisite: bool,
+    env_file_detected: bool,
+    ssl_enabled: bool,
+    blockers: Vec<String>,
+    warnings: Vec<String>,
+    impacts: RenamePreflightImpacts,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct RenameDomainResponse {
+    #[serde(flatten)]
+    site: Site,
+    ok: bool,
+    old_domain: String,
+    new_domain: String,
+    steps: Vec<RenameStepRecord>,
+    backup_filename: Option<String>,
+    warnings: Vec<String>,
+    ssl_status: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct CronCommandRow {
+    id: Uuid,
+    command: String,
+}
+
+fn merge_agent_rename_feedback(
+    agent_res: &serde_json::Value,
+    steps: &mut Vec<RenameStepRecord>,
+    warnings: &mut Vec<String>,
+) {
+    if let Some(arr) = agent_res.get("steps").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(step_name) = item.get("step").and_then(|v| v.as_str()) {
+                let status = item
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("done");
+                let detail = item
+                    .get("detail")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                push_step(steps, step_name, status, detail);
+            }
+        }
+    }
+    if let Some(arr) = agent_res.get("warnings").and_then(|v| v.as_array()) {
+        for w in arr {
+            if let Some(msg) = w.as_str() {
+                if !msg.is_empty() && !warnings.iter().any(|existing| existing == msg) {
+                    warnings.push(msg.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// PUT /api/sites/{id}/domain — Rename a site's domain safely with locking, artifact sync & rollback.
 pub async fn rename_domain(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
@@ -4416,6 +4581,13 @@ pub async fn rename_domain(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    if claims.role == "client" {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Clients cannot rename site domains",
+        ));
+    }
+
     // Get current site
     let site: crate::models::Site = sqlx::query_as(
         SITE_FOR_CALLER_ALL.as_str(),
@@ -4427,13 +4599,16 @@ pub async fn rename_domain(
     .map_err(|e| internal_error("rename domain", e))?
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Site not found"))?;
 
+    let _rename_guard = RenameLockGuard::try_acquire(&state.rename_locks, id)?;
+
     // ⚠ The scope binding this replaces was spelled `_server_id` and was NOT unused —
     // the underscore silenced the warning while the value was still being passed to
     // the claim check below. Renaming a domain rewrites this site's vhost, so both
     // the check and the write have to name the host the row does.
     let agent =
         crate::helpers::agent_for_site_server(&state, site.server_id, &site.domain).await?;
-    let requested = body.get("new_domain")
+    let requested = body
+        .get("new_domain")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
@@ -4457,8 +4632,61 @@ pub async fn rename_domain(
         return Err(err(StatusCode::BAD_REQUEST, "New domain is the same as current domain"));
     }
 
+    let is_custom_root = site
+        .root_path
+        .as_deref()
+        .is_some_and(|r| !r.trim().is_empty());
+    let create_backup = body
+        .get("create_backup")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let move_directory = body
+        .get("move_directory")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(!is_custom_root);
+    let rewrite_urls = body
+        .get("rewrite_urls")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let reissue_ssl = body
+        .get("reissue_ssl")
+        .or_else(|| body.get("regenerate_ssl"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let add_old_domain_redirect = body
+        .get("add_old_domain_redirect")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
     // Call agent to rename nginx config, site dir, logs
     let old_domain = site.domain.clone();
+    let mut steps: Vec<RenameStepRecord> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    push_step(
+        &mut steps,
+        "preflight",
+        "done",
+        format!("Validated target domain {new_domain}"),
+    );
+
+    let mut backup_filename: Option<String> = None;
+    if create_backup {
+        let created = crate::routes::backups::create_sync_backup_for_site(
+            &state,
+            &agent,
+            id,
+            &old_domain,
+            "pre-rename",
+        )
+        .await?;
+        push_step(
+            &mut steps,
+            "pre_rename_backup",
+            "done",
+            format!("Created pre-rename backup {created}"),
+        );
+        backup_filename = Some(created);
+    }
 
     // An agent older than the carry release renames the vhost, the webroot, the
     // certificates, the logs, the pools and the jail — and silently leaves every
@@ -4497,10 +4725,57 @@ pub async fn rename_domain(
         false
     };
 
-    agent.post(
-        &format!("/nginx/sites/{}/rename", old_domain),
-        Some(serde_json::json!({ "new_domain": new_domain })),
-    ).await.map_err(|e| agent_error("Domain rename", e))?;
+    let mut preview_site = site.clone();
+    preview_site.domain = new_domain.clone();
+    let old_ssl_prefix = format!("/etc/dockpanel/ssl/{old_domain}/");
+    let cert_was_site_own = preview_site
+        .ssl_cert_path
+        .as_deref()
+        .is_some_and(|p| p.starts_with(&old_ssl_prefix));
+    if cert_was_site_own {
+        preview_site.ssl_cert_path =
+            Some(format!("/etc/dockpanel/ssl/{new_domain}/fullchain.pem"));
+        preview_site.ssl_key_path = Some(format!("/etc/dockpanel/ssl/{new_domain}/privkey.pem"));
+    }
+    let mut site_config = build_nginx_body(&preview_site);
+    if let Some(ref root) = site.root_path {
+        site_config["root"] = serde_json::json!(root);
+    } else if !move_directory {
+        site_config["root"] = serde_json::json!(format!("/var/www/{old_domain}/public"));
+    }
+
+    if add_old_domain_redirect && !site.enabled {
+        warnings.push(
+            "Skipped adding 301 redirect from old domain because the site is currently disabled"
+                .to_string(),
+        );
+    }
+
+    let agent_res = agent
+        .post_long(
+            &format!("/nginx/sites/{old_domain}/rename"),
+            Some(serde_json::json!({
+                "new_domain": new_domain,
+                "move_directory": move_directory,
+                "site_config": site_config,
+                "add_old_domain_redirect": add_old_domain_redirect && site.enabled,
+                "rewrite_urls": rewrite_urls,
+            })),
+            240,
+        )
+        .await
+        .map_err(|e| agent_error("Domain rename", e))?;
+
+    merge_agent_rename_feedback(&agent_res, &mut steps, &mut warnings);
+
+    let mut new_root_path = site.root_path.clone();
+    if !move_directory
+        && new_root_path
+            .as_deref()
+            .is_none_or(|r| r.trim().is_empty())
+    {
+        new_root_path = Some(format!("/var/www/{old_domain}/public"));
+    }
 
     // Update site record.
     //
@@ -4518,25 +4793,92 @@ pub async fn rename_domain(
     // does not touch on rename and which must not be rewritten to the new name —
     // that path is correct exactly as it stands. The `LIKE` therefore matches
     // only a path under the OLD domain's own directory.
-    sqlx::query(
+    let db_update = sqlx::query(
         "UPDATE sites SET domain = $1, \
+         root_path = $5, \
          ssl_cert_path = CASE WHEN ssl_cert_path LIKE $3 \
              THEN '/etc/dockpanel/ssl/' || $1 || '/fullchain.pem' ELSE ssl_cert_path END, \
          ssl_key_path = CASE WHEN ssl_key_path LIKE $4 \
              THEN '/etc/dockpanel/ssl/' || $1 || '/privkey.pem' ELSE ssl_key_path END, \
+         ssl_cert_subject = CASE WHEN ssl_cert_path LIKE $3 THEN NULL ELSE ssl_cert_subject END, \
+         ssl_renewal_at = CASE WHEN ssl_cert_path LIKE $3 THEN NULL ELSE ssl_renewal_at END, \
+         ssl_renewal_checked_at = CASE WHEN ssl_cert_path LIKE $3 THEN NULL ELSE ssl_renewal_checked_at END, \
+         ssl_dns_zone_id = CASE WHEN ssl_cert_path LIKE $3 THEN NULL ELSE ssl_dns_zone_id END, \
          updated_at = NOW() WHERE id = $2",
     )
-        .bind(&new_domain)
-        .bind(id)
-        .bind(format!("/etc/dockpanel/ssl/{old_domain}/%"))
-        .bind(format!("/etc/dockpanel/ssl/{old_domain}/%"))
-        .execute(&state.db)
-        .await
-        .map_err(|e| internal_error("rename domain", e))?;
+    .bind(&new_domain)
+    .bind(id)
+    .bind(format!("/etc/dockpanel/ssl/{old_domain}/%"))
+    .bind(format!("/etc/dockpanel/ssl/{old_domain}/%"))
+    .bind(&new_root_path)
+    .execute(&state.db)
+    .await;
+
+    if let Err(db_err) = db_update {
+        tracing::error!(
+            "Rename {old_domain} -> {new_domain}: DB update failed ({db_err}); attempting agent rollback"
+        );
+        let mut rollback_config = build_nginx_body(&site);
+        if let Some(ref root) = site.root_path {
+            rollback_config["root"] = serde_json::json!(root);
+        }
+        let rb_res = agent
+            .post_long(
+                &format!("/nginx/sites/{new_domain}/rename"),
+                Some(serde_json::json!({
+                    "new_domain": old_domain,
+                    "move_directory": move_directory,
+                    "site_config": rollback_config,
+                    "add_old_domain_redirect": false,
+                    "rewrite_urls": false,
+                })),
+                240,
+            )
+            .await;
+        let (rolled_back, rollback_error) = match rb_res {
+            Ok(_) => {
+                push_step(
+                    &mut steps,
+                    "rollback",
+                    "done",
+                    format!("Rolled back server artifacts from {new_domain} to {old_domain}"),
+                );
+                (true, None)
+            }
+            Err(rb_e) => {
+                let msg = format!("Automatic rollback failed: {rb_e}");
+                push_step(&mut steps, "rollback", "error", &msg);
+                tracing::error!(
+                    "CRITICAL: rename DB update failed ({db_err}) and automatic rollback from {new_domain} to {old_domain} ALSO failed: {rb_e}"
+                );
+                (false, Some(msg))
+            }
+        };
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("Database update failed after rename: {db_err}"),
+                "rolled_back": rolled_back,
+                "rollback_error": rollback_error,
+                "steps": steps,
+            })),
+        ));
+    }
+
+    push_step(
+        &mut steps,
+        "db_commit",
+        "done",
+        format!("Updated site domain record to {new_domain}"),
+    );
 
     if let Some(sid) = site.server_id {
         invalidate_disk_usage_cache(&state.disk_usage_cache, sid);
     }
+    invalidate_wp_detect_cache(&state.wp_detect_cache, site.server_id, &old_domain);
+    invalidate_wp_detect_cache(&state.wp_detect_cache, site.server_id, &new_domain);
+    invalidate_cloud_thumbnails_for_domain(&old_domain).await;
+    invalidate_cloud_thumbnails_for_domain(&new_domain).await;
 
     // The agent renamed each archive's `{old}-` prefix to `{new}-` as part of the
     // carry, so the rows have to follow or every filename in them names a file
@@ -4565,6 +4907,13 @@ pub async fn rename_domain(
             ),
         }
 
+        if let Some(ref prev_name) = backup_filename {
+            let old_prefix = format!("{old_domain}-");
+            if let Some(rest) = prev_name.strip_prefix(&old_prefix) {
+                backup_filename = Some(format!("{new_domain}-{rest}"));
+            }
+        }
+
         // The carry is the one step of the rename whose success the panel can
         // check from the outside, and the check is version-independent: if
         // anything is still listed under the old name, something was left behind.
@@ -4581,6 +4930,9 @@ pub async fn rename_domain(
                          lists {left} backup(s) under {old_domain} — the carry did not take \
                          everything and those archives are unreachable from the panel."
                     );
+                    warnings.push(format!(
+                        "{left} backup archive(s) were still listed under {old_domain}"
+                    ));
                 }
             }
             Err(e) => tracing::warn!(
@@ -4588,6 +4940,12 @@ pub async fn rename_domain(
             ),
         }
     }
+
+    let _ = sqlx::query("UPDATE wp_vuln_scans SET domain = $1 WHERE site_id = $2")
+        .bind(&new_domain)
+        .bind(id)
+        .execute(&state.db)
+        .await;
 
     // Update monitors linked to this site.
     //
@@ -4600,6 +4958,7 @@ pub async fn rename_domain(
     sqlx::query(
         "UPDATE monitors SET name = $1, \
          url = CASE WHEN url LIKE 'http://%' THEN 'http://' || $1 ELSE 'https://' || $1 END \
+             || COALESCE(substring(url from '^https?://[^/?#]+([/?#].*)$'), '') \
          WHERE site_id = $2",
     )
     .bind(&new_domain)
@@ -4614,10 +4973,121 @@ pub async fn rename_domain(
     sqlx::query("UPDATE status_page_components SET name = $1 WHERE name = $2 AND user_id = $3")
         .bind(&new_domain)
         .bind(&old_domain)
-        .bind(claims.sub)
+        .bind(site.user_id)
         .execute(&state.db)
         .await
         .ok();
+
+    if rewrite_urls {
+        let old_root = format!("/var/www/{old_domain}");
+        let new_root = format!("/var/www/{new_domain}");
+        let cron_rows: Vec<CronCommandRow> =
+            sqlx::query_as("SELECT id, command FROM crons WHERE site_id = $1")
+                .bind(id)
+                .fetch_all(&state.db)
+                .await
+                .unwrap_or_default();
+        let mut updated_crons = 0usize;
+        for row in cron_rows {
+            if row.command.contains(&old_root) {
+                let updated_cmd = row.command.replace(&old_root, &new_root);
+                if sqlx::query("UPDATE crons SET command = $1, updated_at = NOW() WHERE id = $2")
+                    .bind(&updated_cmd)
+                    .bind(row.id)
+                    .execute(&state.db)
+                    .await
+                    .is_ok()
+                {
+                    updated_crons += 1;
+                }
+            }
+        }
+        if updated_crons > 0 {
+            if let Err(e) = crate::routes::crons::sync_crons_for_site(&state.db, &agent, id).await {
+                warnings.push(format!(
+                    "Updated {updated_crons} cron job(s) in database but failed to sync crontab: {e:?}"
+                ));
+            }
+            push_step(
+                &mut steps,
+                "crons_rewrite",
+                "done",
+                format!("Updated {updated_crons} cron job path(s)"),
+            );
+        } else {
+            push_step(
+                &mut steps,
+                "crons_rewrite",
+                "skipped",
+                "No cron jobs referenced the old document root",
+            );
+        }
+    }
+
+    let updated_site: Site = sqlx::query_as("SELECT * FROM sites WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| preview_site.clone());
+
+    let mut ssl_status = if !updated_site.ssl_enabled {
+        "none".to_string()
+    } else if matches!(
+        updated_site.ssl_challenge.as_deref(),
+        Some("dns-01") | Some("dns01")
+    ) {
+        "dns01_kept".to_string()
+    } else {
+        "kept_old_san".to_string()
+    };
+
+    if reissue_ssl
+        && updated_site.ssl_enabled
+        && !matches!(
+            updated_site.ssl_challenge.as_deref(),
+            Some("dns-01") | Some("dns01")
+        )
+    {
+        match crate::routes::ssl::renew_for_site(&state, &updated_site, claims.sub, &claims.email)
+            .await
+        {
+            Ok(_) => {
+                ssl_status = "reissued".to_string();
+                push_step(
+                    &mut steps,
+                    "reissue_ssl",
+                    "done",
+                    format!("Issued new HTTP-01 SSL certificate for {new_domain}"),
+                );
+            }
+            Err((_st, Json(err_val))) => {
+                let reason = err_val
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("SSL re-issue failed");
+                ssl_status = "reissue_failed".to_string();
+                let warn_msg = format!(
+                    "Domain renamed successfully, but SSL certificate re-issue for {new_domain} failed ({reason}). Once DNS points to this server, renew SSL from the site's SSL tab."
+                );
+                warnings.push(warn_msg.clone());
+                push_step(&mut steps, "reissue_ssl", "warn", warn_msg);
+            }
+        }
+    } else if updated_site.ssl_enabled && ssl_status == "kept_old_san" {
+        warnings.push(format!(
+            "Moved existing SSL certificate still only covers {old_domain} until re-issued for {new_domain}"
+        ));
+    }
+
+    let final_site: Site = sqlx::query_as("SELECT * FROM sites WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(updated_site);
 
     tracing::info!("Domain renamed: {old_domain} → {new_domain}");
     activity::log_activity(
@@ -4631,11 +5101,340 @@ pub async fn rename_domain(
         "Site domain has been updated", "info", "site", Some(&format!("/sites/{id}")),
     ).await;
 
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "old_domain": old_domain,
-        "new_domain": new_domain,
-    })))
+    let response = RenameDomainResponse {
+        site: final_site,
+        ok: true,
+        old_domain,
+        new_domain,
+        steps,
+        backup_filename,
+        warnings,
+        ssl_status,
+    };
+    let value = serde_json::to_value(response)
+        .map_err(|e| internal_error("serialize domain rename response", e))?;
+    Ok(Json(value))
+}
+
+/// POST /api/sites/{id}/domain/preflight — Check blockers, warnings & impacts before domain rename.
+pub async fn rename_domain_preflight(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if claims.role == "client" {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Clients cannot rename site domains",
+        ));
+    }
+
+    let site: crate::models::Site = sqlx::query_as(SITE_FOR_CALLER_ALL.as_str())
+        .bind(id)
+        .bind(claims.sub)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| internal_error("rename preflight", e))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Site not found"))?;
+
+    let agent =
+        crate::helpers::agent_for_site_server(&state, site.server_id, &site.domain).await?;
+
+    let requested = body
+        .get("new_domain")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut normalized_domain = domain_claim::normalise(&requested);
+    let is_custom_root = site
+        .root_path
+        .as_deref()
+        .is_some_and(|r| !r.trim().is_empty());
+    let default_move_directory = !is_custom_root;
+    let move_directory = body
+        .get("move_directory")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(default_move_directory);
+
+    let mut blockers: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    if normalized_domain.is_empty() {
+        blockers.push("New domain is required".to_string());
+    } else if normalized_domain == domain_claim::normalise(&site.domain) {
+        blockers.push("New domain is the same as current domain".to_string());
+    } else {
+        match domain_claim::ensure_claimable(
+            &state.db,
+            &state.agents,
+            &requested,
+            &headers,
+            domain_claim::Holder::Site(id),
+            &claims.role,
+        )
+        .await
+        {
+            Ok(canon) => normalized_domain = canon,
+            Err((_st, Json(err_val))) => {
+                let msg = err_val
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Target domain cannot be claimed")
+                    .to_string();
+                blockers.push(msg);
+            }
+        }
+    }
+
+    let backups_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backups WHERE site_id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0);
+    if backups_count > 0 {
+        let reported = agent
+            .get("/health")
+            .await
+            .ok()
+            .and_then(|v| v.get("version").and_then(|s| s.as_str()).map(str::to_string));
+        let carries = crate::services::panel_update::semver_key(reported.as_deref())
+            >= crate::services::panel_update::semver_key(Some(BACKUP_CARRY_MIN_AGENT));
+        if !carries {
+            blockers.push(format!(
+                "This site has {backups_count} backup(s), and the server's agent ({}) is older than {BACKUP_CARRY_MIN_AGENT} so backup archives cannot be migrated yet.",
+                reported.as_deref().unwrap_or("unknown"),
+            ));
+        }
+    }
+
+    let mail_domains_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mail_domains WHERE lower(domain) = lower($1) AND ($2::uuid IS NULL OR server_id = $2)",
+    )
+    .bind(&site.domain)
+    .bind(site.server_id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+    if mail_domains_count > 0 {
+        warnings.push(format!(
+            "Mail domain {} exists on this server. Non-admin mailbox owner access is keyed on the site's domain name and will be revoked after renaming {}.",
+            site.domain, site.domain
+        ));
+    }
+
+    let crons_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM crons WHERE site_id = $1 AND (command LIKE $2 OR command LIKE $3)",
+    )
+    .bind(id)
+    .bind(format!("%/var/www/{}%", site.domain))
+    .bind(format!("%{}%", site.domain))
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+    if crons_count > 0 {
+        warnings.push(format!(
+            "{crons_count} scheduled cron job(s) reference {} or its directory path; enable URL/path rewriting or review cron commands after rename.",
+            site.domain
+        ));
+    }
+
+    let dns_zones_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM dns_zones WHERE user_id = $1 AND lower(domain) = lower($2)",
+    )
+    .bind(site.user_id)
+    .bind(&site.domain)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+    if dns_zones_count > 0 {
+        warnings.push(format!(
+            "Cloudflare DNS zone for {} is configured in DNS Manager and will not be automatically renamed.",
+            site.domain
+        ));
+    }
+
+    let cdn_zones_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM cdn_zones WHERE user_id = $1 AND lower(domain) = lower($2)",
+    )
+    .bind(site.user_id)
+    .bind(&site.domain)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+    if cdn_zones_count > 0 {
+        warnings.push(format!(
+            "CDN zone configuration for {} will keep referencing the old hostname until updated.",
+            site.domain
+        ));
+    }
+
+    let monitors_with_custom_paths: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM monitors WHERE site_id = $1 AND length(COALESCE(substring(url from '^https?://[^/?#]+([/?#].*)$'), '')) > 1",
+    )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0);
+
+    if site.parent_site_id.is_some() {
+        warnings.push(
+            "This is a staging site linked to a parent site; renaming it changes its domain while preserving its parent link."
+                .to_string(),
+        );
+    }
+
+    if site.ssl_enabled {
+        if matches!(site.ssl_challenge.as_deref(), Some("dns-01") | Some("dns01")) {
+            let subj = site
+                .ssl_cert_subject
+                .as_deref()
+                .unwrap_or(site.domain.as_str());
+            warnings.push(format!(
+                "This site uses a DNS-01 certificate issued for {subj}; confirm whether it covers {normalized_domain} or issue a new certificate after rename."
+            ));
+        } else {
+            warnings.push(format!(
+                "Current SSL certificate only covers {} and will show a browser warning on {} until re-issued.",
+                site.domain, normalized_domain
+            ));
+        }
+    }
+
+    let mut wordpress_detected = false;
+    let mut is_multisite = false;
+    let mut env_file_detected = false;
+    let mut has_password_protection = false;
+    let mut has_waf_modsec = false;
+    let mut has_redirects = false;
+    let mut has_systemd_unit = false;
+    let mut has_sftp_chroot = site.sftp_enabled;
+    let mut has_wp_auto_update_cron = false;
+
+    if !normalized_domain.is_empty() && normalized_domain != domain_claim::normalise(&site.domain) {
+        match agent
+            .post(
+                &format!("/nginx/sites/{}/rename-preflight", site.domain),
+                Some(serde_json::json!({
+                    "new_domain": normalized_domain,
+                    "move_directory": move_directory,
+                })),
+            )
+            .await
+        {
+            Ok(v) => {
+                if let Some(arr) = v.get("blockers").and_then(|b| b.as_array()) {
+                    for b in arr {
+                        if let Some(msg) = b.as_str() {
+                            if !msg.is_empty() && !blockers.iter().any(|x| x == msg) {
+                                blockers.push(msg.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(arr) = v.get("warnings").and_then(|w| w.as_array()) {
+                    for w in arr {
+                        if let Some(msg) = w.as_str() {
+                            if !msg.is_empty() && !warnings.iter().any(|x| x == msg) {
+                                warnings.push(msg.to_string());
+                            }
+                        }
+                    }
+                }
+                let imp = v.get("impacts");
+                wordpress_detected = imp
+                    .and_then(|o| o.get("wordpress_detected"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                is_multisite = imp
+                    .and_then(|o| o.get("is_multisite"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                env_file_detected = imp
+                    .and_then(|o| o.get("env_file_detected"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                has_password_protection = imp
+                    .and_then(|o| o.get("auth_protected"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                has_waf_modsec = imp
+                    .and_then(|o| o.get("modsecurity"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                has_redirects = imp
+                    .and_then(|o| o.get("redirects"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                has_systemd_unit = imp
+                    .and_then(|o| o.get("systemd_unit"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                has_sftp_chroot = has_sftp_chroot
+                    || imp
+                        .and_then(|o| o.get("sftp_chroot"))
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false);
+                has_wp_auto_update_cron = imp
+                    .and_then(|o| o.get("wp_auto_update_cron"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+            }
+            Err(crate::services::agent::AgentError::NotFound(_))
+            | Err(crate::services::agent::AgentError::Status(404, _)) => {
+                warnings.push(
+                    "Server agent does not expose rename preflight yet; disk collision checks will run when renaming."
+                        .to_string(),
+                );
+                wordpress_detected = resolve_site_is_wordpress_with_agent(
+                    &state.wp_detect_cache,
+                    &site,
+                    Some(agent.clone()),
+                )
+                .await
+                .unwrap_or(false);
+            }
+            Err(e) => {
+                blockers.push(format!("Agent preflight check failed: {e}"));
+            }
+        }
+    }
+
+    let resp = RenamePreflightResponse {
+        valid: blockers.is_empty(),
+        current_domain: site.domain,
+        normalized_domain,
+        is_custom_root,
+        default_move_directory,
+        wordpress_detected,
+        is_multisite,
+        env_file_detected,
+        ssl_enabled: site.ssl_enabled,
+        blockers,
+        warnings,
+        impacts: RenamePreflightImpacts {
+            backups_count,
+            crons_count,
+            mail_domains_count,
+            dns_zones_count,
+            cdn_zones_count,
+            has_password_protection,
+            has_waf_modsec,
+            has_redirects,
+            has_systemd_unit,
+            has_sftp_chroot,
+            has_wp_auto_update_cron,
+            is_staging_site: site.parent_site_id.is_some(),
+            monitors_with_custom_paths,
+            ssl_challenge: site.ssl_challenge,
+            ssl_cert_subject: site.ssl_cert_subject,
+        },
+    };
+    let value = serde_json::to_value(resp)
+        .map_err(|e| internal_error("serialize rename preflight response", e))?;
+    Ok(Json(value))
 }
 
 /// PUT /api/sites/{id}/toggle — Enable or disable a site without deleting it.
@@ -6366,5 +7165,117 @@ mod tests {
         ] {
             assert!(!is_valid_php_version(bad), "junk '{bad}' must be rejected");
         }
+    }
+
+    fn make_rename_test_state() -> AppState {
+        let config = Arc::new(crate::config::Config {
+            database_url: "postgres://mock:mock@127.0.0.1:5432/mock".into(),
+            jwt_secret: "mock-jwt-secret-at-least-32-chars-long-security".into(),
+            agent_socket: "/var/run/dockpanel/agent.sock".into(),
+            agent_token: "mock-agent-token".into(),
+            listen_addr: "127.0.0.1:3080".into(),
+            db_max_connections: 1,
+            base_url: String::new(),
+            cors_origins: vec![],
+        });
+        let (notif_tx, _) = tokio::sync::broadcast::channel(4);
+        let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://mock:mock@127.0.0.1:5432/mock")
+            .expect("lazy pool");
+        let agent = crate::services::agent::AgentClient::new(
+            config.agent_socket.clone(),
+            config.agent_token.clone(),
+        );
+        let agents = crate::services::agent::AgentRegistry::new(
+            agent.clone(),
+            db.clone(),
+            config.jwt_secret.clone(),
+        );
+        AppState {
+            db,
+            config,
+            agent,
+            agents,
+            login_attempts: Arc::new(Mutex::new(HashMap::new())),
+            token_blacklist: Arc::new(tokio::sync::RwLock::new(HashSet::new())),
+            twofa_attempts: Arc::new(Mutex::new(HashMap::new())),
+            webhook_attempts: Arc::new(Mutex::new(HashMap::new())),
+            agent_rate_limits: Arc::new(Mutex::new(HashMap::new())),
+            provision_logs: Arc::new(Mutex::new(HashMap::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
+            notif_tx,
+            sessions_revoked_at: Arc::new(tokio::sync::RwLock::new(None)),
+            deploy_owners: Arc::new(Mutex::new(HashMap::new())),
+            shutdown_tx,
+            passkey_challenges: crate::routes::passkeys::new_challenge_store(),
+            panel_update_state: crate::services::panel_update::new_state_handle(),
+            disk_usage_cache: Arc::new(Mutex::new(crate::DiskUsageCache::default())),
+            wp_detect_cache: Arc::new(Mutex::new(crate::WpDetectCache::default())),
+            rename_locks: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_rename_domain_rejects_client_role() {
+        let state = make_rename_test_state();
+        let client_claims = Claims {
+            sub: Uuid::new_v4(),
+            email: "client@example.test".to_string(),
+            role: "client".to_string(),
+            exp: usize::MAX,
+            iat: 0,
+            jti: None,
+            key_id: None,
+        };
+        let err_res = rename_domain(
+            State(state.clone()),
+            AuthUser(client_claims.clone()),
+            Path(Uuid::new_v4()),
+            HeaderMap::new(),
+            Json(serde_json::json!({ "new_domain": "new-site.example.com" })),
+        )
+        .await
+        .expect_err("client role must be rejected before querying or mutating site");
+        assert_eq!(err_res.0, StatusCode::FORBIDDEN);
+
+        let preflight_err = rename_domain_preflight(
+            State(state),
+            AuthUser(client_claims),
+            Path(Uuid::new_v4()),
+            HeaderMap::new(),
+            Json(serde_json::json!({ "new_domain": "new-site.example.com" })),
+        )
+        .await
+        .expect_err("client role must be rejected in preflight too");
+        assert_eq!(preflight_err.0, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn test_rename_lock_guard_blocks_concurrent() {
+        let locks: Arc<Mutex<HashSet<Uuid>>> = Arc::new(Mutex::new(HashSet::new()));
+        let site_id = Uuid::new_v4();
+        let other_id = Uuid::new_v4();
+
+        let guard1 = RenameLockGuard::try_acquire(&locks, site_id)
+            .expect("first acquire for site_id must succeed");
+
+        let second = RenameLockGuard::try_acquire(&locks, site_id);
+        match second {
+            Err((status, _)) => assert_eq!(status, StatusCode::CONFLICT),
+            Ok(_) => panic!("second concurrent lock acquisition for same site_id must fail with 409"),
+        }
+
+        // Different site_id can still be locked concurrently.
+        let _other_guard = RenameLockGuard::try_acquire(&locks, other_id)
+            .expect("acquire for distinct site_id must succeed");
+
+        drop(guard1);
+        let reacquired = RenameLockGuard::try_acquire(&locks, site_id);
+        assert!(
+            reacquired.is_ok(),
+            "lock must be released automatically when RenameLockGuard is dropped"
+        );
     }
 }

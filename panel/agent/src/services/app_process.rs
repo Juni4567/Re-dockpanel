@@ -426,3 +426,199 @@ pub fn get_app_service_logs(domain: &str, lines: u32) -> Result<String, String> 
     Ok(logs)
 }
 
+/// Snapshot needed to roll back a migrated Node/Python systemd unit.
+#[derive(Debug, Clone)]
+pub struct AppServiceMigrationState {
+    pub old_svc: String,
+    pub new_svc: String,
+    pub old_unit_path: String,
+    pub new_unit_path: String,
+    pub prev_content: String,
+    pub was_active: bool,
+    pub was_enabled: bool,
+}
+
+fn is_systemd_unit_active(svc: &str) -> bool {
+    safe_command_sync("systemctl")
+        .args(["is-active", "--quiet", svc])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn is_systemd_unit_enabled(svc: &str) -> bool {
+    safe_command_sync("systemctl")
+        .args(["is-enabled", "--quiet", svc])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Migrate a managed Node/Python systemd unit from `old_domain` to `new_domain`.
+/// Returns `Ok(None)` when no owned unit exists for `old_domain`.
+pub fn migrate_app_service(
+    old_domain: &str,
+    new_domain: &str,
+    move_directory: bool,
+) -> Result<Option<AppServiceMigrationState>, String> {
+    let old_svc = service_name(old_domain);
+    let old_unit_path = format!("/etc/systemd/system/{old_svc}.service");
+    if !std::path::Path::new(&old_unit_path).exists() {
+        return Ok(None);
+    }
+    if !crate::services::ownership::systemd_unit(&old_unit_path, old_domain).may_delete() {
+        tracing::warn!(
+            "Skipping systemd unit migration for {old_domain}: {old_unit_path} belongs to another domain"
+        );
+        return Ok(None);
+    }
+
+    let new_svc = service_name(new_domain);
+    let new_unit_path = format!("/etc/systemd/system/{new_svc}.service");
+    if old_unit_path != new_unit_path
+        && std::path::Path::new(&new_unit_path).exists()
+        && crate::services::ownership::systemd_unit(&new_unit_path, new_domain)
+            == crate::services::ownership::Owner::Theirs
+    {
+        return Err(format!(
+            "Target systemd unit {new_unit_path} is already owned by another domain"
+        ));
+    }
+
+    let prev_content = std::fs::read_to_string(&old_unit_path)
+        .map_err(|e| format!("Failed reading {old_unit_path}: {e}"))?;
+    let was_active = is_systemd_unit_active(&old_svc);
+    let was_enabled = is_systemd_unit_enabled(&old_svc);
+
+    let mut updated = prev_content
+        .replace(
+            &format!("Description=DockPanel App: {old_domain}"),
+            &format!("Description=DockPanel App: {new_domain}"),
+        )
+        .replace(
+            &format!("SyslogIdentifier={old_svc}"),
+            &format!("SyslogIdentifier={new_svc}"),
+        );
+    if move_directory {
+        updated = updated.replace(
+            &format!("/var/www/{old_domain}"),
+            &format!("/var/www/{new_domain}"),
+        );
+    }
+
+    if old_unit_path != new_unit_path {
+        if was_active {
+            let _ = safe_command_sync("systemctl")
+                .args(["stop", &old_svc])
+                .output();
+        }
+        if was_enabled {
+            let _ = safe_command_sync("systemctl")
+                .args(["disable", &old_svc])
+                .output();
+        }
+    }
+
+    if let Err(e) = std::fs::write(&new_unit_path, &updated) {
+        if old_unit_path != new_unit_path {
+            if was_enabled {
+                let _ = safe_command_sync("systemctl")
+                    .args(["enable", &old_svc])
+                    .output();
+            }
+            if was_active {
+                let _ = safe_command_sync("systemctl")
+                    .args(["start", &old_svc])
+                    .output();
+            }
+        }
+        return Err(format!("Failed writing {new_unit_path}: {e}"));
+    }
+
+    if old_unit_path != new_unit_path {
+        if let Err(e) = std::fs::remove_file(&old_unit_path) {
+            tracing::warn!("Could not remove old systemd unit {old_unit_path}: {e}");
+        }
+    }
+
+    if let Err(e) = safe_command_sync("systemctl")
+        .args(["daemon-reload"])
+        .output()
+    {
+        tracing::warn!("systemctl daemon-reload failed after migrating {old_svc}: {e}");
+    }
+
+    if old_unit_path != new_unit_path && was_enabled {
+        let _ = safe_command_sync("systemctl")
+            .args(["enable", &new_svc])
+            .output();
+    }
+    if was_active {
+        let action = if old_unit_path == new_unit_path {
+            "restart"
+        } else {
+            "start"
+        };
+        if let Ok(out) = safe_command_sync("systemctl")
+            .args([action, &new_svc])
+            .output()
+        {
+            if !out.status.success() {
+                tracing::warn!(
+                    "Failed to {action} migrated service {new_svc}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+    }
+
+    tracing::info!("Migrated systemd app service {old_svc} -> {new_svc}");
+    Ok(Some(AppServiceMigrationState {
+        old_svc,
+        new_svc,
+        old_unit_path,
+        new_unit_path,
+        prev_content,
+        was_active,
+        was_enabled,
+    }))
+}
+
+/// Roll back a previously migrated Node/Python systemd unit.
+pub fn rollback_app_service(state: &AppServiceMigrationState) {
+    if state.old_unit_path != state.new_unit_path {
+        let _ = safe_command_sync("systemctl")
+            .args(["stop", &state.new_svc])
+            .output();
+        let _ = safe_command_sync("systemctl")
+            .args(["disable", &state.new_svc])
+            .output();
+        let _ = std::fs::remove_file(&state.new_unit_path);
+    }
+
+    if let Err(e) = std::fs::write(&state.old_unit_path, &state.prev_content) {
+        tracing::error!(
+            "Failed restoring systemd unit {} during rollback: {e}",
+            state.old_unit_path
+        );
+    }
+
+    let _ = safe_command_sync("systemctl")
+        .args(["daemon-reload"])
+        .output();
+
+    if state.old_unit_path != state.new_unit_path && state.was_enabled {
+        let _ = safe_command_sync("systemctl")
+            .args(["enable", &state.old_svc])
+            .output();
+    }
+    if state.was_active {
+        let action = if state.old_unit_path == state.new_unit_path {
+            "restart"
+        } else {
+            "start"
+        };
+        let _ = safe_command_sync("systemctl")
+            .args([action, &state.old_svc])
+            .output();
+    }
+}
+

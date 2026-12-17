@@ -267,6 +267,7 @@ async fn main() {
         panel_update_state: services::panel_update::new_state_handle(),
         disk_usage_cache: Arc::new(Mutex::new(Default::default())),
         wp_detect_cache: Arc::new(Mutex::new(Default::default())),
+        rename_locks: Arc::new(Mutex::new(HashSet::new())),
     };
 
     // Phase 4 W4: close out any in-flight panel-update rows from a previous

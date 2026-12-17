@@ -357,6 +357,344 @@ pub async fn deprovision(domain: &str, uid: i32, gid: i32, last_sftp_site: bool)
     Ok(())
 }
 
+/// Snapshot captured after detaching an SFTP bind-mount unit prior to moving the site tree.
+#[derive(Debug, Clone)]
+pub struct SftpDetachState {
+    pub uid: i32,
+    pub old_domain: String,
+    pub old_unit_name: String,
+    pub old_unit_path: String,
+    pub old_mount_content: Option<String>,
+}
+
+/// Full migration state enabling reverse rollback of an SFTP jail, mount unit, user home, and owner marker.
+#[derive(Debug, Clone)]
+pub struct SftpMigrationState {
+    pub detach: SftpDetachState,
+    pub new_domain: String,
+    pub old_jail: String,
+    pub new_jail: String,
+    pub new_unit_name: String,
+    pub new_unit_path: String,
+}
+
+/// Find the verified SFTP uid whose owner marker names `domain`.
+pub fn find_owned_uid(domain: &str) -> Option<i32> {
+    let entries = std::fs::read_dir(OWNER_MARKER_DIR).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("owner") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Ok(uid) = stem.parse::<i32>() else {
+            continue;
+        };
+        if crate::services::ownership::sftp_user(uid, domain).may_delete() {
+            return Some(uid);
+        }
+    }
+    None
+}
+
+/// Detach and remove the old SFTP bind-mount unit before moving directories.
+pub async fn prepare_domain_move(old_domain: &str) -> Result<Option<SftpDetachState>, String> {
+    let Some(uid) = find_owned_uid(old_domain) else {
+        let jail = jail_root(old_domain);
+        if std::path::Path::new(&jail).exists() {
+            tracing::warn!(
+                "Skipping SFTP migration for {old_domain}: {jail} has no matching owner marker"
+            );
+        }
+        return Ok(None);
+    };
+
+    let old_content = jail_content_dir(old_domain);
+    let old_unit_name = mount_unit_name(&old_content).await?;
+    let old_unit_path = format!("/etc/systemd/system/{old_unit_name}");
+    let old_mount_content = std::fs::read_to_string(&old_unit_path).ok();
+
+    if std::path::Path::new(&old_unit_path).exists() {
+        let _ = safe_command("systemctl")
+            .args(["stop", &old_unit_name])
+            .output()
+            .await;
+        let _ = safe_command("systemctl")
+            .args(["disable", &old_unit_name])
+            .output()
+            .await;
+        let _ = std::fs::remove_file(&old_unit_path);
+        let _ = safe_command("systemctl")
+            .args(["daemon-reload"])
+            .output()
+            .await;
+    }
+
+    Ok(Some(SftpDetachState {
+        uid,
+        old_domain: old_domain.to_string(),
+        old_unit_name,
+        old_unit_path,
+        old_mount_content,
+    }))
+}
+
+/// Restore the previously detached SFTP bind-mount unit when rolling back early.
+pub async fn restore_detached_mount(detach: &SftpDetachState) {
+    if let Some(ref content) = detach.old_mount_content {
+        if let Err(e) = std::fs::write(&detach.old_unit_path, content) {
+            tracing::error!(
+                "Failed restoring SFTP mount unit {} during rollback: {e}",
+                detach.old_unit_path
+            );
+            return;
+        }
+        let _ = safe_command("systemctl")
+            .args(["daemon-reload"])
+            .output()
+            .await;
+        let _ = safe_command("systemctl")
+            .args(["enable", "--now", &detach.old_unit_name])
+            .output()
+            .await;
+    }
+}
+
+/// Finish migrating the SFTP chroot jail, bind-mount unit, user home, and owner marker to `new_domain`.
+pub async fn finish_domain_move(
+    detach: SftpDetachState,
+    new_domain: &str,
+    move_directory: bool,
+) -> Result<SftpMigrationState, String> {
+    let old_jail = jail_root(&detach.old_domain);
+    let new_jail = jail_root(new_domain);
+    let new_content = jail_content_dir(new_domain);
+    let target_site_dir = if move_directory {
+        format!("/var/www/{new_domain}")
+    } else {
+        format!("/var/www/{}", detach.old_domain)
+    };
+
+    if std::path::Path::new(&old_jail).exists() {
+        let out = safe_command_unsandboxed("mv", &[])
+            .args([&old_jail, &new_jail])
+            .output()
+            .await
+            .map_err(|e| format!("Failed to move SFTP jail {old_jail} -> {new_jail}: {e}"))?;
+        if !out.status.success() {
+            restore_detached_mount(&detach).await;
+            return Err(format!(
+                "Failed to move SFTP jail {old_jail} -> {new_jail}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    } else {
+        let out = safe_command_unsandboxed("mkdir", &[])
+            .args(["-p", &new_content])
+            .output()
+            .await
+            .map_err(|e| format!("Failed to create SFTP jail {new_content}: {e}"))?;
+        if !out.status.success() {
+            restore_detached_mount(&detach).await;
+            return Err(format!(
+                "Failed to create SFTP jail {new_content}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        let _ = safe_command_unsandboxed("chown", &[])
+            .args(["root:root", &new_jail])
+            .output()
+            .await;
+        let _ = safe_command_unsandboxed("chmod", &[])
+            .args(["0755", &new_jail])
+            .output()
+            .await;
+    }
+
+    let _ = safe_command_unsandboxed("mkdir", &[])
+        .args(["-p", &new_content])
+        .output()
+        .await;
+
+    let new_unit_name = match mount_unit_name(&new_content).await {
+        Ok(u) => u,
+        Err(e) => {
+            let _ = safe_command_unsandboxed("mv", &[])
+                .args([&new_jail, &old_jail])
+                .output()
+                .await;
+            restore_detached_mount(&detach).await;
+            return Err(e);
+        }
+    };
+    let new_unit_path = format!("/etc/systemd/system/{new_unit_name}");
+    let unit = format!(
+        "[Unit]\n\
+         Description=DockPanel SFTP jail content mount: {new_domain}\n\
+         \n\
+         [Mount]\n\
+         What={target_site_dir}\n\
+         Where={new_content}\n\
+         Type=none\n\
+         Options=bind\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n"
+    );
+    if let Err(e) = std::fs::write(&new_unit_path, &unit) {
+        let _ = safe_command_unsandboxed("mv", &[])
+            .args([&new_jail, &old_jail])
+            .output()
+            .await;
+        restore_detached_mount(&detach).await;
+        return Err(format!("Failed writing SFTP mount unit {new_unit_path}: {e}"));
+    }
+
+    let _ = safe_command("systemctl")
+        .args(["daemon-reload"])
+        .output()
+        .await;
+    let out = safe_command("systemctl")
+        .args(["enable", "--now", &new_unit_name])
+        .output()
+        .await;
+    let mount_ok = match &out {
+        Ok(o) => o.status.success(),
+        Err(_) => false,
+    };
+    if !mount_ok {
+        let _ = std::fs::remove_file(&new_unit_path);
+        let _ = safe_command("systemctl")
+            .args(["daemon-reload"])
+            .output()
+            .await;
+        let _ = safe_command_unsandboxed("mv", &[])
+            .args([&new_jail, &old_jail])
+            .output()
+            .await;
+        restore_detached_mount(&detach).await;
+        return Err(format!(
+            "Failed to start SFTP mount unit {new_unit_name}: {}",
+            out.map(|o| String::from_utf8_lossy(&o.stderr).to_string())
+                .unwrap_or_else(|e| e.to_string())
+        ));
+    }
+
+    let username = sftp_username(detach.uid);
+    let usermod = safe_command_unsandboxed("usermod", &[])
+        .args(["-d", &new_jail, &username])
+        .output()
+        .await;
+    let usermod_ok = match &usermod {
+        Ok(o) => o.status.success(),
+        Err(_) => false,
+    };
+    if !usermod_ok {
+        let _ = safe_command("systemctl")
+            .args(["stop", &new_unit_name])
+            .output()
+            .await;
+        let _ = safe_command("systemctl")
+            .args(["disable", &new_unit_name])
+            .output()
+            .await;
+        let _ = std::fs::remove_file(&new_unit_path);
+        let _ = safe_command("systemctl")
+            .args(["daemon-reload"])
+            .output()
+            .await;
+        let _ = safe_command_unsandboxed("mv", &[])
+            .args([&new_jail, &old_jail])
+            .output()
+            .await;
+        restore_detached_mount(&detach).await;
+        return Err(format!(
+            "usermod -d {new_jail} {username} failed: {}",
+            usermod
+                .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
+                .unwrap_or_else(|e| e.to_string())
+        ));
+    }
+
+    if let Err(e) = std::fs::write(
+        owner_marker_path(detach.uid),
+        format!("Domain={new_domain}\n"),
+    ) {
+        let state = SftpMigrationState {
+            detach,
+            new_domain: new_domain.to_string(),
+            old_jail,
+            new_jail,
+            new_unit_name,
+            new_unit_path,
+        };
+        rollback_domain_move(&state).await;
+        return Err(format!(
+            "Failed updating SFTP owner marker for uid {}: {e}",
+            state.detach.uid
+        ));
+    }
+
+    tracing::info!(
+        "Migrated SFTP jail and mount unit for {} -> {} (uid={})",
+        detach.old_domain,
+        new_domain,
+        detach.uid
+    );
+    Ok(SftpMigrationState {
+        detach,
+        new_domain: new_domain.to_string(),
+        old_jail,
+        new_jail,
+        new_unit_name,
+        new_unit_path,
+    })
+}
+
+/// Reverse an SFTP jail, mount unit, user home, and owner-marker migration.
+pub async fn rollback_domain_move(state: &SftpMigrationState) {
+    if let Err(e) = std::fs::write(
+        owner_marker_path(state.detach.uid),
+        format!("Domain={}\n", state.detach.old_domain),
+    ) {
+        tracing::error!(
+            "Failed restoring SFTP owner marker for uid {}: {e}",
+            state.detach.uid
+        );
+    }
+
+    let username = sftp_username(state.detach.uid);
+    let _ = safe_command_unsandboxed("usermod", &[])
+        .args(["-d", &state.old_jail, &username])
+        .output()
+        .await;
+
+    let _ = safe_command("systemctl")
+        .args(["stop", &state.new_unit_name])
+        .output()
+        .await;
+    let _ = safe_command("systemctl")
+        .args(["disable", &state.new_unit_name])
+        .output()
+        .await;
+    let _ = std::fs::remove_file(&state.new_unit_path);
+    let _ = safe_command("systemctl")
+        .args(["daemon-reload"])
+        .output()
+        .await;
+
+    if std::path::Path::new(&state.new_jail).exists() {
+        let _ = safe_command_unsandboxed("mv", &[])
+            .args([&state.new_jail, &state.old_jail])
+            .output()
+            .await;
+    }
+
+    restore_detached_mount(&state.detach).await;
+}
+
 /// Set (or reset) `domain`'s SFTP password. Hashes in-process (glibc
 /// SHA-512-crypt via `sha-crypt`) rather than piping plaintext through
 /// `chpasswd`'s stdin — the shared `UnsandboxedCommand` primitive every

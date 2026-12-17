@@ -72,6 +72,7 @@ fn create_test_app_state() -> AppState {
         panel_update_state: dockpanel_api::services::panel_update::new_state_handle(),
         disk_usage_cache: Arc::new(Mutex::new(Default::default())),
         wp_detect_cache: Arc::new(Mutex::new(Default::default())),
+        rename_locks: Arc::new(Mutex::new(std::collections::HashSet::new())),
     }
 }
 

@@ -74,4 +74,6 @@ pub struct AppState {
     pub disk_usage_cache: Arc<Mutex<DiskUsageCache>>,
     /// 60s cache of `(server_id, lower_domain) -> is_wordpress` from `POST /wordpress/sites/batch`.
     pub wp_detect_cache: Arc<Mutex<WpDetectCache>>,
+    /// Exclusive per-site lock set preventing concurrent domain renames.
+    pub rename_locks: Arc<Mutex<HashSet<uuid::Uuid>>>,
 }
