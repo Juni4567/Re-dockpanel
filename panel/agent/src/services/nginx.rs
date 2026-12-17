@@ -920,6 +920,37 @@ fn is_safe_php_socket(socket: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c))
 }
 
+/// Resolve the nginx `root` directive path for a static or PHP site.
+///
+/// When `config_root` is unset or equals the default `/var/www` base, the
+/// standard layout `/var/www/{domain}/{sub}` is used (`pub` for PHP Magento,
+/// `public` otherwise). When a custom site directory (e.g. `/var/www/old.test`
+/// after a rename with `move_directory = false`) or full document root already
+/// ending in `/{sub}` is supplied, avoid appending `/{domain}` or duplicating
+/// `/{sub}`.
+pub fn resolve_nginx_document_root(
+    domain: &str,
+    runtime: &str,
+    config_root: Option<&str>,
+    php_preset: Option<&str>,
+) -> String {
+    let sub = if runtime == "php" && php_preset == Some("magento") {
+        "pub"
+    } else {
+        "public"
+    };
+    let clean = config_root
+        .map(|r| r.trim().trim_end_matches('/'))
+        .unwrap_or("");
+    if clean.is_empty() || clean == "/var/www" {
+        format!("/var/www/{domain}/{sub}")
+    } else if clean.ends_with(&format!("/{sub}")) {
+        clean.to_string()
+    } else {
+        format!("{clean}/{sub}")
+    }
+}
+
 /// Render the appropriate nginx config for a site.
 pub fn render_site_config(
     templates: &Tera,
@@ -961,6 +992,13 @@ pub fn render_site_config(
     };
     ctx.insert("counterpart", &counterpart);
     ctx.insert("root", config.root.as_deref().unwrap_or("/var/www"));
+    let document_root = resolve_nginx_document_root(
+        domain,
+        &config.runtime,
+        config.root.as_deref(),
+        config.php_preset.as_deref(),
+    );
+    ctx.insert("document_root", &document_root);
     ctx.insert("bind_ip", &detect_bind_ip());
     ctx.insert("runtime", &config.runtime);
 
@@ -1809,5 +1847,69 @@ mod tests {
         assert!(proxy.contains("modsecurity on;"));
         assert!(proxy.contains("gzip on;"));
         assert!(proxy.contains("proxy_pass http://127.0.0.1:3000;"));
+    }
+
+    #[test]
+    fn resolve_and_render_document_root_avoids_double_append() {
+        assert_eq!(
+            resolve_nginx_document_root("new.example.com", "php", None, Some("wordpress")),
+            "/var/www/new.example.com/public"
+        );
+        assert_eq!(
+            resolve_nginx_document_root("new.example.com", "php", Some("/var/www/"), None),
+            "/var/www/new.example.com/public"
+        );
+        assert_eq!(
+            resolve_nginx_document_root("new.example.com", "php", Some("/var/www/old.example.com"), Some("wordpress")),
+            "/var/www/old.example.com/public"
+        );
+        assert_eq!(
+            resolve_nginx_document_root("new.example.com", "php", Some("/var/www/old.example.com/public"), Some("wordpress")),
+            "/var/www/old.example.com/public"
+        );
+        assert_eq!(
+            resolve_nginx_document_root("new.example.com", "php", Some("/var/www/old.example.com"), Some("magento")),
+            "/var/www/old.example.com/pub"
+        );
+        assert_eq!(
+            resolve_nginx_document_root("new.example.com", "php", Some("/var/www/old.example.com/pub"), Some("magento")),
+            "/var/www/old.example.com/pub"
+        );
+        assert_eq!(
+            resolve_nginx_document_root("new.example.com", "static", Some("/var/www/old.example.com"), Some("magento")),
+            "/var/www/old.example.com/public"
+        );
+
+        let templates = init_templates();
+        let cfg = SiteConfig {
+            runtime: "php".to_string(),
+            root: Some("/var/www/old.example.com".to_string()),
+            proxy_port: None,
+            php_socket: Some("unix:/run/php/php8.3-fpm.sock".to_string()),
+            ssl: Some(false),
+            ssl_cert: None,
+            ssl_key: None,
+            rate_limit: None,
+            max_upload_mb: Some(64),
+            php_memory_mb: None,
+            php_max_workers: None,
+            custom_nginx: None,
+            php_preset: Some("wordpress".to_string()),
+            app_command: None,
+            fastcgi_cache: Some(false),
+            redis_cache: Some(false),
+            redis_db: None,
+            waf_enabled: Some(false),
+            waf_mode: None,
+            csp_policy: None,
+            permissions_policy: None,
+            bot_protection: Some("off".to_string()),
+            pool_user: None,
+            pool_group: None,
+        };
+        let rendered = render_site_config(&templates, "new.example.com", &cfg).unwrap();
+        assert!(rendered.contains("root /var/www/old.example.com/public;"));
+        assert!(!rendered.contains("old.example.com/new.example.com"));
+        assert!(!rendered.contains("old.example.com/public/public"));
     }
 }

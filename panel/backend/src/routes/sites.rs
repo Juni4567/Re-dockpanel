@@ -520,11 +520,13 @@ pub async fn metrics_overview(
     for (id, domain, root_path) in sites {
         let clean_domain = domain.trim();
         let server_location = if let Some(ref rp) = root_path {
-            let trimmed = rp.trim_matches('/');
-            if trimmed.is_empty() {
+            let trimmed = rp.trim();
+            if trimmed.is_empty() || trimmed.trim_end_matches('/') == "/var/www" {
                 format!("/var/www/{clean_domain}/public")
+            } else if trimmed.starts_with('/') {
+                trimmed.trim_end_matches('/').to_string()
             } else {
-                format!("/var/www/{clean_domain}/{trimmed}")
+                format!("/var/www/{clean_domain}/{}", trimmed.trim_matches('/'))
             }
         } else {
             format!("/var/www/{clean_domain}/public")
@@ -4580,8 +4582,86 @@ struct CronCommandRow {
     command: String,
 }
 
+/// Normalize an optional site `root_path`, treating whitespace-only strings and
+/// the default `/var/www` base (with or without trailing slashes) as `None`.
+fn normalize_site_root_path(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "/var/www" {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Resolve the site directory to persist and pass to the agent during a rename.
+///
+/// When a standard site (`root_path = None`) keeps its directory in place
+/// (`move_directory = false`), pin it to `/var/www/{old_domain}` (the site
+/// directory, not `/public`) so the agent renders `root` without double-appending
+/// `/{new_domain}` and can still find `wp-config.php` / `.env` at either the
+/// site root or `public/` (and `pub/` for Magento).
+fn resolve_rename_root_path(
+    existing_root: Option<&str>,
+    old_domain: &str,
+    move_directory: bool,
+) -> Option<String> {
+    let default_old_dir = format!("/var/www/{old_domain}");
+    match normalize_site_root_path(existing_root) {
+        Some(custom) => {
+            if move_directory
+                && (custom == default_old_dir
+                    || custom == format!("{default_old_dir}/public")
+                    || custom == format!("{default_old_dir}/pub"))
+            {
+                None
+            } else {
+                Some(custom)
+            }
+        }
+        None if !move_directory => Some(default_old_dir),
+        None => None,
+    }
+}
+
+fn apply_root_to_nginx_body(body: &mut serde_json::Value, root: Option<&str>) {
+    if let Some(r) = root {
+        body["root"] = serde_json::json!(r);
+    } else if let Some(obj) = body.as_object_mut() {
+        obj.remove("root");
+    }
+}
+
+fn build_rename_rollback_payload(
+    site: &crate::models::Site,
+    old_domain: &str,
+    move_directory: bool,
+    rewrite_urls: bool,
+) -> serde_json::Value {
+    let rollback_root =
+        resolve_rename_root_path(site.root_path.as_deref(), old_domain, move_directory);
+    let mut rollback_config = build_nginx_body(site);
+    apply_root_to_nginx_body(&mut rollback_config, rollback_root.as_deref());
+    serde_json::json!({
+        "new_domain": old_domain,
+        "move_directory": move_directory,
+        "root_path": rollback_root,
+        "site_config": rollback_config,
+        "add_old_domain_redirect": false,
+        "rewrite_urls": rewrite_urls,
+    })
+}
+
 fn merge_agent_rename_feedback(
     agent_res: &serde_json::Value,
+    steps: &mut Vec<RenameStepRecord>,
+    warnings: &mut Vec<String>,
+) {
+    merge_agent_rename_feedback_with_prefix(agent_res, None, steps, warnings);
+}
+
+fn merge_agent_rename_feedback_with_prefix(
+    agent_res: &serde_json::Value,
+    step_prefix: Option<&str>,
     steps: &mut Vec<RenameStepRecord>,
     warnings: &mut Vec<String>,
 ) {
@@ -4596,7 +4676,13 @@ fn merge_agent_rename_feedback(
                     .get("detail")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                push_step(steps, step_name, status, detail);
+                match step_prefix {
+                    Some(prefix) => {
+                        let prefixed = format!("{prefix}{step_name}");
+                        push_step(steps, &prefixed, status, detail);
+                    }
+                    None => push_step(steps, step_name, status, detail),
+                }
             }
         }
     }
@@ -4670,10 +4756,7 @@ pub async fn rename_domain(
         return Err(err(StatusCode::BAD_REQUEST, "New domain is the same as current domain"));
     }
 
-    let is_custom_root = site
-        .root_path
-        .as_deref()
-        .is_some_and(|r| !r.trim().is_empty());
+    let is_custom_root = normalize_site_root_path(site.root_path.as_deref()).is_some();
     let create_backup = body
         .get("create_backup")
         .and_then(|v| v.as_bool())
@@ -4775,12 +4858,10 @@ pub async fn rename_domain(
             Some(format!("/etc/dockpanel/ssl/{new_domain}/fullchain.pem"));
         preview_site.ssl_key_path = Some(format!("/etc/dockpanel/ssl/{new_domain}/privkey.pem"));
     }
+    let effective_root =
+        resolve_rename_root_path(site.root_path.as_deref(), &old_domain, move_directory);
     let mut site_config = build_nginx_body(&preview_site);
-    if let Some(ref root) = site.root_path {
-        site_config["root"] = serde_json::json!(root);
-    } else if !move_directory {
-        site_config["root"] = serde_json::json!(format!("/var/www/{old_domain}/public"));
-    }
+    apply_root_to_nginx_body(&mut site_config, effective_root.as_deref());
 
     if add_old_domain_redirect && !site.enabled {
         warnings.push(
@@ -4795,6 +4876,7 @@ pub async fn rename_domain(
             Some(serde_json::json!({
                 "new_domain": new_domain,
                 "move_directory": move_directory,
+                "root_path": effective_root,
                 "site_config": site_config,
                 "add_old_domain_redirect": add_old_domain_redirect && site.enabled,
                 "rewrite_urls": rewrite_urls,
@@ -4806,14 +4888,7 @@ pub async fn rename_domain(
 
     merge_agent_rename_feedback(&agent_res, &mut steps, &mut warnings);
 
-    let mut new_root_path = site.root_path.clone();
-    if !move_directory
-        && new_root_path
-            .as_deref()
-            .is_none_or(|r| r.trim().is_empty())
-    {
-        new_root_path = Some(format!("/var/www/{old_domain}/public"));
-    }
+    let new_root_path = effective_root;
 
     // Update site record.
     //
@@ -4856,33 +4931,39 @@ pub async fn rename_domain(
         tracing::error!(
             "Rename {old_domain} -> {new_domain}: DB update failed ({db_err}); attempting agent rollback"
         );
-        let mut rollback_config = build_nginx_body(&site);
-        if let Some(ref root) = site.root_path {
-            rollback_config["root"] = serde_json::json!(root);
-        }
+        let rollback_payload =
+            build_rename_rollback_payload(&site, &old_domain, move_directory, rewrite_urls);
         let rb_res = agent
             .post_long(
                 &format!("/nginx/sites/{new_domain}/rename"),
-                Some(serde_json::json!({
-                    "new_domain": old_domain,
-                    "move_directory": move_directory,
-                    "site_config": rollback_config,
-                    "add_old_domain_redirect": false,
-                    "rewrite_urls": rewrite_urls,
-                })),
+                Some(rollback_payload),
                 240,
             )
             .await;
         let (rolled_back, rollback_error) = match rb_res {
-            Ok(_) => {
+            Ok(rb_body) => {
                 push_step(
                     &mut steps,
                     "rollback",
                     "done",
                     format!("Rolled back server artifacts from {new_domain} to {old_domain}"),
                 );
+                let steps_before_rb = steps.len();
+                merge_agent_rename_feedback_with_prefix(
+                    &rb_body,
+                    Some("rollback_"),
+                    &mut steps,
+                    &mut warnings,
+                );
                 if rewrite_urls {
-                    let url_warn = "Database commit failed; URL rewrites were reversed — verify WordPress/app URLs if mixed strings existed.";
+                    let rb_rewrite_warned = steps[steps_before_rb..].iter().any(|s| {
+                        s.step.starts_with("rollback_rewrite_") && s.status != "done"
+                    });
+                    let url_warn = if rb_rewrite_warned {
+                        "Database commit failed; URL rewrite reversal reported warnings — verify WordPress/app URLs."
+                    } else {
+                        "Database commit failed; URL rewrites were reversed — verify WordPress/app URLs if mixed strings existed."
+                    };
                     warnings.push(url_warn.to_string());
                     push_step(&mut steps, "rollback_urls", "warn", url_warn);
                 }
@@ -5022,7 +5103,7 @@ pub async fn rename_domain(
         .await
         .ok();
 
-    if rewrite_urls {
+    if rewrite_urls && move_directory {
         let old_root = format!("/var/www/{old_domain}");
         let new_root = format!("/var/www/{new_domain}");
         let cron_rows: Vec<CronCommandRow> =
@@ -5193,10 +5274,7 @@ pub async fn rename_domain_preflight(
         .trim()
         .to_string();
     let mut normalized_domain = domain_claim::normalise(&requested);
-    let is_custom_root = site
-        .root_path
-        .as_deref()
-        .is_some_and(|r| !r.trim().is_empty());
+    let is_custom_root = normalize_site_root_path(site.root_path.as_deref()).is_some();
     let default_move_directory = !is_custom_root;
     let move_directory = body
         .get("move_directory")
@@ -5366,7 +5444,7 @@ pub async fn rename_domain_preflight(
                 Some(serde_json::json!({
                     "new_domain": normalized_domain,
                     "move_directory": move_directory,
-                    "root_path": site.root_path,
+                    "root_path": normalize_site_root_path(site.root_path.as_deref()),
                 })),
             )
             .await
@@ -6191,6 +6269,9 @@ pub(crate) fn build_nginx_body(site: &crate::models::Site) -> serde_json::Value 
         "permissions_policy": site.permissions_policy,
         "bot_protection": site.bot_protection,
     });
+    if let Some(root) = normalize_site_root_path(site.root_path.as_deref()) {
+        body["root"] = serde_json::json!(root);
+    }
     if let Some(ref preset) = site.php_preset {
         body["php_preset"] = serde_json::json!(preset);
     }
@@ -7337,5 +7418,142 @@ mod tests {
             parse_agent_preflight_impacts(None),
             AgentPreflightImpacts::default()
         );
+    }
+
+    #[test]
+    fn test_rename_root_path_and_rollback_payload() {
+        assert_eq!(normalize_site_root_path(None), None);
+        assert_eq!(normalize_site_root_path(Some("   ")), None);
+        assert_eq!(normalize_site_root_path(Some("/var/www")), None);
+        assert_eq!(normalize_site_root_path(Some("/var/www/")), None);
+        assert_eq!(
+            normalize_site_root_path(Some("/var/www/old.example.com/")),
+            Some("/var/www/old.example.com".to_string())
+        );
+
+        // Standard site keeping directory in place pins to site dir (not /public).
+        assert_eq!(
+            resolve_rename_root_path(None, "old.example.com", false),
+            Some("/var/www/old.example.com".to_string())
+        );
+        assert_eq!(
+            resolve_rename_root_path(Some("/var/www/"), "old.example.com", false),
+            Some("/var/www/old.example.com".to_string())
+        );
+        // Moving a standard site (or one pinned to its own old dir) clears root_path.
+        assert_eq!(resolve_rename_root_path(None, "old.example.com", true), None);
+        assert_eq!(
+            resolve_rename_root_path(Some("/var/www/old.example.com"), "old.example.com", true),
+            None
+        );
+        assert_eq!(
+            resolve_rename_root_path(
+                Some("/var/www/old.example.com/public"),
+                "old.example.com",
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_rename_root_path(
+                Some("/var/www/old.example.com/pub"),
+                "old.example.com",
+                true
+            ),
+            None
+        );
+        // Distinct custom root stays pinned.
+        assert_eq!(
+            resolve_rename_root_path(Some("/var/www/shared"), "old.example.com", false),
+            Some("/var/www/shared".to_string())
+        );
+        assert_eq!(
+            resolve_rename_root_path(Some("/var/www/shared"), "old.example.com", true),
+            Some("/var/www/shared".to_string())
+        );
+
+        let now = chrono::Utc::now();
+        let mut site = Site {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            server_id: None,
+            domain: "old.example.com".to_string(),
+            runtime: "php".to_string(),
+            status: "active".to_string(),
+            proxy_port: None,
+            php_version: Some("8.4".to_string()),
+            root_path: None,
+            ssl_enabled: false,
+            ssl_cert_path: None,
+            ssl_key_path: None,
+            ssl_expiry: None,
+            ssl_profile: None,
+            ssl_renewal_at: None,
+            ssl_renewal_checked_at: None,
+            ssl_challenge: None,
+            ssl_cert_subject: None,
+            ssl_wildcard: None,
+            ssl_dns_zone_id: None,
+            rate_limit: None,
+            max_upload_mb: 64,
+            php_memory_mb: 256,
+            php_max_workers: 5,
+            custom_nginx: None,
+            php_preset: Some("wordpress".to_string()),
+            app_command: None,
+            parent_site_id: None,
+            synced_at: None,
+            enabled: true,
+            fastcgi_cache: false,
+            redis_cache: false,
+            redis_db: 0,
+            waf_enabled: false,
+            waf_mode: "detection".to_string(),
+            csp_policy: None,
+            permissions_policy: None,
+            bot_protection: "off".to_string(),
+            bandwidth_quota_mb: None,
+            bandwidth_suspended_at: None,
+            sftp_enabled: false,
+            sftp_uid: None,
+            sftp_gid: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        // build_nginx_body omits root for default sites and emits it for custom roots.
+        assert!(build_nginx_body(&site).get("root").is_none());
+        site.root_path = Some("/var/www/pinned".to_string());
+        assert_eq!(build_nginx_body(&site)["root"], "/var/www/pinned");
+        site.root_path = None;
+
+        // Rollback payload with move_directory=false and root_path=None preserves /var/www/old.example.com.
+        let rb = build_rename_rollback_payload(&site, "old.example.com", false, true);
+        assert_eq!(rb["new_domain"], "old.example.com");
+        assert_eq!(rb["move_directory"], false);
+        assert_eq!(rb["root_path"], "/var/www/old.example.com");
+        assert_eq!(rb["site_config"]["root"], "/var/www/old.example.com");
+        assert_eq!(rb["rewrite_urls"], true);
+        assert_eq!(rb["add_old_domain_redirect"], false);
+
+        // Rollback payload with move_directory=true leaves root_path null and omits site_config.root.
+        let rb_move = build_rename_rollback_payload(&site, "old.example.com", true, false);
+        assert!(rb_move["root_path"].is_null());
+        assert!(rb_move["site_config"].get("root").is_none());
+
+        // Prefixed feedback merging surfaces agent rollback warnings and deduplicates them.
+        let mut steps = Vec::new();
+        let mut warnings = vec!["existing".to_string()];
+        let rb_body = serde_json::json!({
+            "steps": [
+                { "step": "rewrite_wp_config", "status": "warn", "detail": "read-only" }
+            ],
+            "warnings": ["existing", "Could not revert wp-config.php"]
+        });
+        merge_agent_rename_feedback_with_prefix(&rb_body, Some("rollback_"), &mut steps, &mut warnings);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].step, "rollback_rewrite_wp_config");
+        assert_eq!(steps[0].status, "warn");
+        assert_eq!(warnings, vec!["existing", "Could not revert wp-config.php"]);
     }
 }

@@ -941,7 +941,7 @@ fn validate_rename_root_path(raw: Option<&str>) -> Result<Option<String>, String
         return Ok(None);
     };
     let trimmed = val.trim();
-    if trimmed.is_empty() || trimmed == "/var/www" {
+    if trimmed.is_empty() {
         return Ok(None);
     }
     if trimmed.contains("..")
@@ -954,6 +954,9 @@ fn validate_rename_root_path(raw: Option<&str>) -> Result<Option<String>, String
     let clean = trimmed.trim_end_matches('/');
     if clean.is_empty() {
         return Err("Invalid custom root_path".to_string());
+    }
+    if clean == "/var/www" {
+        return Ok(None);
     }
     Ok(Some(clean.to_string()))
 }
@@ -3767,6 +3770,7 @@ mod traffic_delta_tests {
         assert_eq!(validate_rename_root_path(None), Ok(None));
         assert_eq!(validate_rename_root_path(Some("   ")), Ok(None));
         assert_eq!(validate_rename_root_path(Some("/var/www")), Ok(None));
+        assert_eq!(validate_rename_root_path(Some("/var/www/")), Ok(None));
         assert_eq!(
             validate_rename_root_path(Some("/var/www/custom-site/public/")),
             Ok(Some("/var/www/custom-site/public".to_string()))
