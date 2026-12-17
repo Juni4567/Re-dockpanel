@@ -115,4 +115,42 @@ describe("layout & header consistency", () => {
       );
     }
   });
+
+  it("migrates all Apps.tsx modals to the shared Modal primitive (zero hand-rolled fixed inset-0 overlays)", () => {
+    const appsSrc = readSource("../pages/Apps.tsx");
+    expect(appsSrc).toContain('import Modal from "../components/Modal"');
+    expect(appsSrc).not.toMatch(/\bfixed\s+inset-0\b/);
+    const modalCount = (appsSrc.match(/<Modal\b/g) ?? []).length;
+    expect(modalCount).toBeGreaterThanOrEqual(11);
+  });
+
+  it("imports and renders MetricInfoTip across all 10 operational and site-workspace pages", () => {
+    for (const page of [
+      "WordPress",
+      "Databases",
+      "Security",
+      "Dns",
+      "Logs",
+      "Files",
+      "Backups",
+      "Deploy",
+      "Crons",
+      "Updates",
+    ]) {
+      const src = readSource(`../pages/${page}.tsx`);
+      expect(src, `${page}.tsx should import MetricInfoTip`).toMatch(/import\s*\{[^}]*\bMetricInfoTip\b[^}]*\}\s*from\s*["']\.\.\/components\/FieldHelp["']/);
+      expect(src, `${page}.tsx should render <MetricInfoTip`).toMatch(/<MetricInfoTip\b/);
+      expect(src, `${page}.tsx must not nest MetricInfoTip inside <button> or <a>`).not.toMatch(
+        /<(?:button|a)\b[^>]*>(?:(?!<\/(?:button|a)>)[\s\S])*?<MetricInfoTip\b/
+      );
+    }
+  });
+
+  it("surfaces initial load failures in Updates.tsx with an inline error banner and Retry button", () => {
+    const updatesSrc = readSource("../pages/Updates.tsx");
+    expect(updatesSrc).not.toMatch(/Promise\.all\([\s\S]{0,400}\/system\/updates\/count[\s\S]{0,400}\.catch\(\(\)\s*=>\s*\{\s*\}\)/);
+    expect(updatesSrc).toMatch(/catch\s*\([^)]*\)\s*\{[\s\S]{0,200}setError\(/);
+    expect(updatesSrc).toContain("Failed to load updates");
+    expect(updatesSrc).toMatch(/<button[\s\S]*?>[\s\S]*?Retry[\s\S]*?<\/button>/);
+  });
 });

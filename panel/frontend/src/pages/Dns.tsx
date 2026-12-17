@@ -3,6 +3,7 @@ import { useActionFeedback } from "../hooks/useActionFeedback";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
+import { MetricInfoTip } from "../components/FieldHelp";
 
 interface DnsZone {
   id: string;
@@ -593,7 +594,17 @@ export default function Dns() {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-header-title">DNS Management</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="page-header-title">DNS Management</h1>
+            <MetricInfoTip
+              label="DNS Zone Providers"
+              description="Manage authoritative DNS zones backed either by the Cloudflare API or a self-hosted PowerDNS server configured in Settings."
+              items={[
+                "CF zones sync records with Cloudflare and expose optional proxy status and DNSSEC indicators.",
+                "PDNS zones manage records directly via your configured PowerDNS API endpoint.",
+              ]}
+            />
+          </div>
           <p className="page-header-subtitle">Manage DNS records via Cloudflare or PowerDNS</p>
         </div>
         <div className="flex items-center gap-2">
@@ -841,7 +852,16 @@ export default function Dns() {
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-dark-200">{records.length} record{records.length !== 1 ? "s" : ""}</p>
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      <p className="text-xs text-dark-200">{records.length} record{records.length !== 1 ? "s" : ""}</p>
+                      <MetricInfoTip
+                        label="Zone Records & Verification"
+                        description="Record edits apply immediately against the zone provider. Use Health Check to verify live resolution and DNSSEC state."
+                        items={[
+                          "Supports zone import/export, common record templates, and a per-zone changelog.",
+                        ]}
+                      />
+                    </div>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <button

@@ -9,6 +9,7 @@ import { isDesktopApp, deriveDbNameFromDomain, openExternalUrl } from "../utils/
 import ConfirmDialog from "../components/ConfirmDialog";
 import Modal from "../components/Modal";
 import ProvisionLog from "../components/ProvisionLog";
+import { MetricInfoTip } from "../components/FieldHelp";
 import { showGlobalNotification } from "../context/NotificationContext";
 
 const DatabaseMaintenanceTab = lazy(() => import("../components/DatabaseMaintenanceTab"));
@@ -2948,7 +2949,28 @@ export default function Databases() {
     <div className="animate-fade-up">
       <div className="page-header">
         <div>
-          <h1 className="page-header-title">Databases</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="page-header-title">Databases</h1>
+            <MetricInfoTip
+              label="Database Provisioning & Browser"
+              description={
+                desktop
+                  ? "Create and inspect local SQLite, portable MariaDB, or local PostgreSQL databases with an inline SQL browser, schema viewer, and import/export."
+                  : "Provision MariaDB 11 or PostgreSQL 16 databases attached to a site or stack, with credentials, SQL browser, and import/export."
+              }
+              items={
+                desktop
+                  ? [
+                      "SQLite runs zero-config locally; portable MariaDB can be installed and started on this page.",
+                      "Click any database name to browse tables, run SQL queries, and manage cleanup.",
+                    ]
+                  : [
+                      "Attach a database to a Site or Stack so containers reach it by database name on the internal network.",
+                      "Use Cleanup & Optimize to inspect storage usage and run maintenance tasks.",
+                    ]
+              }
+            />
+          </div>
           <p className="page-header-subtitle">Create and manage your databases</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">

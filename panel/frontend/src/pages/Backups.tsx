@@ -7,6 +7,7 @@ import { formatSize, formatDate } from "../utils/format";
 import { isDesktopApp } from "../utils/desktop";
 import ProvisionLog from "../components/ProvisionLog";
 import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
+import { MetricInfoTip } from "../components/FieldHelp";
 import { useWordPressDetected } from "../hooks/useWordPressDetected";
 import type { SiteSummary as Site } from "../types/site";
 
@@ -293,7 +294,17 @@ export default function Backups() {
       {/* Section Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-dark-700">
         <div>
-          <h2 className="text-base font-semibold text-dark-50 tracking-tight">Backups</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-base font-semibold text-dark-50 tracking-tight">Backups</h2>
+            <MetricInfoTip
+              label="Archive Scope & Restore"
+              description="On-demand archives bundle this site's files and attached databases when present; the Contains column reports what each archive actually holds."
+              items={[
+                "Archives created before database bundling (or sites without attached databases) show Files or Files only.",
+                "Restoring unpacks the archive over the live site and recreates databases included in that archive.",
+              ]}
+            />
+          </div>
           <p className="text-sm text-dark-200 mt-1 font-mono">{site?.domain}</p>
           {/* What an archive holds differs per archive: anything made before
               v2.34.0 is files only. Stating the general rule here and the actual
@@ -373,10 +384,14 @@ export default function Backups() {
       {desktop && (
         <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mb-6">
           <div className="px-5 py-3 border-b border-dark-600 flex flex-wrap items-center justify-between gap-3">
-            <div>
+            <div className="flex items-center gap-1.5">
               <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
                 Scheduled Backups
               </h3>
+              <MetricInfoTip
+                label="Desktop Backup Schedule"
+                description="Runs automatic local backups daily or weekly while DockPanel Desktop is active, applying your global retention count and optional S3/R2 auto-upload."
+              />
             </div>
             <Link
               to="/settings?tab=general"
@@ -452,7 +467,13 @@ export default function Backups() {
       {!desktop && (
       <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-hidden mb-6">
         <div className="px-5 py-3 border-b border-dark-600 flex items-center justify-between">
-          <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Scheduled Backup</h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Scheduled Backup</h3>
+            <MetricInfoTip
+              label="Automated Backup Policy"
+              description="Runs recurring site backups on a cron schedule to your selected backup destination and prunes older snapshots past the retention limit."
+            />
+          </div>
           {!showScheduleForm && (
             <button
               onClick={() => setShowScheduleForm(true)}

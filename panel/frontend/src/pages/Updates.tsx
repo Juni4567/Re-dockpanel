@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useActionFeedback } from "../hooks/useActionFeedback";
 import { api, withDesktopToken } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
+import { MetricInfoTip } from "../components/FieldHelp";
 
 interface PackageUpdate {
   name: string;
@@ -47,6 +48,7 @@ export default function Updates() {
   const [aptOutput, setAptOutput] = useState<string[] | null>(null);
   const [updateDone, setUpdateDone] = useState<"success" | "error" | null>(null);
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [confirmReboot, setConfirmReboot] = useState(false);
   const [confirmApply, setConfirmApply] = useState(false);
   const termRef = useRef<HTMLDivElement>(null);
@@ -60,27 +62,39 @@ export default function Updates() {
     };
   }, []);
 
+  const loadUpdates = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [countData, listData] = await Promise.all([
+        api.get<{ count: number; security: number; reboot_required: boolean }>(
+          "/system/updates/count",
+          signal ? { signal } : undefined
+        ),
+        api.get<PackageUpdate[]>(
+          "/system/updates",
+          signal ? { signal } : undefined
+        ),
+      ]);
+      if (signal?.aborted) return;
+      setRebootRequired(countData.reboot_required);
+      setPackages(Array.isArray(listData) ? listData : []);
+      setChecked(true);
+      setLastChecked(new Date());
+    } catch (e) {
+      if (signal?.aborted) return;
+      setError(e instanceof Error ? e.message : "Failed to load updates");
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
   // Auto-load updates on mount
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    Promise.all([
-      api.get<{ count: number; security: number; reboot_required: boolean }>("/system/updates/count", { signal: controller.signal }),
-      api.get<PackageUpdate[]>("/system/updates", { signal: controller.signal }),
-    ])
-      .then(([countData, listData]) => {
-        if (controller.signal.aborted) return;
-        setRebootRequired(countData.reboot_required);
-        setPackages(Array.isArray(listData) ? listData : []);
-        setChecked(true);
-        setLastChecked(new Date());
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
+    void loadUpdates(controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [loadUpdates]);
 
   // Auto-scroll terminal to bottom
   useEffect(() => {
@@ -91,6 +105,7 @@ export default function Updates() {
 
   const checkUpdates = async () => {
     setLoading(true);
+    setError(null);
     setMessage({ text: "", type: "" });
     try {
       const data = await api.get<PackageUpdate[]>("/system/updates");
@@ -282,9 +297,19 @@ export default function Updates() {
     <div>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
         <div>
-          <p className="text-xs text-dark-300 font-mono">
-            Manage system package updates
-          </p>
+          <div className="flex items-center gap-1.5">
+            <p className="text-xs text-dark-300 font-mono">
+              Manage system package updates
+            </p>
+            <MetricInfoTip
+              label="OS Package Updates"
+              description="Lists pending host operating system package upgrades and streams live apt output when updating all or selected packages."
+              items={[
+                "Select specific packages to upgrade only those, or leave none selected to upgrade all available packages.",
+                "If the live output stream disconnects during an upgrade, the update job continues running on the server.",
+              ]}
+            />
+          </div>
           {lastChecked && !loading && (
             <p className="text-[10px] text-dark-400 font-mono mt-1">
               Last checked: {lastChecked.toLocaleTimeString()}
@@ -386,6 +411,23 @@ export default function Updates() {
         />
       )}
 
+      {error && (
+        <div
+          role="alert"
+          className="mb-4 px-4 py-3 rounded-lg text-sm border bg-danger-500/10 text-danger-400 border-danger-500/20 flex items-center justify-between gap-3"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadUpdates()}
+            disabled={loading}
+            className="px-3 py-1.5 rounded-md bg-danger-500/15 hover:bg-danger-500/25 border border-danger-500/30 text-danger-300 text-xs font-medium shrink-0 disabled:opacity-50 transition-colors"
+          >
+            {loading ? "Retrying..." : "Retry"}
+          </button>
+        </div>
+      )}
+
       {message.text && (
         <div
           className={`mb-4 px-4 py-3 rounded-lg text-sm border ${
@@ -485,7 +527,16 @@ export default function Updates() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" />
                 </svg>
               </div>
-              <p className="text-xs font-medium text-dark-300 uppercase font-mono tracking-wider">Security</p>
+              <div className="flex items-center gap-1.5">
+                <p className="text-xs font-medium text-dark-300 uppercase font-mono tracking-wider">Security</p>
+                <MetricInfoTip
+                  label="Security Patches"
+                  description="Count of pending package upgrades flagged as security updates by the host package manager."
+                  items={[
+                    "A Reboot Required banner appears when kernel, systemd, or core library upgrades need a host restart.",
+                  ]}
+                />
+              </div>
             </div>
             <p className={`text-3xl font-bold mt-2 ${securityCount > 0 ? "text-danger-400" : "text-rust-400"}`}>
               {securityCount}
@@ -576,7 +627,7 @@ export default function Updates() {
             </tbody>
           </table>
         </div>
-      ) : !checked ? (
+      ) : !checked && !error ? (
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-12 text-center">
           <svg className="w-12 h-12 text-dark-300 mx-auto mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />

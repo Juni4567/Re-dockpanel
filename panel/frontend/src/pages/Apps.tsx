@@ -3,6 +3,7 @@ import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useState, useEffect, useRef, useCallback, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
+import Modal from "../components/Modal";
 import { PrereqList, usePrereqs } from "../components/Prerequisite";
 import { FieldHelp } from "../components/FieldHelp";
 import { timeAgo } from "../utils/format";
@@ -495,6 +496,7 @@ export default function Apps() {
   const [shellInfo, setShellInfo] = useState<{ has_bash: boolean; has_sh: boolean } | null>(null);
   const [shellInfoLoading, setShellInfoLoading] = useState(false);
   const shellOutputRef = useRef<HTMLDivElement>(null);
+  const shellInputRef = useRef<HTMLInputElement>(null);
 
   // Volume browser state
   const [volumeTarget, setVolumeTarget] = useState<string | null>(null);
@@ -2138,122 +2140,114 @@ volumes:
           )}
 
           {/* Logs modal */}
-          {logsTarget && (() => {
-            const filtered = logSearch
-              ? logLines.filter(l => l.toLowerCase().includes(logSearch.toLowerCase()))
-              : logLines;
+          {(() => {
+            const filtered = logsTarget
+              ? logSearch
+                ? logLines.filter(l => l.toLowerCase().includes(logSearch.toLowerCase()))
+                : logLines
+              : [];
             return (
-              <div
-                className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 dp-modal-overlay"
-                role="dialog"
-                aria-labelledby="logs-dialog-title"
-                onKeyDown={(e) => { if (e.key === "Escape") closeLogs(); }}
-              >
-                <div className="bg-dark-800 rounded-lg shadow-xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden border border-dark-500 dp-modal">
-                  {/* Header */}
-                  <div className="flex items-center justify-between px-5 py-3 border-b border-dark-600">
-                    <div className="flex items-center gap-3">
-                      <svg className="w-4 h-4 text-dark-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                      <h3 id="logs-dialog-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
-                        {apps.find(a => a.container_id === logsTarget)?.name}
-                      </h3>
-                      {logAutoRefresh && (
-                        <span className="flex items-center gap-1 text-[10px] text-rust-400">
-                          <span className="w-1.5 h-1.5 rounded-full bg-rust-400 animate-pulse" />
-                          Live
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] text-dark-300">{filtered.length} lines</span>
-                      <button type="button" aria-label="Close container logs" onClick={closeLogs} className="text-dark-300 hover:text-dark-50 p-1">
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Toolbar */}
-                  <div className="flex items-center gap-2 px-5 py-2 border-b border-dark-600 bg-dark-900/50">
-                    <div className="relative flex-1 max-w-xs">
-                      <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-dark-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="11" cy="11" r="8" /><path d="M21 21l-4.35-4.35" /></svg>
-                      <input
-                        type="text"
-                        value={logSearch}
-                        onChange={(e) => setLogSearch(e.target.value)}
-                        placeholder="Filter logs..."
-                        className="w-full pl-8 pr-3 py-1.5 bg-dark-800 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-1 focus:ring-accent-500 focus:border-accent-500"
-                      />
-                    </div>
-                    <button
-                      onClick={() => setLogAutoRefresh(!logAutoRefresh)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
-                        logAutoRefresh ? "bg-rust-500/15 text-rust-400" : "bg-dark-700 text-dark-200 hover:bg-dark-600"
-                      }`}
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-                      Auto
-                    </button>
-                    <button
-                      onClick={() => setLogAutoScroll(!logAutoScroll)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
-                        logAutoScroll ? "bg-accent-500/15 text-accent-400" : "bg-dark-700 text-dark-200 hover:bg-dark-600"
-                      }`}
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 14l-7 7m0 0l-7-7m7 7V3" /></svg>
-                      Scroll
-                    </button>
-                    <button
-                      onClick={() => logsTarget && fetchLogs(logsTarget)}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-dark-700 text-dark-200 hover:bg-dark-600"
-                    >
-                      Refresh
-                    </button>
-                    <button
-                      onClick={downloadLogs}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-dark-700 text-dark-200 hover:bg-dark-600 flex items-center gap-1.5"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-                      Save
-                    </button>
-                  </div>
-
-                  {/* Log content */}
-                  <div className="flex-1 overflow-y-auto p-4 bg-dark-950 font-mono text-xs min-h-0">
-                    {logLines.length === 0 ? (
-                      <div className="flex items-center justify-center h-32 text-dark-300">
-                        <svg className="w-5 h-5 animate-spin mr-2" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
-                        Loading logs...
-                      </div>
-                    ) : filtered.length === 0 ? (
-                      <div className="flex items-center justify-center h-32 text-dark-300">
-                        No matching log lines
-                      </div>
-                    ) : (
-                      filtered.map((line, i) => {
-                        const ll = line.toLowerCase();
-                        const lvl = ll.includes("error") || ll.includes("fatal") || ll.includes("panic")
-                          ? "text-danger-400"
-                          : ll.includes("warn")
-                          ? "text-warn-400"
-                          : ll.includes("info")
-                          ? "text-accent-400"
-                          : "text-dark-200";
-                        return (
-                          <div key={i} className={`py-0.5 whitespace-pre-wrap break-all leading-relaxed ${lvl}`}>
-                            <span className="select-none text-dark-300 mr-3 inline-block w-8 text-right">{i + 1}</span>
-                            {logSearch ? (() => {
-                              const idx = line.toLowerCase().indexOf(logSearch.toLowerCase());
-                              if (idx === -1) return line;
-                              return <>{line.slice(0, idx)}<mark className="bg-warn-500/30 text-warn-400 rounded px-0.5">{line.slice(idx, idx + logSearch.length)}</mark>{line.slice(idx + logSearch.length)}</>;
-                            })() : line}
-                          </div>
-                        );
-                      })
+              <Modal
+                isOpen={Boolean(logsTarget)}
+                onClose={closeLogs}
+                titleId="logs-dialog-title"
+                size="5xl"
+                title={
+                  <span className="flex items-center gap-2.5 font-mono text-sm">
+                    <svg className="w-4 h-4 text-dark-200 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                    <span className="truncate">{apps.find(a => a.container_id === logsTarget)?.name || "Container Logs"}</span>
+                    {logAutoRefresh && (
+                      <span className="flex items-center gap-1 text-[10px] text-rust-400 font-sans font-normal">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rust-400 animate-pulse" />
+                        Live
+                      </span>
                     )}
-                    <div ref={logEndRef} />
+                  </span>
+                }
+                subtitle={`${filtered.length} lines`}
+                bodyClassName="p-0 flex flex-col min-h-0"
+              >
+                {/* Toolbar */}
+                <div className="flex items-center gap-2 px-5 py-2 border-b border-dark-600 bg-dark-900/50 shrink-0">
+                  <div className="relative flex-1 max-w-xs">
+                    <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-dark-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><circle cx="11" cy="11" r="8" /><path d="M21 21l-4.35-4.35" /></svg>
+                    <input
+                      type="text"
+                      value={logSearch}
+                      onChange={(e) => setLogSearch(e.target.value)}
+                      placeholder="Filter logs..."
+                      className="w-full pl-8 pr-3 py-1.5 bg-dark-800 border border-dark-500 rounded-lg text-xs text-dark-100 focus:ring-1 focus:ring-accent-500 focus:border-accent-500"
+                    />
                   </div>
+                  <button
+                    onClick={() => setLogAutoRefresh(!logAutoRefresh)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
+                      logAutoRefresh ? "bg-rust-500/15 text-rust-400" : "bg-dark-700 text-dark-200 hover:bg-dark-600"
+                    }`}
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+                    Auto
+                  </button>
+                  <button
+                    onClick={() => setLogAutoScroll(!logAutoScroll)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
+                      logAutoScroll ? "bg-accent-500/15 text-accent-400" : "bg-dark-700 text-dark-200 hover:bg-dark-600"
+                    }`}
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 14l-7 7m0 0l-7-7m7 7V3" /></svg>
+                    Scroll
+                  </button>
+                  <button
+                    onClick={() => logsTarget && fetchLogs(logsTarget)}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-dark-700 text-dark-200 hover:bg-dark-600"
+                  >
+                    Refresh
+                  </button>
+                  <button
+                    onClick={downloadLogs}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-dark-700 text-dark-200 hover:bg-dark-600 flex items-center gap-1.5"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
+                    Save
+                  </button>
                 </div>
-              </div>
+
+                {/* Log content */}
+                <div className="flex-1 overflow-y-auto p-4 bg-dark-950 font-mono text-xs min-h-[240px]">
+                  {logLines.length === 0 ? (
+                    <div className="flex items-center justify-center h-32 text-dark-300">
+                      <svg className="w-5 h-5 animate-spin mr-2" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
+                      Loading logs...
+                    </div>
+                  ) : filtered.length === 0 ? (
+                    <div className="flex items-center justify-center h-32 text-dark-300">
+                      No matching log lines
+                    </div>
+                  ) : (
+                    filtered.map((line, i) => {
+                      const ll = line.toLowerCase();
+                      const lvl = ll.includes("error") || ll.includes("fatal") || ll.includes("panic")
+                        ? "text-danger-400"
+                        : ll.includes("warn")
+                        ? "text-warn-400"
+                        : ll.includes("info")
+                        ? "text-accent-400"
+                        : "text-dark-200";
+                      return (
+                        <div key={i} className={`py-0.5 whitespace-pre-wrap break-all leading-relaxed ${lvl}`}>
+                          <span className="select-none text-dark-300 mr-3 inline-block w-8 text-right">{i + 1}</span>
+                          {logSearch ? (() => {
+                            const idx = line.toLowerCase().indexOf(logSearch.toLowerCase());
+                            if (idx === -1) return line;
+                            return <>{line.slice(0, idx)}<mark className="bg-warn-500/30 text-warn-400 rounded px-0.5">{line.slice(idx, idx + logSearch.length)}</mark>{line.slice(idx + logSearch.length)}</>;
+                          })() : line}
+                        </div>
+                      );
+                    })
+                  )}
+                  <div ref={logEndRef} />
+                </div>
+              </Modal>
             );
           })()}
         </div>
@@ -2321,19 +2315,17 @@ volumes:
       )}
 
       {/* Deploy dialog */}
-      {selected && (
-        <div
-          className="fixed inset-0 bg-black/30 flex items-center justify-center z-50 p-4 dp-modal-overlay"
-          role="dialog"
-          aria-labelledby="deploy-dialog-title"
-          onKeyDown={(e) => { if (e.key === "Escape") setSelected(null); }}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-full max-w-[480px] max-h-[80vh] overflow-y-auto dp-modal">
-            <h3 id="deploy-dialog-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-1">
-              Deploy {selected.name}
-            </h3>
-            <p className="text-sm text-dark-200 mb-4">{selected.description}</p>
-
+      <Modal
+        isOpen={Boolean(selected)}
+        onClose={() => setSelected(null)}
+        titleId="deploy-dialog-title"
+        size="lg"
+        title={selected ? `Deploy ${selected.name}` : "Deploy App"}
+        subtitle={selected?.description}
+        bodyClassName="p-6"
+      >
+        {selected && (
+          <>
             <div className="space-y-4">
               <div>
                 <label htmlFor="dp-apps-1" className="block text-sm font-medium text-dark-100 mb-1">Container Name</label>
@@ -2651,49 +2643,40 @@ volumes:
                 {deploying ? "Deploying..." : "Deploy"}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {/* Env Vars Modal */}
-      {envTarget && (
-        <div
-          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 dp-modal-overlay"
-          role="dialog"
-          aria-labelledby="env-dialog-title"
-          onKeyDown={(e) => { if (e.key === "Escape") { setEnvTarget(null); setEnvEditing(false); }}}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-full max-w-lg max-h-[80vh] overflow-y-auto border border-dark-500 dp-modal">
-            <div className="flex items-center justify-between mb-4">
-              <h3 id="env-dialog-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
-                Environment Variables
-              </h3>
-              <div className="flex items-center gap-2">
-                {/* Deliberately ungated on how many variables are already set:
-                    a container with none is exactly the case that needs the
-                    editor most, and that gate was half of why an arbitrary key
-                    could never be added. The condition is not spelled in this
-                    comment because a pin arm greps raw source and a quotation
-                    here would satisfy it while the code changed. */}
-                {!envEditing && (
-                  <button
-                    onClick={() => {
-                      setEnvEditing(true);
-                      setEnvEditRows(envVars.map(ev => ({ key: ev.key, value: ev.value })));
-                    }}
-                    className="px-2 py-1 text-xs font-medium bg-accent-600/15 text-accent-400 rounded hover:bg-accent-600/25"
-                  >
-                    Edit
-                  </button>
-                )}
-                <button type="button" aria-label="Close environment editor" onClick={() => { setEnvTarget(null); setEnvEditing(false); }} className="text-dark-300 hover:text-dark-50">
-                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-                </button>
-              </div>
-            </div>
-            <p className="text-xs text-dark-300 mb-3">
-              {apps.find(a => a.container_id === envTarget)?.name}
-            </p>
+      <Modal
+        isOpen={Boolean(envTarget)}
+        onClose={() => { if (!envSaving) { setEnvTarget(null); setEnvEditing(false); } }}
+        preventClose={envSaving}
+        titleId="env-dialog-title"
+        size="lg"
+        title="Environment Variables"
+        subtitle={apps.find(a => a.container_id === envTarget)?.name}
+        bodyClassName="p-6"
+      >
+        {/* Deliberately ungated on how many variables are already set:
+            a container with none is exactly the case that needs the
+            editor most, and that gate was half of why an arbitrary key
+            could never be added. The condition is not spelled in this
+            comment because a pin arm greps raw source and a quotation
+            here would satisfy it while the code changed. */}
+        {!envEditing && (
+          <div className="flex items-center justify-end mb-3">
+            <button
+              onClick={() => {
+                setEnvEditing(true);
+                setEnvEditRows(envVars.map(ev => ({ key: ev.key, value: ev.value })));
+              }}
+              className="px-2 py-1 text-xs font-medium bg-accent-600/15 text-accent-400 rounded hover:bg-accent-600/25"
+            >
+              Edit
+            </button>
+          </div>
+        )}
             {envEditing && (
               <div className="mb-3 px-3 py-2 bg-warn-500/10 border border-warn-500/20 rounded-lg">
                 <p className="text-xs text-warn-400">Container will be recreated with the new environment variables. This causes brief downtime.</p>
@@ -2819,75 +2802,66 @@ volumes:
                 </p>
               </div>
             )}
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Container Shell Modal */}
-      {shellContainer && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 dp-modal-overlay">
-          <div className="bg-dark-800 rounded-lg border border-dark-500 w-full max-w-2xl max-h-[80vh] flex flex-col dp-modal">
-            <div className="px-4 py-3 border-b border-dark-600 flex justify-between items-center">
-              <div className="flex items-center gap-2">
-                <svg className="w-4 h-4 text-dark-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                <h3 className="text-sm font-medium text-dark-100 font-mono">{shellContainer.name}</h3>
-                <span className="text-[10px] text-dark-300">30s timeout per command</span>
-              </div>
-              <button type="button" aria-label="Close container shell" onClick={() => setShellContainer(null)} className="text-dark-300 hover:text-dark-100">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-              </button>
-            </div>
-            <div ref={shellOutputRef} className="flex-1 overflow-y-auto p-4 bg-dark-950 font-mono text-xs text-dark-200 whitespace-pre-wrap min-h-[300px]">
-              {shellOutput || "Type a command and press Enter.\n"}
-            </div>
-            {shellInfo && !shellInfo.has_bash && !shellInfo.has_sh && (
-              <div className="px-4 py-2 border-t border-dark-600 bg-danger-500/10 text-danger-400 text-xs">
-                No shell available in this image — neither bash nor sh could be found.
-              </div>
-            )}
-            <div className="px-4 py-3 border-t border-dark-600 flex gap-2 items-center">
-              <span className="text-rust-400 font-mono text-sm">$</span>
-              <input
-                value={shellCmd}
-                onChange={(e) => setShellCmd(e.target.value)}
-                disabled={!!shellInfo && !shellInfo.has_bash && !shellInfo.has_sh}
-                onKeyDown={async (e) => {
-                  if (e.key === "Enter" && shellCmd.trim()) {
-                    const cmd = shellCmd;
-                    setShellCmd("");
-                    setShellOutput((prev) => prev + `$ ${cmd}\n`);
-                    try {
-                      const result = await api.post<{ stdout?: string; stderr?: string; exit_code?: number }>(`/apps/${shellContainer.id}/exec`, { command: cmd });
-                      setShellOutput((prev) => prev + (result.stdout || "") + (result.stderr ? result.stderr : "") + "\n");
-                    } catch (err) {
-                      setShellOutput((prev) => prev + `Error: ${err}\n`);
-                    }
-                  }
-                }}
-                placeholder={shellInfoLoading ? "Checking shell availability..." : "Enter command..."}
-                autoFocus
-                className="flex-1 bg-transparent text-dark-100 font-mono text-sm outline-none disabled:opacity-50"
-              />
-            </div>
-          </div>
+      <Modal
+        isOpen={Boolean(shellContainer)}
+        onClose={() => setShellContainer(null)}
+        size="2xl"
+        initialFocusRef={shellInputRef}
+        title={
+          <span className="flex items-center gap-2 font-mono text-sm">
+            <svg className="w-4 h-4 text-dark-200 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+            <span className="truncate">{shellContainer?.name}</span>
+          </span>
+        }
+        subtitle="30s timeout per command"
+        bodyClassName="p-0 flex flex-col"
+      >
+        <div ref={shellOutputRef} className="flex-1 overflow-y-auto p-4 bg-dark-950 font-mono text-xs text-dark-200 whitespace-pre-wrap min-h-[300px]">
+          {shellOutput || "Type a command and press Enter.\n"}
         </div>
-      )}
+        {shellInfo && !shellInfo.has_bash && !shellInfo.has_sh && (
+          <div className="px-4 py-2 border-t border-dark-600 bg-danger-500/10 text-danger-400 text-xs">
+            No shell available in this image — neither bash nor sh could be found.
+          </div>
+        )}
+        <div className="px-4 py-3 border-t border-dark-600 flex gap-2 items-center">
+          <span className="text-rust-400 font-mono text-sm">$</span>
+          <input
+            ref={shellInputRef}
+            value={shellCmd}
+            onChange={(e) => setShellCmd(e.target.value)}
+            disabled={!!shellInfo && !shellInfo.has_bash && !shellInfo.has_sh}
+            onKeyDown={async (e) => {
+              if (e.key === "Enter" && shellCmd.trim() && shellContainer) {
+                const cmd = shellCmd;
+                setShellCmd("");
+                setShellOutput((prev) => prev + `$ ${cmd}\n`);
+                try {
+                  const result = await api.post<{ stdout?: string; stderr?: string; exit_code?: number }>(`/apps/${shellContainer.id}/exec`, { command: cmd });
+                  setShellOutput((prev) => prev + (result.stdout || "") + (result.stderr ? result.stderr : "") + "\n");
+                } catch (err) {
+                  setShellOutput((prev) => prev + `Error: ${err}\n`);
+                }
+              }
+            }}
+            placeholder={shellInfoLoading ? "Checking shell availability..." : "Enter command..."}
+            autoFocus
+            className="flex-1 bg-transparent text-dark-100 font-mono text-sm outline-none disabled:opacity-50"
+          />
+        </div>
+      </Modal>
 
       {/* Volume Browser Modal */}
-      {volumeTarget && (
-        <div
-          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 dp-modal-overlay"
-          onKeyDown={(e) => { if (e.key === "Escape") setVolumeTarget(null); }}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-full max-w-2xl max-h-[80vh] overflow-y-auto border border-dark-500 dp-modal">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
-                Volume Browser: {apps.find(a => a.container_id === volumeTarget)?.name}
-              </h3>
-              <button type="button" aria-label="Close volumes dialog" onClick={() => setVolumeTarget(null)} className="text-dark-300 hover:text-dark-50">
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-              </button>
-            </div>
+      <Modal
+        isOpen={Boolean(volumeTarget)}
+        onClose={() => setVolumeTarget(null)}
+        size="2xl"
+        title={`Volume Browser: ${apps.find(a => a.container_id === volumeTarget)?.name || ""}`}
+        bodyClassName="p-6"
+      >
             {volumeLoading ? (
               <div className="flex items-center justify-center py-8 text-dark-300">
                 <svg className="w-5 h-5 animate-spin mr-2" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
@@ -2921,25 +2895,16 @@ volumes:
                 ))}
               </div>
             )}
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Private Registries Section */}
-      {showRegistries && (
-        <div
-          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 dp-modal-overlay"
-          onKeyDown={(e) => { if (e.key === "Escape") setShowRegistries(false); }}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-full max-w-lg max-h-[80vh] overflow-y-auto border border-dark-500 dp-modal">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
-                Private Registries
-              </h3>
-              <button type="button" aria-label="Close registries dialog" onClick={() => setShowRegistries(false)} className="text-dark-300 hover:text-dark-50">
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-              </button>
-            </div>
+      <Modal
+        isOpen={showRegistries}
+        onClose={() => setShowRegistries(false)}
+        size="lg"
+        title="Private Registries"
+        bodyClassName="p-6"
+      >
 
             {/* Configured registries */}
             {registries.length > 0 && (
@@ -2998,61 +2963,52 @@ volumes:
                 Registry credentials persist on the server. Images from private registries can be used in templates and compose deployments.
               </p>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Docker Images Modal (Feature #6) */}
-      {showImages && (
-        <div
-          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 dp-modal-overlay"
-          onKeyDown={(e) => { if (e.key === "Escape") setShowImages(false); }}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-full max-w-3xl max-h-[80vh] overflow-y-auto border border-dark-500 dp-modal">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
-                Docker Images
-              </h3>
-              <div className="flex items-center gap-2">
-                {pruneArmed ? (
-                  <>
-                    <button
-                      onClick={() => { setPruneArmed(false); handlePruneImages(); }}
-                      disabled={imagePruning}
-                      className="px-3 py-1.5 text-xs font-medium bg-danger-500 text-white rounded disabled:opacity-50"
-                      title="Removes dangling (untagged) images host-wide — irreversible. Rollback and snapshot images stay tagged, so they're kept."
-                    >
-                      {imagePruning ? "Pruning..." : "Confirm — prune dangling images"}
-                    </button>
-                    <button
-                      onClick={() => setPruneArmed(false)}
-                      disabled={imagePruning}
-                      className="px-3 py-1.5 text-xs font-medium bg-dark-600 text-dark-200 rounded disabled:opacity-50"
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    onClick={() => setPruneArmed(true)}
-                    disabled={imagePruning}
-                    className="px-3 py-1.5 text-xs font-medium bg-warn-500/10 text-warn-400 rounded hover:bg-warn-500/20 disabled:opacity-50"
-                    title="Removes dangling (untagged) images host-wide — irreversible. Rollback and snapshot images stay tagged, so they're kept."
-                  >
-                    {imagePruning ? "Pruning..." : "Prune Unused"}
-                  </button>
-                )}
-                <button
-                  onClick={loadImages}
-                  className="px-3 py-1.5 text-xs font-medium bg-dark-700 text-dark-200 rounded hover:bg-dark-600"
-                >
-                  Refresh
-                </button>
-                <button type="button" aria-label="Close images dialog" onClick={() => setShowImages(false)} className="text-dark-300 hover:text-dark-50">
-                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
-                </button>
-              </div>
-            </div>
+      <Modal
+        isOpen={showImages}
+        onClose={() => setShowImages(false)}
+        size="3xl"
+        title="Docker Images"
+        bodyClassName="p-6"
+      >
+        <div className="flex items-center justify-end gap-2 mb-4">
+          {pruneArmed ? (
+            <>
+              <button
+                onClick={() => { setPruneArmed(false); handlePruneImages(); }}
+                disabled={imagePruning}
+                className="px-3 py-1.5 text-xs font-medium bg-danger-500 text-white rounded disabled:opacity-50"
+                title="Removes dangling (untagged) images host-wide — irreversible. Rollback and snapshot images stay tagged, so they're kept."
+              >
+                {imagePruning ? "Pruning..." : "Confirm — prune dangling images"}
+              </button>
+              <button
+                onClick={() => setPruneArmed(false)}
+                disabled={imagePruning}
+                className="px-3 py-1.5 text-xs font-medium bg-dark-600 text-dark-200 rounded disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => setPruneArmed(true)}
+              disabled={imagePruning}
+              className="px-3 py-1.5 text-xs font-medium bg-warn-500/10 text-warn-400 rounded hover:bg-warn-500/20 disabled:opacity-50"
+              title="Removes dangling (untagged) images host-wide — irreversible. Rollback and snapshot images stay tagged, so they're kept."
+            >
+              {imagePruning ? "Pruning..." : "Prune Unused"}
+            </button>
+          )}
+          <button
+            onClick={loadImages}
+            className="px-3 py-1.5 text-xs font-medium bg-dark-700 text-dark-200 rounded hover:bg-dark-600"
+          >
+            Refresh
+          </button>
+        </div>
             {imagesLoading ? (
               <div className="flex items-center justify-center py-8 text-dark-300">
                 <svg className="w-5 h-5 animate-spin mr-2" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
@@ -3094,38 +3050,34 @@ volumes:
                 <p className="text-[10px] text-dark-300 mt-3">{images.length} image(s) total</p>
               </div>
             )}
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Compose Import Dialog */}
-      {showCompose && (
-        <div
-          className="fixed inset-0 bg-black/30 flex items-center justify-center z-50 p-4 dp-modal-overlay"
-          role="dialog"
-          aria-labelledby="compose-dialog-title"
-          onKeyDown={(e) => { if (e.key === "Escape") { setShowCompose(false); setComposeParsed(null); setComposeError(""); resetComposeTls(); }}}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-full max-w-2xl max-h-[85vh] overflow-y-auto dp-modal">
-            <div className="flex items-center justify-between mb-4">
-              <h3 id="compose-dialog-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">
-                Deploy Multi-Container
-              </h3>
-              <div className="flex items-center gap-1 bg-dark-900 rounded-lg p-0.5">
-                <button
-                  onClick={() => setComposeView('compose')}
-                  className={`px-3 py-1.5 rounded text-xs font-medium transition-colors ${composeView === 'compose' ? 'bg-rust-500/15 text-rust-400' : 'text-dark-300 hover:text-dark-200'}`}
-                >
-                  Compose
-                </button>
-                <button
-                  onClick={() => setComposeView('packages')}
-                  className={`px-3 py-1.5 rounded text-xs font-medium transition-colors ${composeView === 'packages' ? 'bg-rust-500/15 text-rust-400' : 'text-dark-300 hover:text-dark-200'}`}
-                >
-                  Packages
-                </button>
-              </div>
-            </div>
+      <Modal
+        isOpen={showCompose}
+        onClose={() => { if (!composeDeploying) { setShowCompose(false); setComposeParsed(null); setComposeError(""); resetComposeTls(); } }}
+        preventClose={composeDeploying}
+        titleId="compose-dialog-title"
+        size="2xl"
+        title="Deploy Multi-Container"
+        bodyClassName="p-6"
+      >
+        <div className="flex items-center justify-end mb-4">
+          <div className="flex items-center gap-1 bg-dark-900 rounded-lg p-0.5">
+            <button
+              onClick={() => setComposeView('compose')}
+              className={`px-3 py-1.5 rounded text-xs font-medium transition-colors ${composeView === 'compose' ? 'bg-rust-500/15 text-rust-400' : 'text-dark-300 hover:text-dark-200'}`}
+            >
+              Compose
+            </button>
+            <button
+              onClick={() => setComposeView('packages')}
+              className={`px-3 py-1.5 rounded text-xs font-medium transition-colors ${composeView === 'packages' ? 'bg-rust-500/15 text-rust-400' : 'text-dark-300 hover:text-dark-200'}`}
+            >
+              Packages
+            </button>
+          </div>
+        </div>
 
             {/* Packages view (Feature #11) */}
             {composeView === 'packages' && (
@@ -3446,24 +3398,20 @@ volumes:
               </>
             )}
             </>)}
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Edit stack — reuses the create modal's field set (minus name, which
           PUT /api/stacks/{id} keeps immutable) since GET already returns
           everything needed to prefill it. */}
-      {editingStack && (
-        <div
-          className="fixed inset-0 bg-black/30 flex items-center justify-center z-50 p-4 dp-modal-overlay"
-          role="dialog"
-          aria-labelledby="edit-stack-dialog-title"
-          onKeyDown={(e) => { if (e.key === "Escape" && !editSaving) setEditingStack(null); }}
-        >
-          <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-full max-w-2xl max-h-[85vh] overflow-y-auto dp-modal">
-            <h3 id="edit-stack-dialog-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">
-              Edit Stack — {editingStack.name}
-            </h3>
+      <Modal
+        isOpen={Boolean(editingStack)}
+        onClose={() => { if (!editSaving) setEditingStack(null); }}
+        preventClose={editSaving}
+        titleId="edit-stack-dialog-title"
+        size="2xl"
+        title={editingStack ? `Edit Stack — ${editingStack.name}` : "Edit Stack"}
+        bodyClassName="p-6"
+      >
 
             {editError && (
               <div className="mb-4 px-4 py-3 rounded-lg text-sm border bg-danger-500/10 text-danger-400 border-danger-500/20">
@@ -3595,172 +3543,161 @@ volumes:
                 {editSaving ? "Saving..." : "Save & Redeploy"}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Image vulnerability scan drawer */}
-      {scanDrawerImage && (() => {
-        const finding = scanFindings[scanDrawerImage];
-        const matchedApp = apps.find(a => a.image === scanDrawerImage);
+      {(() => {
+        const finding = scanDrawerImage ? scanFindings[scanDrawerImage] : undefined;
+        const matchedApp = scanDrawerImage ? apps.find(a => a.image === scanDrawerImage) : undefined;
         return (
-          <div
-            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 dp-modal-overlay"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="scan-dialog-title"
-            tabIndex={-1}
-            onClick={() => setScanDrawerImage(null)}
-            onKeyDown={(e) => { if (e.key === "Escape") setScanDrawerImage(null); }}
+          <Modal
+            isOpen={Boolean(scanDrawerImage)}
+            onClose={() => setScanDrawerImage(null)}
+            titleId="scan-dialog-title"
+            size="3xl"
+            title="Image Vulnerability Scan"
+            subtitle={scanDrawerImage ? <span className="font-mono break-all text-dark-100">{scanDrawerImage}</span> : undefined}
+            bodyClassName="p-6"
           >
-            <div className="bg-dark-800 rounded-lg shadow-xl p-6 w-full max-w-3xl max-h-[80vh] overflow-y-auto border border-dark-500 dp-modal" onClick={e => e.stopPropagation()}>
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 id="scan-dialog-title" className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Image Vulnerability Scan</h3>
-                  <p className="text-sm text-dark-50 font-mono mt-1 break-all">{scanDrawerImage}</p>
-                </div>
-                <button type="button" onClick={() => setScanDrawerImage(null)} aria-label="Close" className="text-dark-300 hover:text-dark-50 text-2xl leading-none">&times;</button>
-              </div>
 
-              {finding ? (
-                <>
-                  <div className="grid grid-cols-5 gap-2 mb-4">
-                    <div className="bg-danger-500/10 rounded p-3 text-center">
-                      <div className="text-2xl font-bold text-danger-400">{finding.critical_count}</div>
-                      <div className="text-[10px] uppercase font-mono text-danger-400 tracking-widest">Critical</div>
-                    </div>
-                    <div className="bg-warn-500/10 rounded p-3 text-center">
-                      <div className="text-2xl font-bold text-warn-400">{finding.high_count}</div>
-                      <div className="text-[10px] uppercase font-mono text-warn-400 tracking-widest">High</div>
-                    </div>
-                    <div className="bg-warn-500/5 rounded p-3 text-center">
-                      <div className="text-2xl font-bold text-warn-500">{finding.medium_count}</div>
-                      <div className="text-[10px] uppercase font-mono text-warn-500 tracking-widest">Medium</div>
-                    </div>
-                    <div className="bg-accent-500/10 rounded p-3 text-center">
-                      <div className="text-2xl font-bold text-accent-400">{finding.low_count}</div>
-                      <div className="text-[10px] uppercase font-mono text-accent-400 tracking-widest">Low</div>
-                    </div>
-                    <div className="bg-dark-700 rounded p-3 text-center">
-                      <div className="text-2xl font-bold text-dark-200">{finding.unknown_count}</div>
-                      <div className="text-[10px] uppercase font-mono text-dark-300 tracking-widest">Unknown</div>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between mb-3 text-xs text-dark-300">
-                    <span>Scanner: <span className="font-mono text-dark-200">{finding.scanner}</span></span>
-                    <span title={new Date(finding.scanned_at).toLocaleString()}>Scanned {timeAgo(finding.scanned_at)}</span>
-                  </div>
-                  {matchedApp && (
-                    <div className="flex gap-2 mb-4">
-                      <button
-                        type="button"
-                        onClick={() => rescanApp(matchedApp.name, scanDrawerImage)}
-                        disabled={scanRescanning === matchedApp.name}
-                        className="px-3 py-1.5 text-xs font-medium bg-rust-600 text-white rounded hover:bg-rust-700 disabled:opacity-50"
-                      >
-                        {scanRescanning === matchedApp.name ? "Scanning..." : "Rescan now"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => downloadSbom(matchedApp.name, scanDrawerImage)}
-                        disabled={sbomLoading === matchedApp.name}
-                        title="Download the stored SPDX 2.3 SBOM for this image, generating one first if none exists yet"
-                        className="px-3 py-1.5 text-xs font-medium bg-dark-600 text-dark-50 rounded hover:bg-dark-500 disabled:opacity-50"
-                      >
-                        {sbomLoading === matchedApp.name ? "Generating SBOM..." : "Download SBOM"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => downloadSbom(matchedApp.name, scanDrawerImage, true)}
-                        disabled={sbomLoading === matchedApp.name}
-                        title="Force a fresh SBOM scan (syft) instead of using the stored one"
-                        className="px-3 py-1.5 text-xs font-medium bg-dark-600 text-dark-50 rounded hover:bg-dark-500 disabled:opacity-50"
-                      >
-                        Regenerate
-                      </button>
-                    </div>
-                  )}
-                  {finding.vulnerabilities.length > 0 ? (
-                    <div className="border border-dark-600 rounded overflow-hidden">
-                      <div className="overflow-x-auto">
-                      <table className="w-full text-xs">
-                        <thead>
-                          <tr className="bg-dark-900 text-dark-300 uppercase font-mono tracking-widest">
-                            <th className="text-left px-3 py-2">CVE</th>
-                            <th className="text-left px-3 py-2">Severity</th>
-                            <th className="text-left px-3 py-2">Package</th>
-                            <th className="text-left px-3 py-2">Installed</th>
-                            <th className="text-left px-3 py-2">Fixed in</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-dark-600">
-                          {finding.vulnerabilities.slice(0, 200).map((v, i) => {
-                            const sev = (v.severity || "").toLowerCase();
-                            const sevClass =
-                              sev === "critical" ? "bg-danger-500/15 text-danger-400" :
-                              sev === "high" ? "bg-warn-500/15 text-warn-400" :
-                              sev === "medium" ? "bg-warn-500/10 text-warn-500" :
-                              sev === "low" ? "bg-accent-500/10 text-accent-400" :
-                              "bg-dark-700 text-dark-300";
-                            const isCveId = /^CVE-\d{4}-\d{4,}$/i.test(v.cve);
-                            return (
-                              <tr key={`${v.cve}-${v.package}-${i}`} className="hover:bg-dark-700/30" title={v.description || undefined}>
-                                <td className="px-3 py-2 font-mono">
-                                  {isCveId ? (
-                                    <a
-                                      href={`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(v.cve)}`}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-rust-400 hover:underline"
-                                    >{v.cve}</a>
-                                  ) : (
-                                    <span className="text-dark-50">{v.cve}</span>
-                                  )}
-                                </td>
-                                <td className="px-3 py-2">
-                                  <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-medium ${sevClass}`}>{v.severity || "unknown"}</span>
-                                </td>
-                                <td className="px-3 py-2 text-dark-200">{v.package}</td>
-                                <td className="px-3 py-2 text-dark-300 font-mono">{v.installed_version}</td>
-                                <td className="px-3 py-2 text-dark-200 font-mono">{v.fixed_version || "—"}</td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                  {finding ? (
+                    <>
+                      <div className="grid grid-cols-5 gap-2 mb-4">
+                        <div className="bg-danger-500/10 rounded p-3 text-center">
+                          <div className="text-2xl font-bold text-danger-400">{finding.critical_count}</div>
+                          <div className="text-[10px] uppercase font-mono text-danger-400 tracking-widest">Critical</div>
+                        </div>
+                        <div className="bg-warn-500/10 rounded p-3 text-center">
+                          <div className="text-2xl font-bold text-warn-400">{finding.high_count}</div>
+                          <div className="text-[10px] uppercase font-mono text-warn-400 tracking-widest">High</div>
+                        </div>
+                        <div className="bg-warn-500/5 rounded p-3 text-center">
+                          <div className="text-2xl font-bold text-warn-500">{finding.medium_count}</div>
+                          <div className="text-[10px] uppercase font-mono text-warn-500 tracking-widest">Medium</div>
+                        </div>
+                        <div className="bg-accent-500/10 rounded p-3 text-center">
+                          <div className="text-2xl font-bold text-accent-400">{finding.low_count}</div>
+                          <div className="text-[10px] uppercase font-mono text-accent-400 tracking-widest">Low</div>
+                        </div>
+                        <div className="bg-dark-700 rounded p-3 text-center">
+                          <div className="text-2xl font-bold text-dark-200">{finding.unknown_count}</div>
+                          <div className="text-[10px] uppercase font-mono text-dark-300 tracking-widest">Unknown</div>
+                        </div>
                       </div>
-                      {finding.vulnerabilities.length > 200 && (
-                        <div className="px-3 py-2 text-[10px] text-dark-300 bg-dark-900 text-center">
-                          Showing first 200 of {finding.vulnerabilities.length} findings
+                      <div className="flex items-center justify-between mb-3 text-xs text-dark-300">
+                        <span>Scanner: <span className="font-mono text-dark-200">{finding.scanner}</span></span>
+                        <span title={new Date(finding.scanned_at).toLocaleString()}>Scanned {timeAgo(finding.scanned_at)}</span>
+                      </div>
+                      {matchedApp && (
+                        <div className="flex gap-2 mb-4">
+                          <button
+                            type="button"
+                            onClick={() => rescanApp(matchedApp.name, scanDrawerImage!)}
+                            disabled={scanRescanning === matchedApp.name}
+                            className="px-3 py-1.5 text-xs font-medium bg-rust-600 text-white rounded hover:bg-rust-700 disabled:opacity-50"
+                          >
+                            {scanRescanning === matchedApp.name ? "Scanning..." : "Rescan now"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadSbom(matchedApp.name, scanDrawerImage!)}
+                            disabled={sbomLoading === matchedApp.name}
+                            title="Download the stored SPDX 2.3 SBOM for this image, generating one first if none exists yet"
+                            className="px-3 py-1.5 text-xs font-medium bg-dark-600 text-dark-50 rounded hover:bg-dark-500 disabled:opacity-50"
+                          >
+                            {sbomLoading === matchedApp.name ? "Generating SBOM..." : "Download SBOM"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadSbom(matchedApp.name, scanDrawerImage!, true)}
+                            disabled={sbomLoading === matchedApp.name}
+                            title="Force a fresh SBOM scan (syft) instead of using the stored one"
+                            className="px-3 py-1.5 text-xs font-medium bg-dark-600 text-dark-50 rounded hover:bg-dark-500 disabled:opacity-50"
+                          >
+                            Regenerate
+                          </button>
                         </div>
                       )}
-                    </div>
+                      {finding.vulnerabilities.length > 0 ? (
+                        <div className="border border-dark-600 rounded overflow-hidden">
+                          <div className="overflow-x-auto">
+                          <table className="w-full text-xs">
+                            <thead>
+                              <tr className="bg-dark-900 text-dark-300 uppercase font-mono tracking-widest">
+                                <th className="text-left px-3 py-2">CVE</th>
+                                <th className="text-left px-3 py-2">Severity</th>
+                                <th className="text-left px-3 py-2">Package</th>
+                                <th className="text-left px-3 py-2">Installed</th>
+                                <th className="text-left px-3 py-2">Fixed in</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-dark-600">
+                              {finding.vulnerabilities.slice(0, 200).map((v, i) => {
+                                const sev = (v.severity || "").toLowerCase();
+                                const sevClass =
+                                  sev === "critical" ? "bg-danger-500/15 text-danger-400" :
+                                  sev === "high" ? "bg-warn-500/15 text-warn-400" :
+                                  sev === "medium" ? "bg-warn-500/10 text-warn-500" :
+                                  sev === "low" ? "bg-accent-500/10 text-accent-400" :
+                                  "bg-dark-700 text-dark-300";
+                                const isCveId = /^CVE-\d{4}-\d{4,}$/i.test(v.cve);
+                                return (
+                                  <tr key={`${v.cve}-${v.package}-${i}`} className="hover:bg-dark-700/30" title={v.description || undefined}>
+                                    <td className="px-3 py-2 font-mono">
+                                      {isCveId ? (
+                                        <a
+                                          href={`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(v.cve)}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-rust-400 hover:underline"
+                                        >{v.cve}</a>
+                                      ) : (
+                                        <span className="text-dark-50">{v.cve}</span>
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2">
+                                      <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-medium ${sevClass}`}>{v.severity || "unknown"}</span>
+                                    </td>
+                                    <td className="px-3 py-2 text-dark-200">{v.package}</td>
+                                    <td className="px-3 py-2 text-dark-300 font-mono">{v.installed_version}</td>
+                                    <td className="px-3 py-2 text-dark-200 font-mono">{v.fixed_version || "—"}</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                          </div>
+                          {finding.vulnerabilities.length > 200 && (
+                            <div className="px-3 py-2 text-[10px] text-dark-300 bg-dark-900 text-center">
+                              Showing first 200 of {finding.vulnerabilities.length} findings
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-center py-8 text-dark-300 text-sm">No findings recorded for this scan.</div>
+                      )}
+                    </>
                   ) : (
-                    <div className="text-center py-8 text-dark-300 text-sm">No findings recorded for this scan.</div>
+                    <div className="text-center py-8">
+                      <p className="text-dark-300 text-sm mb-4">No scan recorded for this image.</p>
+                      {matchedApp && scanDrawerImage && (
+                        <button
+                          type="button"
+                          onClick={() => rescanApp(matchedApp.name, scanDrawerImage)}
+                          disabled={scanRescanning === matchedApp.name}
+                          className="px-4 py-2 text-sm font-medium bg-rust-600 text-white rounded hover:bg-rust-700 disabled:opacity-50"
+                        >
+                          {scanRescanning === matchedApp.name ? "Scanning..." : "Scan now"}
+                        </button>
+                      )}
+                      {!matchedApp && (
+                        <p className="text-xs text-dark-300">
+                          Scanner not installed? Enable it in Settings → Image Scanning.
+                        </p>
+                      )}
+                    </div>
                   )}
-                </>
-              ) : (
-                <div className="text-center py-8">
-                  <p className="text-dark-300 text-sm mb-4">No scan recorded for this image.</p>
-                  {matchedApp && (
-                    <button
-                      type="button"
-                      onClick={() => rescanApp(matchedApp.name, scanDrawerImage)}
-                      disabled={scanRescanning === matchedApp.name}
-                      className="px-4 py-2 text-sm font-medium bg-rust-600 text-white rounded hover:bg-rust-700 disabled:opacity-50"
-                    >
-                      {scanRescanning === matchedApp.name ? "Scanning..." : "Scan now"}
-                    </button>
-                  )}
-                  {!matchedApp && (
-                    <p className="text-xs text-dark-300">
-                      Scanner not installed? Enable it in Settings → Image Scanning.
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+          </Modal>
         );
       })()}
 
@@ -3847,17 +3784,14 @@ function OllamaModels({ containerId, onClose }: { containerId: string; onClose: 
   const installedNames = models.map(m => m.name.split(":")[0]);
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" onClick={onClose}>
-      <div className="absolute inset-0 bg-black/50" />
-      <div className="relative w-full max-w-lg bg-dark-900 border-l border-dark-600 overflow-y-auto" onClick={e => e.stopPropagation()}>
-        <div className="p-6">
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h2 className="text-sm font-medium text-dark-50 font-mono uppercase tracking-widest">Ollama Model Library</h2>
-              <p className="text-xs text-dark-400 mt-1">{models.length} model{models.length !== 1 ? "s" : ""} installed</p>
-            </div>
-            <button type="button" aria-label="Close panel" onClick={onClose} className="text-dark-300 hover:text-dark-50 text-2xl leading-none">&times;</button>
-          </div>
+    <Modal
+      isOpen={true}
+      onClose={onClose}
+      size="lg"
+      title="Ollama Model Library"
+      subtitle={`${models.length} model${models.length !== 1 ? "s" : ""} installed`}
+      bodyClassName="p-6"
+    >
 
           {pullResult.msg && (
             <div className={`mb-4 px-3 py-2 rounded text-xs ${pullResult.type === "success" ? "bg-rust-500/10 text-rust-400" : "bg-danger-500/10 text-danger-400"}`}>
@@ -3962,8 +3896,6 @@ function OllamaModels({ containerId, onClose }: { containerId: string; onClose: 
               })}
             </div>
           </div>
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

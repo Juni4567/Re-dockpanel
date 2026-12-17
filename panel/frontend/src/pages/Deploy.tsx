@@ -8,6 +8,7 @@ import type { SiteSummary } from "../types/site";
 import ProvisionLog from "../components/ProvisionLog";
 import ConfirmDialog from "../components/ConfirmDialog";
 import SiteGitRepoPanel from "../components/SiteGitRepoPanel";
+import { MetricInfoTip } from "../components/FieldHelp";
 import { isDesktopApp } from "../utils/desktop";
 import { useAuth } from "../context/AuthContext";
 import { showGlobalNotification } from "../context/NotificationContext";
@@ -313,9 +314,27 @@ export default function Deploy() {
     >
       <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-dark-50 tracking-tight">
-          {desktop ? "Git Repository" : "Git Repository & Deploy"}
-        </h2>
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-base font-semibold text-dark-50 tracking-tight">
+            {desktop ? "Git Repository" : "Git Repository & Deploy"}
+          </h2>
+          <MetricInfoTip
+            label={desktop ? "Local Git Workspace" : "Git Repository & Deploy"}
+            description={
+              desktop
+                ? "Inspect Git status, branch history, and pull or manage a local repository inside this site's document root."
+                : "Configure Git repository pulls, post-pull deploy scripts, webhook auto-deploys, and atomic zero-downtime releases."
+            }
+            items={
+              desktop
+                ? undefined
+                : [
+                    "Active incidents block deploys by default unless resolved or force-deployed.",
+                    "Zero-Downtime Deploy keeps immutable release directories with instant symlink rollback.",
+                  ]
+            }
+          />
+        </div>
         {!desktop && config && (
           <div className="flex items-center gap-3">
             <button

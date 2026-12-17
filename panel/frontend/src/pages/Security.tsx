@@ -7,6 +7,7 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import Modal from "../components/Modal";
 import Tabs from "../components/Tabs";
 import DiagnosticsContent from "./Diagnostics";
+import { MetricInfoTip } from "../components/FieldHelp";
 
 interface SecurityOverview {
   firewall_active: boolean;
@@ -694,7 +695,17 @@ export default function Security() {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-header-title">Security</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="page-header-title">Security</h1>
+            <MetricInfoTip
+              label="Host Security Posture"
+              description="Manage host firewall rules, Fail2Ban intrusion jails, SSH hardening, security scans, login audits, and emergency lockdown."
+              items={[
+                "Run Security Scan evaluates host configuration and filesystem checks to compute your Security Score.",
+                "Login Audit aggregates panel login events and SSH auth logs across reachable servers.",
+              ]}
+            />
+          </div>
           <p className="page-header-subtitle">Firewall, fail2ban, and security scanning</p>
         </div>
         <div className="flex items-center gap-2">
@@ -790,7 +801,18 @@ export default function Security() {
                       <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z" />
                     </svg>
                   </div>
-                  <p className="text-sm font-medium text-dark-200 uppercase font-mono tracking-wider">Security Score</p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-sm font-medium text-dark-200 uppercase font-mono tracking-wider">Security Score</p>
+                    <MetricInfoTip
+                      label="Security Score Formula"
+                      description="Computed from the latest completed security scan: starts at 100 and deducts points per finding (minimum 0)."
+                      items={[
+                        "−20 points per critical finding",
+                        "−5 points per warning finding",
+                        "Info findings do not deduct points; run a new scan after remediation to refresh.",
+                      ]}
+                    />
+                  </div>
                 </div>
                 <div className="flex items-end gap-1 mt-3">
                   <span className={`text-4xl font-bold ${scoreColor(posture.score)}`}>{posture.score}</span>

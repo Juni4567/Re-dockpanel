@@ -6,6 +6,7 @@ import SystemLogsContent from "./SystemLogs";
 import AuditLogContent from "./Activity";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Tabs from "../components/Tabs";
+import { MetricInfoTip } from "../components/FieldHelp";
 import { isDesktopApp } from "../utils/desktop";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import type { SiteSummary as Site } from "../types/site";
@@ -1136,7 +1137,28 @@ export default function Logs() {
       {/* Header */}
       <div className="page-header shrink-0">
         <div>
-          <h1 className="page-header-title">Logs</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="page-header-title">Logs</h1>
+            <MetricInfoTip
+              label="Logs & Audit Trails"
+              description={
+                desktop
+                  ? "Inspect site access and error logs, desktop runtime and PHP logs, and user activity records."
+                  : "Inspect live site access and error logs, host/Docker/service logs, panel activity, and the immutable security audit log."
+              }
+              items={
+                desktop
+                  ? [
+                      "Switch between Site Logs, System Logs, and Activity tabs.",
+                      "Use Export to download visible lines or Storage to inspect log file sizes.",
+                    ]
+                  : [
+                      "Use Live Stream (SSE) or Search mode with regex patterns when inspecting file logs.",
+                      "Stats summarizes total requests, 5xx counts, status breakdown, and top URLs from access logs.",
+                    ]
+              }
+            />
+          </div>
           <p className="page-header-subtitle">{tabSubtitle[tab]}</p>
         </div>
       </div>

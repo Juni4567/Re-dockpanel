@@ -5,6 +5,7 @@ import { api } from "../api";
 import { formatDate } from "../utils/format";
 import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
 import SiteLocalCronPanel from "../components/SiteLocalCronPanel";
+import { MetricInfoTip } from "../components/FieldHelp";
 import { isDesktopApp } from "../utils/desktop";
 import { useWordPressDetected } from "../hooks/useWordPressDetected";
 import type { SiteSummary as Site } from "../types/site";
@@ -166,7 +167,27 @@ export default function Crons() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-dark-700">
         <div>
-          <h2 className="text-base font-semibold text-dark-50 tracking-tight">Cron Jobs</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-base font-semibold text-dark-50 tracking-tight">Cron Jobs</h2>
+            <MetricInfoTip
+              label={desktop ? "Local Task Scheduler" : "Site Cron Jobs"}
+              description={
+                desktop
+                  ? "DockPanel Desktop automatically executes local WordPress WP-Cron and Laravel scheduler tasks while open."
+                  : "Schedules recurring shell commands for this site using standard 5-field cron expressions."
+              }
+              items={
+                desktop
+                  ? [
+                      "System Linux crontabs are available on Cloud server deployments.",
+                    ]
+                  : [
+                      "Toggle jobs on or off without deleting them, or trigger an immediate test with Run Now.",
+                      "Presets cover WP-Cron, Laravel Scheduler, log cleanup, and disk usage alerts.",
+                    ]
+              }
+            />
+          </div>
           <p className="text-sm text-dark-200 font-mono mt-1">{site?.domain}</p>
         </div>
         {!desktop && (

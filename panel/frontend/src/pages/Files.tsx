@@ -7,6 +7,7 @@ import { showGlobalNotification } from "../context/NotificationContext";
 import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Modal from "../components/Modal";
+import { MetricInfoTip } from "../components/FieldHelp";
 import { formatDate as formatDateShared, formatSize as formatSizeShared } from "../utils/format";
 import { useWordPressDetected } from "../hooks/useWordPressDetected";
 import type { SiteSummary as Site } from "../types/site";
@@ -728,9 +729,30 @@ export default function Files() {
       <div className="mb-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-dark-50 tracking-tight">
-              File Manager
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-base font-semibold text-dark-50 tracking-tight">
+                File Manager
+              </h2>
+              <MetricInfoTip
+                label="Site File Manager"
+                description={
+                  desktop
+                    ? "Browse, edit, upload, compress, and extract files sandboxed inside this site's local root directory."
+                    : "Browse, edit, upload, archive, and manage permissions (chmod/chown) for files sandboxed inside this site's directory."
+                }
+                items={
+                  desktop
+                    ? [
+                        "Operations are confined to the site root displayed below.",
+                        "The built-in text editor warns before navigating away with unsaved edits.",
+                      ]
+                    : [
+                        "Operations are confined to the site root displayed below.",
+                        "Extracted archives and created files inherit site ownership where applicable.",
+                      ]
+                }
+              />
+            </div>
             <p className="text-xs text-dark-400 font-mono mt-0.5">
               Root: {site?.document_root || site?.root_path || (desktop ? "Site root" : site?.domain ? `/var/www/${site.domain}` : "—")}
             </p>

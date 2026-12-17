@@ -14,6 +14,7 @@ import InstallWordPressModal from "../components/InstallWordPressModal";
 import CloneSiteModal, { type CloneSiteResponse } from "../components/CloneSiteModal";
 import Modal from "../components/Modal";
 import Tabs from "../components/Tabs";
+import { MetricInfoTip } from "../components/FieldHelp";
 import WpExtensionTable from "../components/WpExtensionTable";
 import { wordpressApi, type WpExtensionAction } from "../services/wordpressApi";
 import type { SiteSummary } from "../types/site";
@@ -1399,7 +1400,17 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                     {/* Card 1: Updates */}
                     <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-3.5">
-                      <h3 className="text-sm font-bold text-dark-50">Updates</h3>
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-sm font-bold text-dark-50">Updates</h3>
+                        <MetricInfoTip
+                          label="WordPress Updates"
+                          description="Tracks WordPress core, plugin, and theme versions and flags available updates or known vulnerabilities via WP-CLI."
+                          items={[
+                            "Re-install Core replaces official WordPress core files without overwriting wp-content or wp-config.php.",
+                            "Open the Plugins or Themes tabs for bulk updates, rollbacks, and auto-update toggles.",
+                          ]}
+                        />
+                      </div>
                       <div className="space-y-3 text-xs">
                         <div className="flex items-center justify-between">
                           <span className="text-dark-300">WordPress</span>
@@ -1528,7 +1539,21 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
 
                     {/* Card 3: Security */}
                     <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-3.5">
-                      <h3 className="text-sm font-bold text-dark-50">Security</h3>
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-sm font-bold text-dark-50">Security</h3>
+                        <MetricInfoTip
+                          label="WordPress Security & Scans"
+                          description={
+                            desktop
+                              ? "Displays local HTTPS status (mkcert Local CA or HTTP) and checks installed extensions against live CVE advisories."
+                              : "Displays HTTPS status and checks installed plugins and themes against live CVE advisories."
+                          }
+                          items={[
+                            "Scan Vulnerabilities refreshes CVE matches for installed plugins and themes.",
+                            "Security Audit inspects and applies hardening rules such as file editing and xmlrpc controls.",
+                          ]}
+                        />
+                      </div>
                       <div className="space-y-3 text-xs">
                         <div className="flex items-center gap-1.5 text-rust-400 font-medium">
                           <svg className="w-3.5 h-3.5 shrink-0" fill="currentColor" viewBox="0 0 20 20">
