@@ -85,7 +85,9 @@ const POSTFIX_VIRTUAL_ALIAS: &str = "/etc/postfix/virtual_alias_maps";
 /// any other tenant's hosted domain — and leave DKIM-signed with that tenant's
 /// key, because the signing table is keyed on the sender domain alone.
 const POSTFIX_SENDER_LOGIN: &str = "/etc/postfix/sender_login_maps";
+const POSTFIX_SNI_MAPS: &str = "/etc/postfix/sni_maps";
 const DOVECOT_USERS: &str = "/etc/dovecot/users";
+const DOVECOT_QUOTA_CONF: &str = "/etc/dovecot/conf.d/99-dockpanel-quota.conf";
 const DKIM_KEYS_DIR: &str = "/etc/dockpanel/dkim";
 /// OpenDKIM's own config lives under the DockPanel data dir, not at the
 /// distro's `/etc/opendkim.conf`, so it can be written under the hardened
@@ -531,6 +533,7 @@ service auth {{
         write_dovecot_users("").await
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to write dovecot users: {e}")))?;
     }
+    sync_dovecot_quota_conf(v24).await;
     let _ = safe_command("postmap").arg(POSTFIX_VIRTUAL_MAILBOX).output().await;
     let _ = safe_command("postmap").arg(POSTFIX_VIRTUAL_ALIAS).output().await;
 
@@ -1019,6 +1022,159 @@ fn render_dovecot_sni_conf(entries: &[(String, String, String)], v24: bool) -> S
     out
 }
 
+/// Format one `/etc/dovecot/users` passwd-file line.
+///
+/// Positive `quota_mb` values emit the per-user quota extra field matching
+/// Dovecot 2.4+ (`userdb_quota_storage_size`) or 2.3 (`userdb_quota_rule`).
+/// Non-positive (`<= 0`) quotas represent unlimited mailboxes and omit the
+/// quota extra field entirely rather than writing `0M`.
+fn format_dovecot_user_line(
+    email: &str,
+    password_hash: &str,
+    maildir: &str,
+    quota_mb: i32,
+    v24: bool,
+) -> String {
+    if quota_mb <= 0 {
+        format!("{email}:{password_hash}::::{maildir}::")
+    } else if v24 {
+        format!("{email}:{password_hash}::::{maildir}::userdb_quota_storage_size={quota_mb}M")
+    } else {
+        format!("{email}:{password_hash}::::{maildir}::userdb_quota_rule=*:storage={quota_mb}M")
+    }
+}
+
+/// Render `/etc/dovecot/conf.d/99-dockpanel-quota.conf` for Dovecot 2.4+ or 2.3.
+fn render_dovecot_quota_conf(v24: bool) -> &'static str {
+    if v24 {
+        r#"# DockPanel Dovecot quota configuration (2.4+) — managed by agent, do not edit
+mail_plugins {
+  quota = yes
+}
+
+protocol imap {
+  mail_plugins {
+    imap_quota = yes
+  }
+}
+
+quota "User quota" {
+  quota_driver = count
+}
+"#
+    } else {
+        r#"# DockPanel Dovecot quota configuration — managed by agent, do not edit
+mail_plugins = $mail_plugins quota
+
+protocol imap {
+  mail_plugins = $mail_plugins imap_quota
+}
+
+plugin {
+  quota = count:User quota
+  quota_vsizes = yes
+}
+"#
+    }
+}
+
+/// Idempotently write `/etc/dovecot/conf.d/99-dockpanel-quota.conf` and verify
+/// with `doveconf -n`. If validation fails (for example when the quota plugin
+/// is absent on an existing server), roll back to the previous file or remove
+/// the new drop-in and warn without failing mail sync or install.
+async fn sync_dovecot_quota_conf(v24: bool) {
+    let desired = render_dovecot_quota_conf(v24);
+    let previous = tokio::fs::read_to_string(DOVECOT_QUOTA_CONF).await.ok();
+    if previous.as_deref() == Some(desired) {
+        return;
+    }
+
+    if let Err(e) = write_file_atomic(DOVECOT_QUOTA_CONF, desired).await {
+        tracing::warn!("Could not write Dovecot quota config ({DOVECOT_QUOTA_CONF}): {e}");
+        return;
+    }
+
+    let valid = match safe_command("doveconf").arg("-n").output().await {
+        Ok(out) if out.status.success() => true,
+        Ok(out) => {
+            tracing::warn!(
+                "doveconf -n rejected {DOVECOT_QUOTA_CONF} ({}); rolling back",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            false
+        }
+        Err(e) => {
+            tracing::warn!(
+                "Failed to run doveconf -n for {DOVECOT_QUOTA_CONF} ({e}); rolling back"
+            );
+            false
+        }
+    };
+
+    if !valid {
+        match previous {
+            Some(prev) => {
+                if let Err(e) = write_file_atomic(DOVECOT_QUOTA_CONF, &prev).await {
+                    tracing::warn!("Failed to restore previous {DOVECOT_QUOTA_CONF}: {e}");
+                }
+            }
+            None => {
+                if let Err(e) = tokio::fs::remove_file(DOVECOT_QUOTA_CONF).await {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        tracing::warn!("Failed to remove invalid {DOVECOT_QUOTA_CONF}: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Choose Postfix lookup table type from `postconf -m` output.
+/// Matches exact lines so `texthash` does not false-match BerkeleyDB `hash`.
+fn select_postfix_map_type(postconf_m: &str) -> &'static str {
+    if postconf_m.lines().any(|line| line.trim() == "hash") {
+        "hash"
+    } else {
+        "lmdb"
+    }
+}
+
+/// Detect the Postfix map type supported on this host (`hash` or `lmdb`).
+async fn postfix_map_type() -> &'static str {
+    match safe_command("postconf").arg("-m").output().await {
+        Ok(out) if out.status.success() => {
+            select_postfix_map_type(&String::from_utf8_lossy(&out.stdout))
+        }
+        _ => "hash",
+    }
+}
+
+/// Run a command and return an error message preserving exact stderr on failure.
+async fn run_checked_command(binary: &str, args: &[&str], label: &str) -> Result<(), String> {
+    match safe_command(binary).args(args).output().await {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let detail = if stderr.is_empty() {
+                format!("exit status {}", out.status)
+            } else {
+                stderr
+            };
+            Err(format!("{label}: {detail}"))
+        }
+        Err(e) => Err(format!("{label}: {e}")),
+    }
+}
+
+/// Render `/etc/postfix/sni_maps` entries (`<host> <privkey> <fullchain>`).
+fn render_postfix_sni_map(entries: &[(String, String, String)]) -> String {
+    entries
+        .iter()
+        .map(|(host, cert, key)| format!("{host} {key} {cert}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Sync per-domain TLS SNI maps for Dovecot and Postfix from any certificates
 /// present under `/etc/dockpanel/ssl/` or `/etc/letsencrypt/live/`.
 async fn sync_mail_tls_sni(domains: &[SyncDomain]) {
@@ -1046,27 +1202,49 @@ async fn sync_mail_tls_sni(domains: &[SyncDomain]) {
         tracing::warn!("Could not write Dovecot SNI config: {e}");
     }
 
-    // Also update Postfix SNI map when certificates exist (Postfix >= 3.4)
-    if !sni_entries.is_empty() {
-        let postfix_sni: String = sni_entries
-            .iter()
-            .map(|(host, cert, key)| format!("{host} {key} {cert}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if write_file_atomic("/etc/postfix/sni_maps", &postfix_sni).await.is_ok() {
-            if let Ok(out) = safe_command("postmap")
-                .args(["-F", "hash:/etc/postfix/sni_maps"])
-                .output()
-                .await
-            {
-                if out.status.success() {
-                    let _ = safe_command("postconf")
-                        .arg("tls_server_sni_maps=hash:/etc/postfix/sni_maps")
-                        .output()
-                        .await;
+    // Update or clean up Postfix SNI map (Postfix >= 3.4)
+    if sni_entries.is_empty() {
+        for path in [
+            POSTFIX_SNI_MAPS,
+            "/etc/postfix/sni_maps.db",
+            "/etc/postfix/sni_maps.lmdb",
+        ] {
+            if let Err(e) = tokio::fs::remove_file(path).await {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!("Could not remove stale Postfix SNI file {path}: {e}");
                 }
             }
         }
+        if let Err(e) = run_checked_command(
+            "postconf",
+            &["-X", "tls_server_sni_maps"],
+            "postconf -X tls_server_sni_maps",
+        )
+        .await
+        {
+            tracing::warn!("{e}");
+        }
+        return;
+    }
+
+    let postfix_sni = render_postfix_sni_map(&sni_entries);
+    if let Err(e) = write_file_atomic(POSTFIX_SNI_MAPS, &postfix_sni).await {
+        tracing::warn!("Could not write Postfix SNI map {POSTFIX_SNI_MAPS}: {e}");
+        return;
+    }
+
+    let map_type = postfix_map_type().await;
+    let map_spec = format!("{map_type}:{POSTFIX_SNI_MAPS}");
+    let postmap_label = format!("postmap -F {map_spec}");
+    if let Err(e) = run_checked_command("postmap", &["-F", &map_spec], &postmap_label).await {
+        tracing::warn!("{e}");
+        return;
+    }
+
+    let sni_setting = format!("tls_server_sni_maps={map_spec}");
+    let postconf_label = format!("postconf -e {sni_setting}");
+    if let Err(e) = run_checked_command("postconf", &["-e", &sni_setting], &postconf_label).await {
+        tracing::warn!("{e}");
     }
 }
 
@@ -1326,7 +1504,7 @@ async fn sync_config(
     write_file_atomic(POSTFIX_VIRTUAL_ALIAS, &alias_lines.join("\n")).await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to write virtual_alias_maps: {e}")))?;
 
-    // 4. Write Dovecot users file (omit legacy userdb_quota_rule on Dovecot 2.4+)
+    // 4. Write Dovecot users file
     let v24 = dovecot_needs_v24_syntax().await;
     let dovecot_lines: Vec<String> = body.accounts.iter()
         .filter(|a| a.enabled)
@@ -1337,15 +1515,14 @@ async fn sync_config(
             } else {
                 format!("{VMAIL_DIR}/{}", a.email)
             };
-            if v24 {
-                format!("{}:{}::::{}::", a.email, a.password_hash, maildir)
-            } else {
-                format!("{}:{}::::{}::userdb_quota_rule=*:storage={}M", a.email, a.password_hash, maildir, a.quota_mb)
-            }
+            format_dovecot_user_line(&a.email, &a.password_hash, &maildir, a.quota_mb, v24)
         })
         .collect();
     write_dovecot_users(&dovecot_lines.join("\n")).await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Failed to write dovecot users: {e}")))?;
+
+    // 4a. Keep Dovecot quota plugin drop-in synchronized (rolls back if doveconf -n fails)
+    sync_dovecot_quota_conf(v24).await;
 
     // 4b. Keep Dovecot & Postfix per-domain SNI certificates synchronized with hosted mail domains
     sync_mail_tls_sni(&body.domains).await;
@@ -1358,18 +1535,22 @@ async fn sync_config(
     // Self-contained and fail-safe — see `ensure_sender_login_enforcement`.
     ensure_sender_login_enforcement(&build_sender_login_map(&body)).await;
 
-    // 6. Run postmap to rebuild hash tables
-    let _ = safe_command("postmap").arg(POSTFIX_VIRTUAL_MAILBOX).output().await;
-    let _ = safe_command("postmap").arg(POSTFIX_VIRTUAL_ALIAS).output().await;
+    // 6. Run postmap to rebuild map tables
+    let mut errors: Vec<String> = Vec::new();
+    for map in [POSTFIX_VIRTUAL_MAILBOX, POSTFIX_VIRTUAL_ALIAS] {
+        let label = format!("postmap {map}");
+        if let Err(e) = run_checked_command("postmap", &[map], &label).await {
+            tracing::warn!("{e}");
+            errors.push(e);
+        }
+    }
 
     // 7. Reload Postfix and Dovecot
-    for service in &["postfix", "dovecot"] {
-        if let Ok(out) = safe_command("systemctl").args(["reload", service]).output().await {
-            if !out.status.success() {
-                tracing::warn!("Failed to reload {service}: {}", String::from_utf8_lossy(&out.stderr));
-            }
-        } else {
-            tracing::warn!("Failed to execute systemctl reload {service}");
+    for service in ["postfix", "dovecot"] {
+        let label = format!("systemctl reload {service}");
+        if let Err(e) = run_checked_command("systemctl", &["reload", service], &label).await {
+            tracing::warn!("{e}");
+            errors.push(e);
         }
     }
 
@@ -1384,6 +1565,10 @@ async fn sync_config(
             }
             let _ = safe_command("chown").args(["-R", "vmail:vmail", &maildir]).output().await;
         }
+    }
+
+    if !errors.is_empty() {
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, &errors.join("; ")));
     }
 
     tracing::info!("Mail config synced: {} domains, {} accounts, {} aliases",
@@ -3186,5 +3371,91 @@ mod tests {
         let ng = webmail_nginx_block(8888);
         assert!(ng.contains("proxy_cookie_path / /webmail/;"));
         assert!(ng.contains("http://127.0.0.1:8888/"));
+    }
+
+    #[test]
+    fn dovecot_user_line_handles_v23_v24_and_unlimited_quota() {
+        let v23 = format_dovecot_user_line(
+            "alice@example.com",
+            "{SHA512-CRYPT}hash",
+            "/var/vmail/example.com/alice",
+            1024,
+            false,
+        );
+        assert_eq!(
+            v23,
+            "alice@example.com:{SHA512-CRYPT}hash::::/var/vmail/example.com/alice::userdb_quota_rule=*:storage=1024M"
+        );
+
+        let v24 = format_dovecot_user_line(
+            "alice@example.com",
+            "{SHA512-CRYPT}hash",
+            "/var/vmail/example.com/alice",
+            1024,
+            true,
+        );
+        assert_eq!(
+            v24,
+            "alice@example.com:{SHA512-CRYPT}hash::::/var/vmail/example.com/alice::userdb_quota_storage_size=1024M"
+        );
+
+        for v24_flag in [false, true] {
+            for quota in [0, -1] {
+                let unlimited = format_dovecot_user_line(
+                    "alice@example.com",
+                    "{SHA512-CRYPT}hash",
+                    "/var/vmail/example.com/alice",
+                    quota,
+                    v24_flag,
+                );
+                assert!(unlimited.ends_with("::"), "expected unlimited trailing '::', got: {unlimited}");
+                assert!(!unlimited.contains("0M"), "must never emit 0M: {unlimited}");
+                assert!(!unlimited.contains("quota"), "must omit quota field: {unlimited}");
+            }
+        }
+    }
+
+    #[test]
+    fn dovecot_quota_conf_renders_valid_v23_and_v24_blocks() {
+        let v23 = render_dovecot_quota_conf(false);
+        assert!(v23.contains("mail_plugins = $mail_plugins quota"));
+        assert!(v23.contains("imap_quota"));
+        assert!(v23.contains("quota = count:User quota"));
+        assert!(v23.contains("count"));
+        assert!(!v23.contains("quota_driver"));
+
+        let v24 = render_dovecot_quota_conf(true);
+        assert!(v24.contains("mail_plugins {"));
+        assert!(v24.contains("quota = yes"));
+        assert!(v24.contains("imap_quota = yes"));
+        assert!(v24.contains("quota \"User quota\" {"));
+        assert!(v24.contains("quota_driver = count"));
+        assert!(v24.contains("count"));
+        assert!(!v24.contains("plugin {"));
+        assert!(!v24.contains("$mail_plugins"));
+    }
+
+    #[test]
+    fn select_postfix_map_type_prefers_hash_and_falls_back_to_lmdb() {
+        assert_eq!(select_postfix_map_type("btree\ncidr\nhash\nlmdb\ntexthash\n"), "hash");
+        assert_eq!(select_postfix_map_type("cidr\ninline\nlmdb\ntexthash\n"), "lmdb");
+        assert_eq!(select_postfix_map_type(""), "lmdb");
+    }
+
+    #[test]
+    fn render_sni_helpers_handle_empty_and_populated_entries() {
+        assert!(!render_dovecot_sni_conf(&[], false).contains("local_name"));
+        assert!(!render_dovecot_sni_conf(&[], true).contains("local_name"));
+        assert_eq!(render_postfix_sni_map(&[]), "");
+
+        let entries = vec![(
+            "example.com".to_string(),
+            "/etc/dockpanel/ssl/example.com/fullchain.pem".to_string(),
+            "/etc/dockpanel/ssl/example.com/privkey.pem".to_string(),
+        )];
+        assert_eq!(
+            render_postfix_sni_map(&entries),
+            "example.com /etc/dockpanel/ssl/example.com/privkey.pem /etc/dockpanel/ssl/example.com/fullchain.pem"
+        );
     }
 }
