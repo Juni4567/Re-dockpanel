@@ -188,69 +188,112 @@ async fn test_destination(
     }
 }
 
+fn sftp_prune_err(e: String) -> ApiErr {
+    let status = if e == remote_backup::SSHPASS_MISSING {
+        StatusCode::FAILED_DEPENDENCY
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    err(status, &e)
+}
+
 /// POST /backups/prune — Delete old remote backups, keep N newest.
 async fn prune(
     Json(body): Json<PruneRequest>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
-    if body.destination.dtype != "s3" {
-        // SFTP pruning requires an SSH client to list+delete remote files — not yet implemented.
-        // Old SFTP backups must be pruned manually or via a cron job on the remote server.
-        tracing::warn!(
-            "Backup pruning skipped for {} destination (domain: {}). Only S3/R2 pruning is supported. \
-             SFTP backups for '{}' must be pruned manually on the remote server.",
-            body.destination.dtype, body.domain, body.domain
-        );
-        return Ok(Json(serde_json::json!({
-            "pruned": 0,
-            "message": format!(
-                "Automatic pruning is not supported for {} destinations. \
-                 Old backups for '{}' must be pruned manually on the remote server.",
-                body.destination.dtype, body.domain
-            )
-        })));
-    }
+    match body.destination.dtype.as_str() {
+        "s3" => {
+            let bucket = body.destination.bucket.as_deref()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing bucket"))?;
+            let region = body.destination.region.as_deref().unwrap_or("us-east-1");
+            let endpoint = body.destination.endpoint.as_deref()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing endpoint"))?;
+            let access_key = body.destination.access_key.as_deref()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing access_key"))?;
+            let secret_key = body.destination.secret_key.as_deref()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing secret_key"))?;
+            let prefix = body.destination.path_prefix.as_deref().unwrap_or("");
 
-    let bucket = body.destination.bucket.as_deref()
-        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing bucket"))?;
-    let region = body.destination.region.as_deref().unwrap_or("us-east-1");
-    let endpoint = body.destination.endpoint.as_deref()
-        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing endpoint"))?;
-    let access_key = body.destination.access_key.as_deref()
-        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing access_key"))?;
-    let secret_key = body.destination.secret_key.as_deref()
-        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing secret_key"))?;
-    let prefix = body.destination.path_prefix.as_deref().unwrap_or("");
+            // List all backups for this domain
+            let keys = remote_backup::list_s3(bucket, region, endpoint, access_key, secret_key, prefix)
+                .await
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
 
-    // List all backups for this domain
-    let keys = remote_backup::list_s3(bucket, region, endpoint, access_key, secret_key, prefix)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+            // Filter to this domain's backups and sort (filename contains timestamp)
+            let domain_prefix = format!("{}-", body.domain);
+            let mut domain_keys: Vec<&String> = keys
+                .iter()
+                .filter(|k| {
+                    k.split('/').last().map(|f| f.starts_with(&domain_prefix) && f.ends_with(".tar.gz")).unwrap_or(false)
+                })
+                .collect();
 
-    // Filter to this domain's backups and sort (filename contains timestamp)
-    let domain_prefix = format!("{}-", body.domain);
-    let mut domain_keys: Vec<&String> = keys
-        .iter()
-        .filter(|k| {
-            k.split('/').last().map(|f| f.starts_with(&domain_prefix) && f.ends_with(".tar.gz")).unwrap_or(false)
-        })
-        .collect();
+            // Sort by name descending (timestamps sort lexicographically)
+            domain_keys.sort_by(|a, b| b.cmp(a));
 
-    // Sort by name descending (timestamps sort lexicographically)
-    domain_keys.sort_by(|a, b| b.cmp(a));
-
-    // Delete excess
-    let mut pruned = 0usize;
-    if domain_keys.len() > body.retention {
-        for key in &domain_keys[body.retention..] {
-            if let Err(e) = remote_backup::delete_s3(bucket, region, endpoint, access_key, secret_key, key).await {
-                tracing::warn!("Failed to prune {key}: {e}");
-            } else {
-                pruned += 1;
+            // Delete excess
+            let mut pruned = 0usize;
+            if domain_keys.len() > body.retention {
+                for key in &domain_keys[body.retention..] {
+                    if let Err(e) = remote_backup::delete_s3(bucket, region, endpoint, access_key, secret_key, key).await {
+                        tracing::warn!("Failed to prune {key}: {e}");
+                    } else {
+                        pruned += 1;
+                    }
+                }
             }
-        }
-    }
 
-    Ok(Json(serde_json::json!({ "pruned": pruned, "total": domain_keys.len() })))
+            Ok(Json(serde_json::json!({ "pruned": pruned, "total": domain_keys.len() })))
+        }
+        "sftp" => {
+            let host = body.destination.host.as_deref()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing host"))?;
+            let port = body.destination.port.unwrap_or(22);
+            let username = body.destination.username.as_deref()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing username"))?;
+            let remote_path = body.destination.remote_path.as_deref().unwrap_or("/backups");
+
+            let files = remote_backup::list_sftp(
+                host,
+                port,
+                username,
+                body.destination.password.as_deref(),
+                body.destination.key_path.as_deref(),
+                remote_path,
+            )
+            .await
+            .map_err(sftp_prune_err)?;
+
+            let total = files
+                .iter()
+                .filter(|f| remote_backup::is_domain_backup_file(f, &body.domain))
+                .count();
+            let to_prune = remote_backup::select_files_to_prune(&files, &body.domain, body.retention);
+            let deleted = if to_prune.is_empty() {
+                0
+            } else {
+                remote_backup::delete_sftp(
+                    host,
+                    port,
+                    username,
+                    body.destination.password.as_deref(),
+                    body.destination.key_path.as_deref(),
+                    remote_path,
+                    &to_prune,
+                )
+                .await
+                .map_err(sftp_prune_err)?
+            };
+
+            Ok(Json(serde_json::json!({
+                "pruned": deleted,
+                "deleted": deleted,
+                "total": total,
+                "message": serde_json::Value::Null,
+            })))
+        }
+        other => Err(err(StatusCode::BAD_REQUEST, &format!("Unknown destination type: {other}"))),
+    }
 }
 
 pub fn router() -> Router<AppState> {
@@ -258,4 +301,18 @@ pub fn router() -> Router<AppState> {
         .route("/backups/upload", post(upload))
         .route("/backups/test-destination", post(test_destination))
         .route("/backups/prune", post(prune))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sftp_prune_err_maps_sshpass_missing_to_failed_dependency() {
+        let (status, _) = sftp_prune_err(remote_backup::SSHPASS_MISSING.to_string());
+        assert_eq!(status, StatusCode::FAILED_DEPENDENCY);
+
+        let (other_status, _) = sftp_prune_err("SFTP list failed: connection refused".to_string());
+        assert_eq!(other_status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }

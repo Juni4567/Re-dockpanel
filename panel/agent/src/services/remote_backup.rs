@@ -769,6 +769,198 @@ pub async fn delete_s3(
     }
 }
 
+/// Normalize a remote SFTP directory for batch `cd` commands while preserving `"/"`.
+fn normalize_sftp_dir(remote_dir: &str) -> Result<String, String> {
+    reject_unquotable_path(remote_dir)?;
+    let trimmed = remote_dir.trim_end_matches('/');
+    if trimmed.is_empty() && remote_dir.starts_with('/') {
+        Ok("/".to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+/// Execute an `sftp -b <batch_file>` script stored in a `0o600` temp file.
+async fn run_sftp_batch_file(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: Option<&str>,
+    key_path: Option<&str>,
+    label: &str,
+    batch_label: &str,
+    timeout_secs: u64,
+    script: &str,
+) -> Result<std::process::Output, String> {
+    let batch_guard = TempFileGuard::create(batch_label, script)?;
+
+    let mut cmd_args = sftp_opts(port, password, key_path);
+    cmd_args.push("-b".into());
+    cmd_args.push(batch_guard.path.clone());
+    cmd_args.push(format!("{username}@{host}"));
+
+    let output = run_sftp(
+        "sftp",
+        cmd_args,
+        password,
+        key_path,
+        timeout_secs,
+        label,
+        None,
+    )
+    .await?;
+
+    drop(batch_guard);
+    Ok(output)
+}
+
+/// Parse `sftp -b` `ls -1` stdout into clean basenames, skipping prompts,
+/// blank lines, `.` / `..`, and trailing-slash directory entries.
+pub fn parse_sftp_ls_output(stdout: &str) -> Vec<String> {
+    let mut files = Vec::new();
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("sftp>") || line.ends_with('/') {
+            continue;
+        }
+        let name = line.rsplit('/').next().unwrap_or("").trim();
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        files.push(name.to_string());
+    }
+    files
+}
+
+/// Match S3's exact backup filename filter for `domain`: a plain basename
+/// starting with `{domain}-` and ending with `.tar.gz`.
+pub fn is_domain_backup_file(filename: &str, domain: &str) -> bool {
+    if domain.is_empty() {
+        return false;
+    }
+    let prefix = format!("{domain}-");
+    !filename.contains('/')
+        && !filename.contains('\n')
+        && !filename.contains('\r')
+        && filename.starts_with(&prefix)
+        && filename.ends_with(".tar.gz")
+}
+
+/// Filter `files` to `{domain}-*.tar.gz`, sort descending (newest first),
+/// and return the older excess entries beyond `keep_count` to delete.
+pub fn select_files_to_prune(files: &[String], domain: &str, keep_count: usize) -> Vec<String> {
+    let mut matching: Vec<String> = files
+        .iter()
+        .filter(|f| is_domain_backup_file(f, domain))
+        .cloned()
+        .collect();
+    matching.sort_by(|a, b| b.cmp(a));
+    matching.into_iter().skip(keep_count).collect()
+}
+
+/// List filenames in `remote_dir` via `sftp -b <batch_file>`.
+pub async fn list_sftp(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: Option<&str>,
+    key_path: Option<&str>,
+    remote_dir: &str,
+) -> Result<Vec<String>, String> {
+    let dir = normalize_sftp_dir(remote_dir)?;
+    let script = if dir.is_empty() {
+        "ls -1\n".to_string()
+    } else {
+        format!("cd {}\nls -1\n", sftp_quote(&dir))
+    };
+
+    let output = run_sftp_batch_file(
+        host,
+        port,
+        username,
+        password,
+        key_path,
+        "List",
+        "sftp-list",
+        30,
+        &script,
+    )
+    .await?;
+
+    if !output.status.success() {
+        return Err(format!("SFTP list failed: {}", command_detail(&output)));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_sftp_ls_output(&stdout))
+}
+
+/// Delete `filenames` inside `remote_dir` via `sftp -b <batch_file>` using `-rm`.
+pub async fn delete_sftp(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: Option<&str>,
+    key_path: Option<&str>,
+    remote_dir: &str,
+    filenames: &[String],
+) -> Result<usize, String> {
+    let dir = normalize_sftp_dir(remote_dir)?;
+    if filenames.is_empty() {
+        return Ok(0);
+    }
+
+    for name in filenames {
+        reject_unquotable_path(name)?;
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+            return Err(format!("Invalid remote filename for deletion: {name}"));
+        }
+    }
+
+    let mut script = String::new();
+    if !dir.is_empty() {
+        script.push_str(&format!("cd {}\n", sftp_quote(&dir)));
+    }
+    for name in filenames {
+        script.push_str(&format!("-rm {}\n", sftp_quote(name)));
+    }
+
+    let output = run_sftp_batch_file(
+        host,
+        port,
+        username,
+        password,
+        key_path,
+        "Delete",
+        "sftp-delete",
+        60,
+        &script,
+    )
+    .await?;
+
+    if !output.status.success() {
+        return Err(format!("SFTP delete failed: {}", command_detail(&output)));
+    }
+
+    // `-rm` keeps batch execution going if a single file cannot be removed;
+    // subtract per-file failures logged on stderr so the returned count is honest.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let failed = stderr
+        .lines()
+        .filter(|line| {
+            line.contains("Couldn't delete file") || line.contains("Couldn't remove file")
+        })
+        .count();
+    if failed > 0 {
+        tracing::warn!(
+            "SFTP batch prune reported {failed} failed deletion(s) in {dir}: {}",
+            stderr.trim()
+        );
+    }
+
+    Ok(filenames.len().saturating_sub(failed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,6 +1062,70 @@ mod tests {
             stderr: b"err".to_vec(),
         };
         assert_eq!(command_detail(&both), "err | out");
+    }
+
+    #[test]
+    fn parse_sftp_ls_output_skips_prompts_and_dots() {
+        let raw = "\
+sftp> cd \"/backups\"\n\
+sftp> ls -1\r\n\
+.\n\
+..\r\n\
+/backups/.\n\
+/backups/..\n\
+subdir/\n\
+/backups/nested/\n\
+\n\
+   \n\
+foo.com-2026-01.tar.gz\r\n\
+/backups/foo.com-2026-02.tar.gz\n\
+/my backups/foo.com-my backup 2026-03.tar.gz\n";
+        assert_eq!(
+            parse_sftp_ls_output(raw),
+            vec![
+                "foo.com-2026-01.tar.gz",
+                "foo.com-2026-02.tar.gz",
+                "foo.com-my backup 2026-03.tar.gz",
+            ]
+        );
+    }
+
+    #[test]
+    fn select_files_to_prune_respects_domain_and_keep_count() {
+        let files: Vec<String> = vec![
+            "foo.com-2026-01.tar.gz".into(),
+            "foo.com-2026-03.tar.gz".into(),
+            "foo.com-2026-02.tar.gz".into(),
+            "foo.com.br-2025-01.tar.gz".into(),
+            "other.tar.gz".into(),
+            "foo.com-notes.txt".into(),
+            "subdir/foo.com-2024-01.tar.gz".into(),
+        ];
+
+        assert_eq!(
+            select_files_to_prune(&files, "foo.com", 2),
+            vec!["foo.com-2026-01.tar.gz".to_string()]
+        );
+        assert!(select_files_to_prune(&files, "foo.com", 3).is_empty());
+        assert!(select_files_to_prune(&files, "foo.com", 10).is_empty());
+        assert_eq!(
+            select_files_to_prune(&files, "foo.com", 0),
+            vec![
+                "foo.com-2026-03.tar.gz".to_string(),
+                "foo.com-2026-02.tar.gz".to_string(),
+                "foo.com-2026-01.tar.gz".to_string(),
+            ]
+        );
+        assert!(select_files_to_prune(&files, "", 0).is_empty());
+    }
+
+    #[test]
+    fn normalize_sftp_dir_preserves_root_and_rejects_newlines() {
+        assert_eq!(normalize_sftp_dir("/backups/").unwrap(), "/backups");
+        assert_eq!(normalize_sftp_dir("/").unwrap(), "/");
+        assert_eq!(normalize_sftp_dir("").unwrap(), "");
+        assert!(normalize_sftp_dir("/backups\nrm -rf").is_err());
+        assert!(normalize_sftp_dir("/backups\rrm").is_err());
     }
 
     /// End-to-end against a real sshd running `ForceCommand internal-sftp`.
