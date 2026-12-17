@@ -264,8 +264,19 @@ export default function SystemLogsContent() {
                   return (
                     <tr
                       key={entry.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isExpanded}
                       onClick={() => setExpandedId(isExpanded ? null : entry.id)}
-                      className={`hover:bg-dark-700/30 transition-colors cursor-pointer ${isExpanded ? "bg-dark-700/20" : ""}`}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          const target = e.target as HTMLElement | null;
+                          if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                          e.preventDefault();
+                          setExpandedId(isExpanded ? null : entry.id);
+                        }
+                      }}
+                      className={`hover:bg-dark-700/30 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${isExpanded ? "bg-dark-700/20" : ""}`}
                     >
                       <td className="px-5 py-3 text-sm text-dark-200 whitespace-nowrap font-mono align-top">{timeAgo(entry.created_at)}</td>
                       <td className="px-5 py-3 align-top">
@@ -298,8 +309,19 @@ export default function SystemLogsContent() {
                 return (
                   <div
                     key={entry.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={isExpanded}
                     onClick={() => setExpandedId(isExpanded ? null : entry.id)}
-                    className={`px-4 py-3 space-y-1.5 cursor-pointer ${isExpanded ? "bg-dark-700/20" : ""}`}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        const target = e.target as HTMLElement | null;
+                        if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                        e.preventDefault();
+                        setExpandedId(isExpanded ? null : entry.id);
+                      }
+                    }}
+                    className={`px-4 py-3 space-y-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${isExpanded ? "bg-dark-700/20" : ""}`}
                   >
                     <div className="flex items-center justify-between">
                       <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium font-mono ${badge.bg} ${badge.text}`}>{entry.level}</span>

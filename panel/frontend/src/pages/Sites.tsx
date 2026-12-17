@@ -9,7 +9,7 @@ import ProvisionLog, {
 } from "../components/ProvisionLog";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { PrereqCallout, useDnsPrereq } from "../components/Prerequisite";
-import { FieldHelp, InfoTip } from "../components/FieldHelp";
+import { FieldHelp, InfoTip, MetricInfoTip } from "../components/FieldHelp";
 import PhpVersionPicker from "../components/PhpVersionPicker";
 import CreateSiteModal from "../components/CreateSiteModal";
 import SiteThumbnail, { warmSiteThumbnailCache } from "../components/SiteThumbnail";
@@ -234,7 +234,10 @@ export default function Sites() {
   const fetchSites = () => {
     api
       .get<Site[]>(allSites ? "/admin/sites" : "/sites")
-      .then(setSites)
+      .then((rows) => {
+        setSites(rows);
+        setError("");
+      })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
 
@@ -1019,7 +1022,21 @@ export default function Sites() {
     <div className="animate-fade-up">
       <div className="page-header">
         <div>
-          <h1 className="page-header-title">Sites</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="page-header-title">Sites</h1>
+            <MetricInfoTip
+              label="Site Runtimes & Storage"
+              description={
+                isDesktopApp()
+                  ? "Manage local PHP, WordPress, Node.js, Python, and static sites with per-site document roots, SSL, and disk usage tracking."
+                  : "Manage hosted sites across nginx and PHP-FPM/proxy runtimes with SSL certificates, disk usage, and monthly HTTP traffic metrics."
+              }
+              items={[
+                "Disk Usage includes the site's document root; Traffic / mo reflects served HTTP bytes this month.",
+                "Switch between Table and Grid views or sort by domain, disk, or traffic.",
+              ]}
+            />
+          </div>
           <p className="page-header-subtitle">Manage your websites and applications</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -1053,9 +1070,11 @@ export default function Sites() {
             <option value="traffic">Traffic</option>
           </select>
           <button
+            type="button"
             onClick={() => setSortOrder(o => o === "asc" ? "desc" : "asc")}
             className="p-1.5 bg-dark-800 border border-dark-600 rounded-lg text-dark-200 hover:text-dark-50 text-xs font-mono"
             title={sortOrder === "asc" ? "Ascending order" : "Descending order"}
+            aria-label={sortOrder === "asc" ? "Sort ascending (click to switch to descending)" : "Sort descending (click to switch to ascending)"}
           >
             {sortOrder === "asc" ? "↑" : "↓"}
           </button>
@@ -1135,9 +1154,22 @@ export default function Sites() {
       )}
 
       {error && !showForm && (
-        <div role="alert" className="bg-danger-500/10 text-danger-400 text-sm px-4 py-3 rounded-lg border border-danger-500/20 mb-4">
-          {error}
-          <button onClick={() => setError("")} className="float-right font-bold" aria-label="Close error">&times;</button>
+        <div role="alert" className="bg-danger-500/10 text-danger-400 text-sm px-4 py-3 rounded-lg border border-danger-500/20 mb-4 flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setError("");
+                setLoading(true);
+                fetchSites();
+              }}
+              className="px-3 py-1 bg-danger-500/20 hover:bg-danger-500/30 text-danger-300 rounded text-xs font-medium transition-colors"
+            >
+              Retry
+            </button>
+            <button type="button" onClick={() => setError("")} className="font-bold px-1" aria-label="Close error">&times;</button>
+          </div>
         </div>
       )}
 
@@ -1900,7 +1932,7 @@ export default function Sites() {
             </div>
           ))}
         </div>
-      ) : sites.length === 0 ? (
+      ) : error ? null : sites.length === 0 ? (
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-12 text-center">
           <svg className="w-12 h-12 mx-auto text-dark-300 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9.004 9.004 0 0 0 8.716-6.747M12 21a9.004 9.004 0 0 1-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 0 1 7.843 4.582M12 3a8.997 8.997 0 0 0-7.843 4.582m15.686 0A11.953 11.953 0 0 1 12 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0 1 21 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0 1 12 16.5a17.92 17.92 0 0 1-8.716-2.247m0 0A9 9 0 0 1 3 12c0-1.47.353-2.856.978-4.082" />
@@ -1993,9 +2025,11 @@ export default function Sites() {
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
                                 <button
+                                  type="button"
                                   onClick={() => copyDomain(site.domain)}
                                   className="p-1 rounded text-dark-300 hover:text-dark-100 hover:bg-dark-700 transition-colors"
                                   title={copiedDomain === site.domain ? "Copied!" : "Copy domain"}
+                                  aria-label={`Copy domain ${site.domain}`}
                                 >
                                   {copiedDomain === site.domain ? (
                                     <svg className="w-3.5 h-3.5 text-rust-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2013,6 +2047,7 @@ export default function Sites() {
                                   rel="noopener noreferrer"
                                   className="p-1 rounded text-dark-300 hover:text-dark-100 hover:bg-dark-700 transition-colors"
                                   title="Open in new tab"
+                                  aria-label={`Open ${site.domain} in new tab`}
                                 >
                                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
@@ -2044,12 +2079,12 @@ export default function Sites() {
                                   {m?.traffic_bytes_this_month ? `${formatSize(m.traffic_bytes_this_month)} / mo` : "0 B / mo"}
                                 </span>
                               </div>
-                              <div className="pt-1 border-t border-dark-700/60 truncate" title={m?.server_location || `/var/www/${site.domain}/public`}>
+                              <div className="pt-1 border-t border-dark-700/60 truncate" title={m?.server_location || (isDesktopApp() ? "Site root" : `/var/www/${site.domain}/public`)}>
                                 <span className="text-[11px] text-dark-400 font-mono flex items-center gap-1 truncate">
                                   <svg className="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
                                   </svg>
-                                  {m?.server_location || `/var/www/${site.domain}/public`}
+                                  {m?.server_location || (isDesktopApp() ? "Site root" : `/var/www/${site.domain}/public`)}
                                 </span>
                               </div>
                             </div>
@@ -2186,9 +2221,11 @@ export default function Sites() {
                                     {site.domain}
                                   </Link>
                                   <button
+                                    type="button"
                                     onClick={() => copyDomain(site.domain)}
                                     className="p-1 rounded text-dark-300 hover:text-dark-100 hover:bg-dark-700 transition-colors"
                                     title={copiedDomain === site.domain ? "Copied!" : "Copy domain"}
+                                    aria-label={`Copy domain ${site.domain}`}
                                   >
                                     {copiedDomain === site.domain ? (
                                       <svg className="w-3.5 h-3.5 text-rust-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2206,6 +2243,7 @@ export default function Sites() {
                                     rel="noopener noreferrer"
                                     className="p-1 rounded text-dark-300 hover:text-dark-100 hover:bg-dark-700 transition-colors"
                                     title="Open in new tab"
+                                    aria-label={`Open ${site.domain} in new tab`}
                                   >
                                     <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
@@ -2213,17 +2251,17 @@ export default function Sites() {
                                   </a>
                                 </div>
                                 <div className="text-[11px] text-dark-400 font-mono xl:hidden truncate">
-                                  {m?.server_location || `/var/www/${site.domain}/public`}
+                                  {m?.server_location || (isDesktopApp() ? "Site root" : `/var/www/${site.domain}/public`)}
                                 </div>
                               </div>
                             </div>
                           </td>
                           <td className="px-5 py-4 text-xs font-mono text-dark-300 hidden xl:table-cell max-w-xs truncate">
-                            <span className="flex items-center gap-1.5 truncate" title={m?.server_location || `/var/www/${site.domain}/public`}>
+                            <span className="flex items-center gap-1.5 truncate" title={m?.server_location || (isDesktopApp() ? "Site root" : `/var/www/${site.domain}/public`)}>
                               <svg className="w-3.5 h-3.5 text-dark-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
                               </svg>
-                              <span className="truncate">{m?.server_location || `/var/www/${site.domain}/public`}</span>
+                              <span className="truncate">{m?.server_location || (isDesktopApp() ? "Site root" : `/var/www/${site.domain}/public`)}</span>
                             </span>
                           </td>
                           <td className="px-4 py-4 text-xs font-mono text-dark-100 whitespace-nowrap">

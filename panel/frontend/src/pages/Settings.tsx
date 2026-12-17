@@ -1258,9 +1258,15 @@ export default function Settings() {
               <label className="block text-sm font-medium text-dark-100 mb-1">Accent Color</label>
               <div className="flex gap-2">
                 {["#22c55e", "#3b82f6", "#8b5cf6", "#ec4899", "#f59e0b", "#ef4444"].map(color => (
-                  <button key={color} onClick={() => setSettings({ ...settings, accent_color: color })}
+                  <button
+                    key={color}
+                    type="button"
+                    aria-label={`Select accent color ${color}`}
+                    aria-pressed={settings.accent_color === color}
+                    onClick={() => setSettings({ ...settings, accent_color: color })}
                     className={`w-8 h-8 rounded-full border-2 ${settings.accent_color === color ? "border-white" : "border-transparent"}`}
-                    style={{ backgroundColor: color }} />
+                    style={{ backgroundColor: color }}
+                  />
                 ))}
               </div>
             </div>
@@ -1283,7 +1289,7 @@ export default function Settings() {
                 aria-label="Hide DockPanel Branding"
                 onClick={() => setSettings({ ...settings, hide_branding: settings.hide_branding === "true" ? "false" : "true" })}
                 className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${settings.hide_branding === "true" ? "bg-rust-500" : "bg-dark-600"}`}>
-                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.hide_branding === "true" ? "translate-x-5.5 left-0.5" : "left-0.5"}`} />
+                <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full transition-transform ${settings.hide_branding === "true" ? "translate-x-5 left-0.5" : "left-0.5"}`} />
               </button>
             </div>
             <button onClick={async () => {

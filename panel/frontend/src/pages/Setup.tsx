@@ -2,11 +2,14 @@ import { useState, FormEvent } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useAuth } from "../context/AuthContext";
+import { useBranding } from "../context/BrandingContext";
 import { FieldHelp } from "../components/FieldHelp";
 
 export default function Setup() {
   const navigate = useNavigate();
   const { login } = useAuth();
+  const branding = useBranding();
+  const brandTitle = branding.panelName && branding.panelName !== "DockPanel" ? branding.panelName : "Re-DockPanel";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -77,8 +80,10 @@ export default function Setup() {
               <rect x="18" y="18" width="10" height="10" rx="2" opacity="0.5" />
             </svg>
           </div>
-          <h1 className="text-base font-bold text-rust-500 uppercase font-mono tracking-widest">DockPanel</h1>
-          <p className="text-dark-200 text-sm mt-1">Set up your DockPanel administrator</p>
+          {!branding.hideBranding && (
+            <h1 className="text-base font-bold text-rust-500 uppercase font-mono tracking-widest">{brandTitle}</h1>
+          )}
+          <p className="text-dark-200 text-sm mt-1">Set up your {branding.hideBranding ? "panel" : brandTitle} administrator</p>
         </div>
 
         <form onSubmit={handleSubmit} className="bg-dark-800 rounded-lg border border-dark-600 p-6 space-y-4">

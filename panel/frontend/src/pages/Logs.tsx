@@ -850,7 +850,11 @@ function SiteLogsContent() {
               </div>
             </div>
           ) : statsLoading ? (
-            <div className="text-dark-300 text-sm">Loading stats...</div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3" aria-label="Loading stats">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-16 bg-dark-700/60 rounded animate-pulse" />
+              ))}
+            </div>
           ) : (
             <div className="text-dark-300 text-sm">No stats available</div>
           )}
@@ -916,7 +920,10 @@ function SiteLogsContent() {
               )}
             </div>
           ) : sizesLoading ? (
-            <div className="text-dark-300 text-sm">Loading...</div>
+            <div className="space-y-2" aria-label="Loading log sizes">
+              <div className="h-9 bg-dark-700/60 rounded animate-pulse" />
+              <div className="h-9 bg-dark-700/60 rounded animate-pulse" />
+            </div>
           ) : (
             <div className="text-dark-300 text-sm">No data available</div>
           )}
@@ -1038,8 +1045,10 @@ function SecurityAuditContent() {
       )}
 
       {loading ? (
-        <div className="bg-dark-800 rounded-lg border border-dark-600 p-8 text-center text-sm text-dark-300 font-mono">
-          Loading security audit log...
+        <div className="bg-dark-800 rounded-lg border border-dark-600 p-5 space-y-3" aria-label="Loading security audit log">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-9 bg-dark-700/60 rounded animate-pulse" />
+          ))}
         </div>
       ) : entries.length === 0 ? (
         <div className="bg-dark-800 rounded-lg border border-dark-600 p-8 text-center text-sm text-dark-300">

@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import { api, withDesktopToken } from "../api";
 import { formatSize, formatDate, timeAgo } from "../utils/format";
 import { PrereqList, type PrereqResult } from "../components/Prerequisite";
-import { FieldHelp } from "../components/FieldHelp";
+import { FieldHelp, MetricInfoTip } from "../components/FieldHelp";
 
 interface ServerSla {
   server_id: string | null;
@@ -276,6 +276,7 @@ export default function BackupOrchestrator() {
   const [unifiedOffset, setUnifiedOffset] = useState(0);
   const [unifiedLoading, setUnifiedLoading] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [message, setMessage] = useActionFeedback("backups");
   const [showDestForm, setShowDestForm] = useState(false);
   const [editingDestId, setEditingDestId] = useState<string | null>(null);
@@ -297,18 +298,25 @@ export default function BackupOrchestrator() {
 
   const loadAll = async () => {
     setLoading(true);
+    setLoadError("");
+    let failed = 0;
+    const track = <T,>(p: Promise<T>, fallback: T): Promise<T> =>
+      p.catch(() => {
+        failed += 1;
+        return fallback;
+      });
     try {
       const [h, p, db, vol, ver, drl, dest, dbs, srv, pre] = await Promise.all([
-        api.get<BackupHealth>("/backup-orchestrator/health").catch(() => null),
-        api.get<BackupPolicy[]>("/backup-orchestrator/policies").catch(() => []),
-        api.get<DatabaseBackup[]>("/backup-orchestrator/db-backups").catch(() => []),
-        api.get<VolumeBackup[]>("/backup-orchestrator/volume-backups").catch(() => []),
-        api.get<Verification[]>("/backup-orchestrator/verifications").catch(() => []),
-        api.get<DrillsResponse>(`/backup-orchestrator/drills?limit=${DRILLS_PAGE_SIZE}&offset=0`).catch(() => ({ items: [], total: 0 })),
-        api.get<Destination[]>("/backup-destinations").catch(() => []),
-        api.get<Database[]>("/databases").catch(() => []),
-        api.get<ServerRow[]>("/servers").catch(() => []),
-        api.get<{ checks: PrereqResult[] }>("/backup-orchestrator/preflight").catch(() => ({ checks: [] })),
+        track<BackupHealth | null>(api.get<BackupHealth>("/backup-orchestrator/health"), null),
+        track(api.get<BackupPolicy[]>("/backup-orchestrator/policies"), []),
+        track(api.get<DatabaseBackup[]>("/backup-orchestrator/db-backups"), []),
+        track(api.get<VolumeBackup[]>("/backup-orchestrator/volume-backups"), []),
+        track(api.get<Verification[]>("/backup-orchestrator/verifications"), []),
+        track(api.get<DrillsResponse>(`/backup-orchestrator/drills?limit=${DRILLS_PAGE_SIZE}&offset=0`), { items: [], total: 0 }),
+        track(api.get<Destination[]>("/backup-destinations"), []),
+        track(api.get<Database[]>("/databases"), []),
+        track(api.get<ServerRow[]>("/servers"), []),
+        track(api.get<{ checks: PrereqResult[] }>("/backup-orchestrator/preflight"), { checks: [] }),
       ]);
       setHealth(h);
       setPolicies(p);
@@ -321,8 +329,15 @@ export default function BackupOrchestrator() {
       setDatabases(dbs);
       setServers(srv);
       setPrereqs(pre.checks ?? []);
+      if (failed > 0) {
+        setLoadError(
+          failed === 10
+            ? "Failed to load backup orchestrator data. Check API/agent connectivity."
+            : `${failed} backup data request${failed === 1 ? "" : "s"} failed — displayed metrics may be incomplete.`
+        );
+      }
     } catch (e) {
-      setMessage({ text: e instanceof Error ? e.message : "Failed to load", type: "error" });
+      setLoadError(e instanceof Error ? e.message : "Failed to load backup orchestrator");
     } finally {
       setLoading(false);
     }
@@ -675,19 +690,59 @@ export default function BackupOrchestrator() {
     { key: "destinations", label: "Destinations" },
   ];
 
+  const pageHeader = (
+    <div className="page-header">
+      <div>
+        <div className="flex items-center gap-2">
+          <h1 className="page-header-title">Backup Orchestrator</h1>
+          <MetricInfoTip
+            label="Backup Orchestration & Restore Confidence"
+            description="Centralized policies, off-site destinations, checksum verifications, and automated restore drills across sites, databases, and volumes."
+            items={[
+              "Restore Confidence tracks the percentage of recent backups that passed automated verification.",
+              "Configure remote S3, B2, or SFTP targets in the Destinations tab.",
+            ]}
+          />
+        </div>
+        <p className="page-header-subtitle">Database, volume &amp; site backups with verification</p>
+      </div>
+    </div>
+  );
+
   if (loading) {
-    return <div className="p-8 text-center text-dark-300 font-mono">Loading backup orchestrator...</div>;
+    return (
+      <div>
+        {pageHeader}
+        <div className="p-6 lg:p-8 space-y-4">
+          <div className="h-10 bg-dark-700/60 rounded animate-pulse w-80" />
+          <div className="h-32 bg-dark-700/60 rounded animate-pulse" />
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-20 bg-dark-700/60 rounded animate-pulse" />
+            ))}
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
-    <div className="p-6 lg:p-8">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
-        <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Backup Orchestrator</h1>
-          <p className="text-sm text-dark-200 mt-1 font-mono">Database, volume & site backups with verification</p>
+    <div>
+      {pageHeader}
+      <div className="p-6 lg:p-8">
+
+      {loadError && (
+        <div role="alert" className="mb-4 px-4 py-3 rounded-lg bg-danger-500/10 border border-danger-500/30 text-danger-400 text-sm font-mono flex items-center justify-between gap-3">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => { void loadAll(); }}
+            className="px-3 py-1 bg-danger-500/20 hover:bg-danger-500/30 text-danger-300 rounded text-xs font-medium transition-colors shrink-0"
+          >
+            Retry
+          </button>
         </div>
-      </div>
+      )}
 
       {/* Message */}
       {message.text && (
@@ -783,6 +838,7 @@ export default function BackupOrchestrator() {
           onDelete={deleteDest}
         />
       )}
+      </div>
     </div>
   );
 }
@@ -907,7 +963,17 @@ function SlaCard({ health }: { health: BackupHealth }) {
   return (
     <div className={`bg-dark-800 rounded-lg border ${tone.ring} overflow-hidden`}>
       <div className={`px-5 py-3 border-b border-dark-600 ${tone.band} flex items-center justify-between`}>
-        <h3 className="text-xs font-medium text-dark-100 uppercase font-mono tracking-widest">Restore Confidence</h3>
+        <div className="flex items-center gap-2">
+          <h3 className="text-xs font-medium text-dark-100 uppercase font-mono tracking-widest">Restore Confidence</h3>
+          <MetricInfoTip
+            label="Restore Confidence SLA"
+            description="Percentage of backups in the configured sliding window that passed checksum and restore verification."
+            items={[
+              "95%+ verified: healthy green posture.",
+              "80–94% verified: warning — inspect failing or pending verifications.",
+            ]}
+          />
+        </div>
         <span className="text-[10px] text-dark-300 font-mono">last {health.sla_window} backups</span>
       </div>
 

@@ -38,7 +38,7 @@ export default function Account() {
             <p className="text-sm text-dark-200 leading-relaxed">
               You are signed in automatically as{" "}
               <span className="font-mono text-rust-400">{user?.email || "local@dockpanel.desktop"}</span>{" "}
-              in DockPanel Desktop. Multi-user authentication, 2FA, passkeys, SSH sessions, and API
+              in Re-DockPanel Desktop. Multi-user authentication, 2FA, passkeys, SSH sessions, and API
               tokens are only used on remote Linux server panels.
             </p>
           </div>

@@ -1115,8 +1115,19 @@ export default function Security() {
                       {fail2ban.jails.map((jail) => (
                         <tr
                           key={jail.name}
-                          className="table-row-hover cursor-pointer"
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={selectedJail === jail.name}
+                          className="table-row-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500"
                           onClick={() => { if (selectedJail === jail.name) { setSelectedJail(null); } else { loadBannedIps(jail.name); if (!banJail) setBanJail(jail.name); } }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              const target = e.target as HTMLElement | null;
+                              if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                              e.preventDefault();
+                              if (selectedJail === jail.name) { setSelectedJail(null); } else { loadBannedIps(jail.name); if (!banJail) setBanJail(jail.name); }
+                            }
+                          }}
                         >
                           <td className="px-5 py-2.5 text-sm text-dark-50 font-mono flex items-center gap-2">
                             <svg className={`w-3 h-3 text-dark-300 transition-transform ${selectedJail === jail.name ? "rotate-90" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

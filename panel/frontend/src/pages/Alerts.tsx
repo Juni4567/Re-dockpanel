@@ -8,6 +8,7 @@ import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import Modal from "../components/Modal";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Tabs from "../components/Tabs";
+import { MetricInfoTip } from "../components/FieldHelp";
 
 function extractApiError(e: unknown, fallback: string): string {
   if (e instanceof ApiError && e.message) return e.message;
@@ -125,7 +126,7 @@ const SEVERITY_STYLES: Record<string, { bg: string; text: string; dot: string }>
 
 type TabId = "alerts" | "runbooks" | "on-call" | "policies";
 
-export default function Alerts() {
+export default function Alerts({ embedded = false }: { embedded?: boolean }) {
   // Alerts themselves are user-scoped and every action on them is open to the
   // owner, which is why this whole surface sits on a nav row with no role flag.
   // The other three tabs are not: their endpoints are administrator-only to the
@@ -137,6 +138,7 @@ export default function Alerts() {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [summary, setSummary] = useState<AlertSummary>({ firing: 0, acknowledged: 0, resolved: 0 });
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [statusFilter, setStatusFilter] = useState("firing");
   const [typeFilter, setTypeFilter] = useState("");
   const [message, setMessage] = useNullableActionFeedback("alerts");
@@ -183,9 +185,11 @@ export default function Alerts() {
       if (ac.signal.aborted) return;
       setAlerts(data);
       setSummary(sum);
+      setError("");
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return;
       logger.error("Failed to load alerts:", e);
+      setError(extractApiError(e, "Failed to load alerts"));
     } finally {
       if (alertsAbortRef.current === ac) setLoading(false);
     }
@@ -258,14 +262,15 @@ export default function Alerts() {
 
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-header-title">Alerts</h1>
-          <p className="page-header-subtitle">Monitor and manage system alerts</p>
-        </div>
-        <div className="flex items-center gap-2">
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-base font-semibold text-dark-50">Alerts</h2>
+            <p className="text-xs text-dark-300 mt-0.5">Monitor and manage system alerts</p>
+          </div>
           {tab === "alerts" && (
             <button
+              type="button"
               onClick={fetchAlerts}
               className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-600 rounded-lg text-sm transition-colors"
             >
@@ -273,9 +278,27 @@ export default function Alerts() {
             </button>
           )}
         </div>
-      </div>
+      ) : (
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Alerts</h1>
+            <p className="page-header-subtitle">Monitor and manage system alerts</p>
+          </div>
+          <div className="flex items-center gap-2">
+            {tab === "alerts" && (
+              <button
+                type="button"
+                onClick={fetchAlerts}
+                className="px-3 py-1.5 bg-dark-700 text-dark-200 hover:bg-dark-600 hover:text-dark-100 border border-dark-600 rounded-lg text-sm transition-colors"
+              >
+                Refresh
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
-      <div className="p-6 lg:p-8">
+      <div className={embedded ? "" : "p-6 lg:p-8"}>
 
       <Tabs
         ariaLabel="Alerts sections"
@@ -306,41 +329,74 @@ export default function Alerts() {
 
       {tab === "alerts" && (
         <>
+          {error && (
+            <div role="alert" className="mb-4 px-4 py-3 rounded-lg bg-danger-500/10 border border-danger-500/30 text-danger-400 text-sm flex items-center justify-between gap-3">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => { setError(""); void fetchAlerts(); }}
+                className="px-3 py-1 bg-danger-500/20 hover:bg-danger-500/30 text-danger-300 rounded text-xs font-medium transition-colors shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Summary cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
             <div
-              className={`p-4 rounded-lg border cursor-pointer transition-colors ${
+              className={`relative rounded-lg border transition-colors ${
                 statusFilter === "firing"
                   ? "bg-danger-500/10 border-danger-500/30"
                   : "bg-dark-800 border-dark-500 hover:border-dark-400"
               }`}
-              onClick={() => setStatusFilter(statusFilter === "firing" ? "" : "firing")}
             >
-              <div className="text-2xl font-bold text-danger-400">{summary.firing}</div>
-              <div className="text-sm text-dark-200">Firing</div>
+              <button
+                type="button"
+                aria-pressed={statusFilter === "firing"}
+                onClick={() => setStatusFilter(statusFilter === "firing" ? "" : "firing")}
+                className="w-full h-full text-left p-4 pr-10 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500"
+              >
+                <div className="text-2xl font-bold text-danger-400">{summary.firing}</div>
+                <div className="text-sm text-dark-200">Firing</div>
+              </button>
+              <div className="absolute top-3.5 right-3.5">
+                <MetricInfoTip
+                  label="Firing Alerts & Escalation"
+                  description="Active alerts paging configured channels. Unacknowledged alerts keep re-paging every 30 minutes until acknowledged or resolved."
+                  items={[
+                    "Click a status card to toggle filtering the alert list below.",
+                    "Click an alert row to view runbook steps and acknowledge or resolve it.",
+                  ]}
+                />
+              </div>
             </div>
-            <div
-              className={`p-4 rounded-lg border cursor-pointer transition-colors ${
+            <button
+              type="button"
+              aria-pressed={statusFilter === "acknowledged"}
+              onClick={() => setStatusFilter(statusFilter === "acknowledged" ? "" : "acknowledged")}
+              className={`p-4 rounded-lg border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
                 statusFilter === "acknowledged"
                   ? "bg-warn-500/10 border-warn-500/30"
                   : "bg-dark-800 border-dark-500 hover:border-dark-400"
               }`}
-              onClick={() => setStatusFilter(statusFilter === "acknowledged" ? "" : "acknowledged")}
             >
               <div className="text-2xl font-bold text-warn-400">{summary.acknowledged}</div>
               <div className="text-sm text-dark-200">Acknowledged</div>
-            </div>
-            <div
-              className={`p-4 rounded-lg border cursor-pointer transition-colors ${
+            </button>
+            <button
+              type="button"
+              aria-pressed={statusFilter === "resolved"}
+              onClick={() => setStatusFilter(statusFilter === "resolved" ? "" : "resolved")}
+              className={`p-4 rounded-lg border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
                 statusFilter === "resolved"
                   ? "bg-rust-500/10 border-rust-500/30"
                   : "bg-dark-800 border-dark-500 hover:border-dark-400"
               }`}
-              onClick={() => setStatusFilter(statusFilter === "resolved" ? "" : "resolved")}
             >
               <div className="text-2xl font-bold text-rust-400">{summary.resolved}</div>
               <div className="text-sm text-dark-200">Resolved (30d)</div>
-            </div>
+            </button>
           </div>
 
           {/* Type filter */}
@@ -373,7 +429,7 @@ export default function Alerts() {
                 <div key={i} className="h-20 bg-dark-800 rounded-lg animate-pulse" />
               ))}
             </div>
-          ) : alerts.length === 0 ? (
+          ) : error ? null : alerts.length === 0 ? (
             <div className="text-center py-16">
               <svg className="w-12 h-12 mx-auto text-dark-300 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M14.857 17.082a23.848 23.848 0 0 0 5.454-1.31A8.967 8.967 0 0 1 18 9.75V9A6 6 0 0 0 6 9v.75a8.967 8.967 0 0 1-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 0 1-5.714 0m5.714 0a3 3 0 1 1-5.714 0" />
@@ -519,7 +575,10 @@ export default function Alerts() {
                     {isOpen && (
                       <div className="border-t border-dark-500 bg-dark-900/40 px-4 py-3">
                         {runbook === undefined ? (
-                          <div className="text-sm text-dark-300">Loading runbook...</div>
+                          <div className="space-y-2 py-1" aria-label="Loading runbook">
+                            <div className="h-3.5 w-36 bg-dark-700/60 rounded animate-pulse" />
+                            <div className="h-3 w-full bg-dark-700/60 rounded animate-pulse" />
+                          </div>
                         ) : runbook === null ? (
                           <div className="text-sm text-dark-300">No runbook for this alert type yet. Add one in the Runbooks tab.</div>
                         ) : (

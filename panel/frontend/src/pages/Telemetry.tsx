@@ -902,8 +902,20 @@ export default function Telemetry() {
                 <tbody>
                   {events.map(ev => (
                     <Fragment key={ev.id}>
-                      <tr onClick={() => setExpandedEvent(expandedEvent === ev.id ? null : ev.id)}
-                        className="border-b border-dark-700 hover:bg-dark-700 cursor-pointer transition-colors">
+                      <tr
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={expandedEvent === ev.id}
+                        onClick={() => setExpandedEvent(expandedEvent === ev.id ? null : ev.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            const target = e.target as HTMLElement | null;
+                            if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                            e.preventDefault();
+                            setExpandedEvent(expandedEvent === ev.id ? null : ev.id);
+                          }
+                        }}
+                        className="border-b border-dark-700 hover:bg-dark-700 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500">
                         <td className="px-3 py-2">
                           <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${EVENT_TYPE_COLORS[ev.event_type] || "text-dark-300"}`}>
                             {ev.event_type}

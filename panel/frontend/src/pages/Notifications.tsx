@@ -233,12 +233,20 @@ export default function Notifications() {
 
   if (loading && notifs.length === 0) {
     return (
-      <div className="p-6 md:p-8">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 w-48 bg-dark-700 rounded" />
-          <div className="h-20 bg-dark-700 rounded-lg" />
-          <div className="h-20 bg-dark-700 rounded-lg" />
-          <div className="h-20 bg-dark-700 rounded-lg" />
+      <div>
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Notifications</h1>
+            <p className="page-header-subtitle">System alerts and activity feed</p>
+          </div>
+        </div>
+        <div className="p-6 lg:p-8">
+          <div className="animate-pulse space-y-4">
+            <div className="h-8 w-48 bg-dark-700/60 rounded" />
+            <div className="h-20 bg-dark-700/60 rounded-lg" />
+            <div className="h-20 bg-dark-700/60 rounded-lg" />
+            <div className="h-20 bg-dark-700/60 rounded-lg" />
+          </div>
         </div>
       </div>
     );
@@ -247,12 +255,12 @@ export default function Notifications() {
   const filtering = unreadOnly || category !== "";
 
   return (
-    <div className="p-6 md:p-8">
+    <div>
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
+      <div className="page-header">
         <div>
-          <h1 className="text-2xl font-bold text-dark-50">Notifications</h1>
-          <p className="text-sm text-dark-400 mt-1">
+          <h1 className="page-header-title">Notifications</h1>
+          <p className="page-header-subtitle">
             {unreadCount > 0
               ? `${unreadCount} unread notification${unreadCount !== 1 ? "s" : ""}`
               : "All caught up"}
@@ -292,6 +300,8 @@ export default function Notifications() {
           )}
         </div>
       </div>
+
+      <div className="p-6 lg:p-8">
 
       {/* Filters. Categories come from the server's own GROUP BY rather than a
           hardcoded list, so a new producer's category appears here the first
@@ -339,8 +349,19 @@ export default function Notifications() {
       </div>
 
       {error && (
-        <div className="mb-4 p-3 rounded-lg bg-danger-500/10 text-danger-400 text-sm border border-danger-500/20">
-          {error}
+        <div role="alert" className="mb-4 p-3 rounded-lg bg-danger-500/10 text-danger-400 text-sm border border-danger-500/20 flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              load();
+              loadSummary();
+            }}
+            className="px-3 py-1 bg-danger-500/20 hover:bg-danger-500/30 text-danger-300 rounded text-xs font-medium transition-colors shrink-0"
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -530,6 +551,7 @@ export default function Notifications() {
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

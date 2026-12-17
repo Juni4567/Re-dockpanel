@@ -790,10 +790,21 @@ export default function Dns() {
                 {zones.map((z) => (
                   <div
                     key={z.id}
-                    className={`px-4 py-3 cursor-pointer hover:bg-dark-800 flex items-center justify-between transition-colors ${
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={selectedZone?.id === z.id}
+                    className={`px-4 py-3 cursor-pointer hover:bg-dark-800 flex items-center justify-between transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
                       selectedZone?.id === z.id ? "bg-rust-500/10 border-l-2 border-rust-500" : ""
                     }`}
                     onClick={() => selectZone(z)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        const target = e.target as HTMLElement | null;
+                        if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                        e.preventDefault();
+                        selectZone(z);
+                      }
+                    }}
                   >
                     <div className="min-w-0">
                       <div className="flex items-center">

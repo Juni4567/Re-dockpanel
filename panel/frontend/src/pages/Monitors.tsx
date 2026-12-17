@@ -82,7 +82,7 @@ const TYPE_LABELS: Record<string, string> = {
   heartbeat: "Heartbeat",
 };
 
-export default function Monitors() {
+export default function Monitors({ embedded = false }: { embedded?: boolean }) {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -315,47 +315,74 @@ export default function Monitors() {
   const downCount = monitors.filter((m) => m.status === "down").length;
 
   if (loading) {
-    return (
+    const skeleton = (
       <div className="animate-fade-up">
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-6 animate-pulse">
-          <div className="h-6 bg-dark-700 rounded w-48 mb-4" />
-          <div className="h-4 bg-dark-700 rounded w-32" />
+          <div className="h-6 bg-dark-700/60 rounded w-48 mb-4" />
+          <div className="h-4 bg-dark-700/60 rounded w-32" />
         </div>
+      </div>
+    );
+    if (embedded) return skeleton;
+    return (
+      <div>
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Monitoring</h1>
+            <p className="page-header-subtitle">Monitor your sites and services</p>
+          </div>
+        </div>
+        <div className="p-6 lg:p-8">{skeleton}</div>
       </div>
     );
   }
 
+  const addButton = (
+    <button
+      type="button"
+      onClick={() => {
+        if (!showForm) {
+          // Pre-fill notification fields with global defaults
+          setFormSlackUrl(globalSlackUrl);
+          setFormDiscordUrl(globalDiscordUrl);
+        }
+        setShowForm(!showForm);
+      }}
+      className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors"
+    >
+      Add Monitor
+    </button>
+  );
+
+  const subtitleText = monitors.length > 0 ? (
+    <>{upCount} up, {downCount} down, {monitors.length - upCount - downCount} pending</>
+  ) : (
+    "Monitor your sites and services"
+  );
+
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-header-title">Monitoring</h1>
-          <p className="page-header-subtitle">
-            {monitors.length > 0 ? (
-              <>{upCount} up, {downCount} down, {monitors.length - upCount - downCount} pending</>
-            ) : (
-              "Monitor your sites and services"
-            )}
-          </p>
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-base font-semibold text-dark-50">Uptime Monitors</h2>
+            <p className="text-xs text-dark-300 mt-0.5">{subtitleText}</p>
+          </div>
+          {addButton}
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => {
-              if (!showForm) {
-                // Pre-fill notification fields with global defaults
-                setFormSlackUrl(globalSlackUrl);
-                setFormDiscordUrl(globalDiscordUrl);
-              }
-              setShowForm(!showForm);
-            }}
-            className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors"
-          >
-            Add Monitor
-          </button>
+      ) : (
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Monitoring</h1>
+            <p className="page-header-subtitle">{subtitleText}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            {addButton}
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="p-6 lg:p-8">
+      <div className={embedded ? "" : "p-6 lg:p-8"}>
 
       {success && (
         <div className="bg-rust-500/10 text-rust-400 text-sm px-4 py-3 rounded-lg border border-rust-500/20 mb-4">
@@ -553,7 +580,21 @@ export default function Monitors() {
         <div className="space-y-3">
           {monitors.slice(0, displayCount).map((m) => (
             <div key={m.id} className="bg-dark-800 rounded-lg border border-dark-500 card-interactive">
-              <div className="p-4 cursor-pointer" onClick={() => toggleExpand(m.id)}>
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={expanded === m.id}
+                className="p-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 rounded-lg"
+                onClick={() => toggleExpand(m.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    const target = e.target as HTMLElement | null;
+                    if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"], [role="switch"]')) return;
+                    e.preventDefault();
+                    toggleExpand(m.id);
+                  }
+                }}
+              >
                 <div className="flex items-start sm:items-center justify-between gap-2">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${statusDot[m.status] || "bg-dark-400"} ${m.status === "up" ? "animate-pulse" : ""}`} />

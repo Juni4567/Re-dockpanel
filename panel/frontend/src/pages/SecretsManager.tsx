@@ -200,7 +200,20 @@ export default function SecretsManager() {
     } catch { setVersions([]); }
   };
 
-  if (loading) return <div className="p-8 text-center text-dark-300 font-mono">Loading secrets...</div>;
+  if (loading) {
+    return (
+      <div className="p-6 lg:p-8 space-y-4">
+        <div className="h-8 w-56 bg-dark-700/60 rounded animate-pulse" />
+        <div className="flex flex-col md:flex-row gap-6">
+          <div className="w-full md:w-56 space-y-2">
+            <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+            <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+          </div>
+          <div className="flex-1 h-48 bg-dark-700/60 rounded animate-pulse" />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="p-6 lg:p-8">
@@ -254,9 +267,9 @@ export default function SecretsManager() {
         </div>
       )}
 
-      <div className="flex gap-6">
+      <div className="flex flex-col md:flex-row gap-6">
         {/* Vault sidebar */}
-        <div className="w-56 space-y-1 shrink-0">
+        <div className="w-full md:w-56 space-y-1 shrink-0">
           {vaults.map(v => (
             <div key={v.id}>
               {editingVault === v.id ? (
@@ -286,8 +299,20 @@ export default function SecretsManager() {
                 </div>
               ) : (
                 <div
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={selectedVault === v.id}
                   onClick={() => { setSelectedVault(v.id); setReveal(false); }}
-                  className={`px-3 py-2 rounded-lg cursor-pointer flex items-center justify-between group transition-colors ${
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      const target = e.target as HTMLElement | null;
+                      if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                      e.preventDefault();
+                      setSelectedVault(v.id);
+                      setReveal(false);
+                    }
+                  }}
+                  className={`px-3 py-2 rounded-lg cursor-pointer flex items-center justify-between group transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
                     selectedVault === v.id ? "bg-dark-700 border border-dark-500" : "hover:bg-dark-800"
                   }`}>
                   <div>
@@ -299,13 +324,19 @@ export default function SecretsManager() {
                         : "not linked — will not inject"}
                     </p>
                   </div>
-                  <div className="flex gap-1 opacity-0 group-hover:opacity-100">
-                    <button onClick={e => { e.stopPropagation(); setEditingVault(v.id); setEditVaultForm({ name: v.name, description: v.description || "", site_id: v.site_id || "" }); }}
-                      className="text-dark-400 hover:text-accent-400 text-xs">
+                  <div className="flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity">
+                    <button
+                      type="button"
+                      onClick={e => { e.stopPropagation(); setEditingVault(v.id); setEditVaultForm({ name: v.name, description: v.description || "", site_id: v.site_id || "" }); }}
+                      className="text-dark-400 hover:text-accent-400 text-xs focus-visible:opacity-100"
+                    >
                       Edit
                     </button>
-                    <button onClick={e => { e.stopPropagation(); deleteVault(v.id); }}
-                      className="text-dark-400 hover:text-danger-400 text-xs">
+                    <button
+                      type="button"
+                      onClick={e => { e.stopPropagation(); deleteVault(v.id); }}
+                      className="text-dark-400 hover:text-danger-400 text-xs focus-visible:opacity-100"
+                    >
                       Del
                     </button>
                   </div>

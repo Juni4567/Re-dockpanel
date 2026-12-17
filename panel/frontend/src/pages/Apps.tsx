@@ -5,7 +5,7 @@ import { api, ApiError } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
 import Modal from "../components/Modal";
 import { PrereqList, usePrereqs } from "../components/Prerequisite";
-import { FieldHelp } from "../components/FieldHelp";
+import { FieldHelp, MetricInfoTip } from "../components/FieldHelp";
 import { timeAgo } from "../utils/format";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 
@@ -588,27 +588,50 @@ export default function Apps() {
   const [ollamaTarget, setOllamaTarget] = useState<string | null>(null);
   const [scanRescanning, setScanRescanning] = useState<string | null>(null);
   const [sbomLoading, setSbomLoading] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState("");
+
+  const loadInitial = useCallback(() => {
+    setLoading(true);
+    setLoadError("");
+    let failed = 0;
+    const track = <T,>(p: Promise<T>, fallback: T): Promise<T> =>
+      p.catch(() => {
+        failed += 1;
+        return fallback;
+      });
+    Promise.all([
+      track(api.get<AppTemplate[]>("/apps/templates"), []),
+      track(api.get<DeployedApp[]>("/apps"), []),
+      track(api.get<StackInfo[]>("/stacks"), []),
+      track(api.get<ScanFinding[]>("/image-scan/recent"), []),
+      track<GpuInfo | null>(api.get<GpuInfo>("/apps/gpu-info"), null),
+    ])
+      .then(([tmpl, deployed, stacksData, scans, gpuInfo]) => {
+        setTemplates(tmpl);
+        setApps(deployed);
+        setStacks(stacksData);
+        const map: Record<string, ScanFinding> = {};
+        for (const s of scans) map[s.image] = s;
+        setScanFindings(map);
+        if (gpuInfo && gpuInfo.available && gpuInfo.gpus.length > 0) {
+          setAvailableGpus(gpuInfo.gpus.map((g) => ({ index: g.index, name: g.name })));
+        }
+        if (failed > 0) {
+          setLoadError(
+            failed === 5
+              ? "Failed to load Docker apps and templates. Check Docker/agent connectivity."
+              : `${failed} app data request${failed === 1 ? "" : "s"} failed — displayed list may be incomplete.`
+          );
+        }
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, []);
 
   useEffect(() => {
-    Promise.all([
-      api.get<AppTemplate[]>("/apps/templates").catch(() => []),
-      api.get<DeployedApp[]>("/apps").catch(() => []),
-      api.get<StackInfo[]>("/stacks").catch(() => []),
-      api.get<ScanFinding[]>("/image-scan/recent").catch(() => []),
-      api.get<GpuInfo>("/apps/gpu-info").catch(() => null),
-    ]).then(([tmpl, deployed, stacksData, scans, gpuInfo]) => {
-      setTemplates(tmpl);
-      setApps(deployed);
-      setStacks(stacksData);
-      const map: Record<string, ScanFinding> = {};
-      for (const s of scans) map[s.image] = s;
-      setScanFindings(map);
-      if (gpuInfo && gpuInfo.available && gpuInfo.gpus.length > 0) {
-        setAvailableGpus(gpuInfo.gpus.map(g => ({ index: g.index, name: g.name })));
-      }
-      setLoading(false);
-    });
-  }, []);
+    loadInitial();
+  }, [loadInitial]);
 
   // Keyed by the app's NAME, not its container id. `/api/apps/{name}/scan` and
   // `/api/apps/{name}/sbom` resolve the image by matching the agent's `name`
@@ -1464,7 +1487,17 @@ volumes:
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-header-title">Docker Apps</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="page-header-title">Docker Apps</h1>
+            <MetricInfoTip
+              label="Docker Apps & Vulnerability Gate"
+              description="Deploy one-click container templates or multi-service Compose stacks, inspect logs/env vars, and check container image CVEs."
+              items={[
+                "Apps stopped deliberately via Maintenance/Stop reason do not trigger crash alerts.",
+                "If image vulnerability scanning is enabled in Settings, critical/high CVEs can gate deployments.",
+              ]}
+            />
+          </div>
           <p className="page-header-subtitle">One-click deploy popular applications</p>
         </div>
         <div className="flex items-center gap-2">
@@ -1499,6 +1532,19 @@ volumes:
       </div>
 
       <div className="p-6 lg:p-8">
+
+      {loadError && (
+        <div role="alert" className="mb-4 px-4 py-3 rounded-lg bg-danger-500/10 border border-danger-500/30 text-danger-400 text-sm flex items-center justify-between gap-3">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadInitial}
+            className="px-3 py-1 bg-danger-500/20 hover:bg-danger-500/30 text-danger-300 rounded text-xs font-medium transition-colors shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Deploy provisioning log */}
       {deployId && (
@@ -1598,8 +1644,19 @@ volumes:
             {stacks.map((stack) => (
               <div key={stack.id} className="bg-dark-800 rounded-lg border border-dark-500">
                 <div
-                  className="flex items-center justify-between px-5 py-3 cursor-pointer hover:bg-dark-700/30 transition-colors"
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={expandedStack === stack.id}
+                  className="flex items-center justify-between px-5 py-3 cursor-pointer hover:bg-dark-700/30 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 rounded-lg"
                   onClick={() => setExpandedStack(expandedStack === stack.id ? null : stack.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      const target = e.target as HTMLElement | null;
+                      if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                      e.preventDefault();
+                      setExpandedStack(expandedStack === stack.id ? null : stack.id);
+                    }
+                  }}
                 >
                   <div className="flex items-center gap-3">
                     <svg className="w-4 h-4 text-dark-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -3089,7 +3146,9 @@ volumes:
                   {stackTemplates.map(pkg => (
                     <div
                       key={pkg.id}
-                      className="bg-dark-900 rounded-lg border border-dark-500 p-4 hover:border-dark-400 cursor-pointer transition-colors"
+                      role="button"
+                      tabIndex={0}
+                      className="bg-dark-900 rounded-lg border border-dark-500 p-4 hover:border-dark-400 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500"
                       onClick={() => {
                         // Replace placeholder passwords with random ones for security.
                         // `getRandomValues`, not `randomUUID`: the latter is
@@ -3112,6 +3171,14 @@ volumes:
                           // without this every install signs with the same one.
                           .replace(/dw_app_secret/g, randPw() + randPw());
                         setComposeYaml(yaml); setComposeView('compose'); setComposeParsed(null); setComposeChecks(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          const target = e.target as HTMLElement | null;
+                          if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                          e.preventDefault();
+                          (e.currentTarget as HTMLDivElement).click();
+                        }
                       }}
                     >
                       <h4 className="text-sm font-medium text-dark-50">{pkg.name}</h4>

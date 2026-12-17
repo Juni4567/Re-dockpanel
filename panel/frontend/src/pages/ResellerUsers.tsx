@@ -82,22 +82,39 @@ export default function ResellerUsers() {
     }
   };
 
-  if (loading) return <div className="p-6"><div className="w-6 h-6 border-2 border-dark-600 border-t-rust-500 rounded-full animate-spin" /></div>;
+  if (loading) {
+    return (
+      <div>
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">My Users</h1>
+            <p className="page-header-subtitle">Manage accounts under your reseller allocation</p>
+          </div>
+        </div>
+        <div className="p-6 lg:p-8 space-y-3">
+          <div className="h-20 bg-dark-700/60 rounded-lg animate-pulse" />
+          <div className="h-20 bg-dark-700/60 rounded-lg animate-pulse" />
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
+    <div>
+      <div className="page-header">
         <div>
-          <h1 className="text-2xl font-bold text-dark-50 font-mono">My Users</h1>
-          <p className="text-sm text-dark-300 mt-1">{users.length} user{users.length !== 1 ? "s" : ""} under your reseller account</p>
+          <h1 className="page-header-title">My Users</h1>
+          <p className="page-header-subtitle">{users.length} user{users.length !== 1 ? "s" : ""} under your reseller account</p>
         </div>
         <button
+          type="button"
           onClick={() => { setCreating(!creating); setError(""); }}
           className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors"
         >
           + Create User
         </button>
       </div>
+      <div className="p-6 lg:p-8 space-y-6">
 
       {error && (
         <div className="px-4 py-3 bg-danger-500/10 border border-danger-500/30 rounded-lg text-sm text-danger-400">{error}</div>
@@ -215,6 +232,7 @@ export default function ResellerUsers() {
           </tbody>
         </table>
         </div>
+      </div>
       </div>
     </div>
   );

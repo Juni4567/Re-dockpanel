@@ -553,6 +553,7 @@ function ToolsTab({ sites }: { sites: WPSite[] }) {
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-dark-400 hover:text-dark-200 transition-colors"
                 >
                   {showPassword ? (
@@ -1207,6 +1208,7 @@ export default function WordPressToolkit() {
                 onClick={() => setSortOrder((o) => (o === "asc" ? "desc" : "asc"))}
                 className="px-2 py-1.5 bg-dark-900 border border-dark-600 rounded-lg text-dark-200 hover:text-dark-50 text-xs font-mono"
                 title={sortOrder === "asc" ? "Ascending order" : "Descending order"}
+                aria-label={sortOrder === "asc" ? "Sort ascending (click to switch to descending)" : "Sort descending (click to switch to ascending)"}
               >
                 {sortOrder === "asc" ? "↑" : "↓"}
               </button>
@@ -1337,7 +1339,7 @@ export default function WordPressToolkit() {
                         <th className="p-3 font-semibold uppercase tracking-wider w-28">WordPress</th>
                         <th className="p-3 font-semibold uppercase tracking-wider w-28">Updates</th>
                         <th className="p-3 font-semibold uppercase tracking-wider w-36">Vulnerabilities</th>
-                        <th className="p-3 font-semibold uppercase tracking-wider text-right w-36">Actions</th>
+                        <th className="p-3 font-semibold uppercase tracking-wider text-right w-48 whitespace-nowrap">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-dark-700/60 font-sans">
@@ -1352,13 +1354,14 @@ export default function WordPressToolkit() {
                               className="rounded border-dark-500 bg-dark-800"
                             />
                           </td>
-                          <td className="p-3">
-                            <div className="flex items-center gap-2.5">
+                          <td className="p-3 max-w-[260px]">
+                            <div className="flex items-center gap-2.5 min-w-0">
                               <SiteFavicon domain={site.domain} />
                               <SiteThumbnail domain={site.domain} className="w-8 h-6 rounded border border-dark-600 shrink-0" />
                               <Link
                                 to={`/sites/${site.site_id}?tab=wordpress`}
-                                className="font-semibold text-rust-400 hover:text-rust-300 font-mono text-sm"
+                                className="font-semibold text-rust-400 hover:text-rust-300 font-mono text-sm min-w-0 truncate"
+                                title={site.domain}
                               >
                                 {site.domain}
                               </Link>
@@ -1386,8 +1389,8 @@ export default function WordPressToolkit() {
                               <span className="text-dark-400">Clean</span>
                             )}
                           </td>
-                          <td className="p-3 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
+                          <td className="p-3 text-right whitespace-nowrap">
+                            <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                               <button
                                 onClick={() => handleScan(site.site_id)}
                                 disabled={scanning === site.site_id}
@@ -1416,6 +1419,7 @@ export default function WordPressToolkit() {
                                 rel="noopener noreferrer"
                                 className="p-1 text-dark-400 hover:text-dark-200"
                                 title="Open in new tab"
+                                aria-label={`Open ${site.domain} in new tab`}
                               >
                                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />

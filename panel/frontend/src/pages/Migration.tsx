@@ -309,17 +309,20 @@ export default function Migration() {
   const inv = migration?.inventory;
 
   return (
-    <div className="p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-dark-50 font-mono">Migration Wizard</h1>
-        {/* "and email" used to be here. It was never true: there is no mail import
-            route and no mail import function — the request body carries only `sites`
-            and `databases`. cPanel archives are PARSED for mail accounts so the
-            wizard can list them. The screen already said so 160 lines below, under
-            the inventory. A header that promises what its own body retracts is
-            worse than silence. #107. */}
-        <p className="text-sm text-dark-300 mt-1">Import sites and databases from cPanel — mail accounts are listed for reference, not moved</p>
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-header-title">Migration Wizard</h1>
+          {/* "and email" used to be here. It was never true: there is no mail import
+              route and no mail import function — the request body carries only `sites`
+              and `databases`. cPanel archives are PARSED for mail accounts so the
+              wizard can list them. The screen already said so 160 lines below, under
+              the inventory. A header that promises what its own body retracts is
+              worse than silence. #107. */}
+          <p className="page-header-subtitle">Import sites and databases from cPanel — mail accounts are listed for reference, not moved</p>
+        </div>
       </div>
+      <div className="p-6 lg:p-8 space-y-6">
 
       {/* Step indicator */}
       <div className="flex items-center gap-2 text-xs font-mono">
@@ -645,6 +648,7 @@ export default function Migration() {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

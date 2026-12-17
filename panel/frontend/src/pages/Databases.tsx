@@ -3057,9 +3057,11 @@ export default function Databases() {
             <option value="created">Created Date</option>
           </select>
           <button
+            type="button"
             onClick={() => setSortOrder(o => o === "asc" ? "desc" : "asc")}
             className="p-1.5 bg-dark-800 border border-dark-600 rounded-lg text-dark-200 hover:text-dark-50 text-xs font-mono"
             title={sortOrder === "asc" ? "Ascending order" : "Descending order"}
+            aria-label={sortOrder === "asc" ? "Sort ascending (click to switch to descending)" : "Sort descending (click to switch to ascending)"}
           >
             {sortOrder === "asc" ? "↑" : "↓"}
           </button>

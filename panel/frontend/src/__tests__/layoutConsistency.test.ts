@@ -193,4 +193,74 @@ describe("layout & header consistency", () => {
       );
     }
   });
+
+  it("imports and renders MetricInfoTip outside <button>/<a> across the 6 newly tipped pages", () => {
+    for (const page of [
+      "Sites",
+      "Apps",
+      "Monitoring",
+      "Alerts",
+      "BackupOrchestrator",
+      "ResellerDashboard",
+    ]) {
+      const src = readSource(`../pages/${page}.tsx`);
+      expect(src, `${page}.tsx should import MetricInfoTip`).toMatch(
+        /import\s*\{[^}]*\bMetricInfoTip\b[^}]*\}\s*from\s*["']\.\.\/components\/FieldHelp["']/
+      );
+      expect(src, `${page}.tsx should render <MetricInfoTip`).toMatch(/<MetricInfoTip\b/);
+      expect(src, `${page}.tsx must not nest MetricInfoTip inside <button> or <a>`).not.toMatch(
+        /<(?:button|a)\b[^>]*>(?:(?!<\/(?:button|a)>)[\s\S])*?<MetricInfoTip\b/
+      );
+    }
+  });
+
+  it("surfaces fetchAlerts errors in Alerts.tsx with an inline Retry banner and suppresses the empty-alerts state", () => {
+    const alertsSrc = readSource("../pages/Alerts.tsx");
+    expect(alertsSrc).toMatch(/catch\s*\([^)]*\)\s*\{[\s\S]{0,200}setError\(/);
+    expect(alertsSrc).toContain('role="alert"');
+    expect(alertsSrc).toMatch(/<button[\s\S]*?>[\s\S]*?Retry[\s\S]*?<\/button>/);
+    expect(alertsSrc).toMatch(/loading\s*\?\s*\([\s\S]*?\)\s*:\s*error\s*\?\s*null\s*:\s*alerts\.length === 0/);
+  });
+
+  it("does not emit unconditional /var/www/ fallback strings on Desktop in Sites.tsx", () => {
+    const sitesSrc = readSource("../pages/Sites.tsx");
+    const rawFallbacks = sitesSrc.match(/\/var\/www\//g) ?? [];
+    const guardedFallbacks = sitesSrc.match(/isDesktopApp\(\)\s*\?\s*["']Site root["']\s*:\s*`\/var\/www\//g) ?? [];
+    expect(rawFallbacks.length).toBeGreaterThan(0);
+    expect(guardedFallbacks.length).toBe(rawFallbacks.length);
+  });
+
+  it("offsets global toast notifications above the Desktop readiness banner", () => {
+    const notifSrc = readSource("../context/NotificationContext.tsx");
+    expect(notifSrc).toMatch(/import\s*\{[^}]*\bisDesktopApp\b[^}]*\}\s*from\s*["']\.\.\/utils\/desktop["']/);
+    expect(notifSrc).toMatch(/isDesktopApp\(\)\s*\?\s*["']bottom-14["']\s*:\s*["']bottom-5["']/);
+  });
+
+  it("passes embedded prop from Monitoring and Integrations and standardizes .page-header across workspace pages", () => {
+    const monitoringSrc = readSource("../pages/Monitoring.tsx");
+    expect(monitoringSrc).toContain("<MonitorsContent embedded");
+    expect(monitoringSrc).toContain("<AlertsContent embedded");
+    expect(monitoringSrc).toContain("<IncidentManagementContent embedded");
+
+    const integrationsSrc = readSource("../pages/Integrations.tsx");
+    expect(integrationsSrc).toContain("<WebhookGatewayContent embedded");
+    expect(integrationsSrc).toContain("<ExtensionsContent embedded");
+
+    for (const file of [
+      "../pages/Monitoring.tsx",
+      "../pages/Integrations.tsx",
+      "../pages/BackupOrchestrator.tsx",
+      "../pages/Cdn.tsx",
+      "../pages/Notifications.tsx",
+      "../pages/Migration.tsx",
+      "../pages/ResellerDashboard.tsx",
+      "../pages/ResellerUsers.tsx",
+      "../pages/ContainerPolicies.tsx",
+      "../pages/Terminal.tsx",
+    ]) {
+      const src = readSource(file);
+      expect(src, `${file} should use .page-header`).toContain('className="page-header');
+      expect(src, `${file} should use .page-header-title`).toContain('className="page-header-title');
+    }
+  });
 });

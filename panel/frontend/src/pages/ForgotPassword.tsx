@@ -1,10 +1,13 @@
 import { useState, FormEvent } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { useBranding } from "../context/BrandingContext";
 import { api } from "../api";
 
 export default function ForgotPassword() {
   const { user, loading } = useAuth();
+  const branding = useBranding();
+  const brandTitle = branding.panelName && branding.panelName !== "DockPanel" ? branding.panelName : "Re-DockPanel";
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);
@@ -39,7 +42,9 @@ export default function ForgotPassword() {
               <rect x="18" y="18" width="10" height="10" rx="2" opacity="0.5" />
             </svg>
           </div>
-          <h1 className="text-base font-bold text-rust-500 uppercase font-mono tracking-widest">DockPanel</h1>
+          {!branding.hideBranding && (
+            <h1 className="text-base font-bold text-rust-500 uppercase font-mono tracking-widest">{brandTitle}</h1>
+          )}
           <p className="text-dark-200 text-sm mt-1">We'll send you a reset link</p>
         </div>
 

@@ -33,7 +33,7 @@ interface Route {
 
 type Tab = "endpoints" | "inspector" | "routes";
 
-export default function WebhookGateway() {
+export default function WebhookGateway({ embedded = false }: { embedded?: boolean }) {
   const [tab, setTab] = useState<Tab>("endpoints");
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [selectedEndpoint, setSelectedEndpoint] = useState<string | null>(null);
@@ -189,16 +189,33 @@ export default function WebhookGateway() {
   const selectedEp = endpoints.find(e => e.id === selectedEndpoint);
   const webhookUrl = selectedEp ? `${window.location.origin}/api/webhooks/gateway/${selectedEp.token}` : "";
 
-  if (loading) return <div className="p-8 text-center text-dark-300 font-mono">Loading...</div>;
+  if (loading) {
+    return (
+      <div className={embedded ? "space-y-4" : "p-6 lg:p-8 space-y-4"}>
+        <div className="h-7 w-48 bg-dark-700/60 rounded animate-pulse" />
+        <div className="h-12 bg-dark-700/60 rounded animate-pulse" />
+        <div className="h-44 bg-dark-700/60 rounded animate-pulse" />
+      </div>
+    );
+  }
 
   return (
-    <div className="p-6 lg:p-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
-        <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Webhook Gateway</h1>
-          <p className="text-sm text-dark-200 mt-1 font-mono">Receive, inspect, route & replay webhooks</p>
+    <div>
+      {embedded ? (
+        <div className="mb-4">
+          <h2 className="text-base font-semibold text-dark-50">Webhook Gateway</h2>
+          <p className="text-xs text-dark-300 mt-0.5 font-mono">Receive, inspect, route &amp; replay webhooks</p>
         </div>
-      </div>
+      ) : (
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Webhook Gateway</h1>
+            <p className="page-header-subtitle">Receive, inspect, route &amp; replay webhooks</p>
+          </div>
+        </div>
+      )}
+
+      <div className={embedded ? "" : "p-6 lg:p-8"}>
 
       {message.text && (
         <div className={`mb-4 px-4 py-3 rounded-lg text-sm border font-mono ${
@@ -305,8 +322,21 @@ export default function WebhookGateway() {
                 </thead>
                 <tbody className="divide-y divide-dark-600">
                   {endpoints.map(ep => (
-                    <tr key={ep.id} className={`hover:bg-dark-700/30 transition-colors cursor-pointer ${selectedEndpoint === ep.id ? "bg-dark-700/20" : ""}`}
-                      onClick={() => setSelectedEndpoint(ep.id)}>
+                    <tr
+                      key={ep.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`hover:bg-dark-700/30 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${selectedEndpoint === ep.id ? "bg-dark-700/20" : ""}`}
+                      onClick={() => setSelectedEndpoint(ep.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          const target = e.target as HTMLElement | null;
+                          if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                          e.preventDefault();
+                          setSelectedEndpoint(ep.id);
+                        }
+                      }}
+                    >
                       <td className="px-5 py-4 text-sm text-dark-50 font-mono">{ep.name}</td>
                       <td className="px-5 py-4 text-xs font-mono">
                         {ep.enabled
@@ -399,7 +429,21 @@ export default function WebhookGateway() {
                 </thead>
                 <tbody className="divide-y divide-dark-600">
                   {deliveries.map(d => (
-                    <tr key={d.id} className="hover:bg-dark-700/30 transition-colors cursor-pointer" onClick={() => setInspecting(d)}>
+                    <tr
+                      key={d.id}
+                      role="button"
+                      tabIndex={0}
+                      className="hover:bg-dark-700/30 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500"
+                      onClick={() => setInspecting(d)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          const target = e.target as HTMLElement | null;
+                          if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                          e.preventDefault();
+                          setInspecting(d);
+                        }
+                      }}
+                    >
                       <td className="px-4 py-3 text-xs text-dark-200 font-mono">{formatDate(d.received_at)}</td>
                       <td className="px-4 py-3 text-xs text-dark-300 font-mono">{d.source_ip || "-"}</td>
                       <td className="px-4 py-3">
@@ -551,6 +595,7 @@ export default function WebhookGateway() {
           onCancel={() => setConfirmReplay(null)}
         />
       )}
+      </div>
     </div>
   );
 }

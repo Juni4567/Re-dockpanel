@@ -622,7 +622,11 @@ export default function Backups() {
       {/* Backups list */}
       <div className="bg-dark-800 rounded-lg border border-dark-500 overflow-x-auto">
         {loading ? (
-          <div className="p-8 text-center text-dark-300">Loading...</div>
+          <div className="p-5 space-y-3" aria-label="Loading backups">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="h-10 bg-dark-700/60 rounded animate-pulse" />
+            ))}
+          </div>
         ) : backups.length === 0 ? (
           <div className="p-12 text-center">
             <svg className="w-16 h-16 mx-auto text-dark-300 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>

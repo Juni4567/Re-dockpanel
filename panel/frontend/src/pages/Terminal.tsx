@@ -646,58 +646,57 @@ export default function Terminal() {
   const currentThemeBg = (themes[themeName] || themes.mocha).background;
 
   return (
-    <div className="flex flex-col h-full p-2 sm:p-4 max-w-full overflow-hidden">
+    <div className="flex flex-col h-full max-w-full overflow-hidden">
+      {/* Page Header */}
+      <div className="page-header shrink-0">
+        <div className="min-w-0">
+          <h1 className="page-header-title truncate">{headerLabel}</h1>
+          <p className="page-header-subtitle flex items-center gap-2">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                connected ? "bg-rust-500" : "bg-dark-300"
+              }`}
+            />
+            <span className="truncate">
+              {status || (connected ? "Connected" : "Disconnected")}
+            </span>
+          </p>
+        </div>
+        {/* Primary controls (always visible) */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {/* Site selector */}
+          <select
+            value={selectedSite}
+            onChange={(e) => handleSiteChange(e.target.value)}
+            aria-label="Select terminal target"
+            className="text-xs sm:text-sm border border-dark-500 rounded-lg px-2 sm:px-3 py-1 sm:py-1.5 bg-dark-800 max-w-[140px] sm:max-w-none"
+          >
+            {/* The default option was the one shell a non-admin can never
+                open, so the page refused itself before they touched it. */}
+            {isAdmin && <option value="">Server root</option>}
+            {sites.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.domain}
+              </option>
+            ))}
+          </select>
+
+          {/* More tools toggle (mobile) */}
+          <button
+            type="button"
+            onClick={() => setShowMoreTools(!showMoreTools)}
+            className="px-2 py-1 bg-dark-700 text-dark-200 rounded text-xs hover:bg-dark-600 md:hidden"
+          >
+            {showMoreTools ? "Less" : "More"}
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col flex-1 p-2 sm:p-4 min-h-0 overflow-hidden">
       <div className="flex flex-col flex-1 border border-dark-500 min-h-0 overflow-hidden">
-        {/* Header */}
-        <div className="px-3 sm:px-5 py-2 sm:py-3 border-b border-dark-500 bg-dark-800 shrink-0">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="min-w-0">
-                <h1 className="text-xs sm:text-sm font-medium text-dark-300 uppercase font-mono tracking-widest truncate">
-                  {headerLabel}
-                </h1>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <div
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      connected ? "bg-rust-500" : "bg-dark-300"
-                    }`}
-                  />
-                  <span className="text-xs text-dark-200 truncate">
-                    {status || (connected ? "Connected" : "Disconnected")}
-                  </span>
-                </div>
-              </div>
-            </div>
-            {/* Primary controls (always visible) */}
-            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-              {/* Site selector */}
-              <select
-                value={selectedSite}
-                onChange={(e) => handleSiteChange(e.target.value)}
-                className="text-xs sm:text-sm border border-dark-500 rounded-lg px-2 sm:px-3 py-1 sm:py-1.5 bg-dark-800 max-w-[120px] sm:max-w-none"
-              >
-                {/* The default option was the one shell a non-admin can never
-                    open, so the page refused itself before they touched it. */}
-                {isAdmin && <option value="">Server root</option>}
-                {sites.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.domain}
-                  </option>
-                ))}
-              </select>
-
-              {/* More tools toggle (mobile) */}
-              <button
-                onClick={() => setShowMoreTools(!showMoreTools)}
-                className="px-2 py-1 bg-dark-700 text-dark-200 rounded text-xs hover:bg-dark-600 md:hidden"
-              >
-                {showMoreTools ? "Less" : "More"}
-              </button>
-            </div>
-          </div>
-
-          {/* Secondary controls (hidden on mobile unless toggled) */}
-          <div className={`mt-2 ${showMoreTools ? "" : "hidden md:block"}`}>
+        {/* Secondary controls (hidden on mobile unless toggled) */}
+        <div className={`px-3 sm:px-5 py-2 border-b border-dark-500 bg-dark-800 shrink-0 ${showMoreTools ? "" : "hidden md:block"}`}>
+          <div>
             {/* Mobile: grid layout. Desktop: flex row */}
             <div className="grid grid-cols-4 gap-1 md:flex md:flex-wrap md:items-center md:gap-2">
             {/* Font size controls */}
@@ -1186,6 +1185,7 @@ export default function Terminal() {
             }} className="py-2 bg-rust-600 text-white rounded text-[11px] font-mono font-bold active:bg-rust-700 touch-manipulation text-center">Enter</button>
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

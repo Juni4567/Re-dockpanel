@@ -771,7 +771,13 @@ export function ImageScanSettings({ setMessage }: { setMessage: (m: { text: stri
             <button type="button" onClick={load} className="px-3 py-1.5 bg-dark-600 text-dark-50 rounded-lg text-xs font-medium hover:bg-dark-500 shrink-0">Retry</button>
           </div>
         ) : (
-          <div className="p-5 text-sm text-dark-300">Loading...</div>
+          <div className="p-5 space-y-3">
+            <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="h-16 bg-dark-700/60 rounded animate-pulse" />
+              <div className="h-16 bg-dark-700/60 rounded animate-pulse" />
+            </div>
+          </div>
         )}
       </div>
     );
@@ -958,7 +964,10 @@ export function WpVulnScanSettings({ setMessage }: { setMessage: (m: { text: str
             <button type="button" onClick={load} className="px-3 py-1.5 bg-dark-600 text-dark-50 rounded-lg text-xs font-medium hover:bg-dark-500 shrink-0">Retry</button>
           </div>
         ) : (
-          <div className="p-5 text-sm text-dark-300">Loading...</div>
+          <div className="p-5 space-y-3">
+            <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+            <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+          </div>
         )}
       </div>
     );
@@ -1069,7 +1078,9 @@ export function SbomSettings({ setMessage }: { setMessage: (m: { text: string; t
             <button type="button" onClick={load} className="px-3 py-1.5 bg-dark-600 text-dark-50 rounded-lg text-xs font-medium hover:bg-dark-500 shrink-0">Retry</button>
           </div>
         ) : (
-          <div className="p-5 text-sm text-dark-300">Loading...</div>
+          <div className="p-5">
+            <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+          </div>
         )}
       </div>
     );
@@ -1175,7 +1186,10 @@ export function PrometheusSettings({ setMessage }: { setMessage: (m: { text: str
         <div className="px-5 py-3 border-b border-dark-600">
           <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">Prometheus Metrics</h3>
         </div>
-        <div className="p-5 text-sm text-dark-300">Loading...</div>
+        <div className="p-5 space-y-3">
+          <div className="h-12 bg-dark-700/60 rounded animate-pulse" />
+          <div className="h-16 bg-dark-700/60 rounded animate-pulse" />
+        </div>
       </div>
     );
   }
@@ -1361,7 +1375,12 @@ export function AcmeContactSettings({ setMessage }: { setMessage: (m: { text: st
         {loadError && (
           <div role="alert" className="text-sm text-danger-400">Couldn't load the ACME contact ({loadError}).</div>
         )}
-        {!s && !loadError && <div className="text-sm text-dark-300">Loading...</div>}
+        {!s && !loadError && (
+          <div className="space-y-3">
+            <div className="h-16 bg-dark-700/60 rounded animate-pulse" />
+            <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+          </div>
+        )}
         {s && (
           <>
             {s.contact_problem ? (
@@ -1490,7 +1509,10 @@ export function AcmeSettings({ setMessage }: { setMessage: (m: { text: string; t
         <div className="px-5 py-3 border-b border-dark-600">
           <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest">ACME Profile</h3>
         </div>
-        <div className="p-5 text-sm text-dark-300">Loading...</div>
+        <div className="p-5 space-y-3">
+          <div className="h-12 bg-dark-700/60 rounded animate-pulse" />
+          <div className="h-12 bg-dark-700/60 rounded animate-pulse" />
+        </div>
       </div>
     );
   }

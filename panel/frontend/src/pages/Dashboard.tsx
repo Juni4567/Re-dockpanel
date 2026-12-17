@@ -1870,7 +1870,7 @@ export default function Dashboard() {
                       const next = bookmarks.filter((_, j) => j !== i);
                       setBookmarks(next);
                       localStorage.setItem('dp-dashboard-bookmarks', JSON.stringify(next));
-                    }} className="text-dark-500 hover:text-danger-400 text-xs opacity-0 group-hover:opacity-100 ml-2">&times;</button>
+                    }} className="text-dark-500 hover:text-danger-400 text-xs opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ml-2">&times;</button>
                   </div>
                 ))}
               </div>

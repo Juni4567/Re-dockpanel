@@ -75,7 +75,7 @@ const severityColors: Record<string, string> = {
   maintenance: "bg-accent-500/15 text-accent-400",
 };
 
-export default function IncidentManagement() {
+export default function IncidentManagement({ embedded = false }: { embedded?: boolean }) {
   const [tab, setTab] = useState<Tab>("incidents");
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [components, setComponents] = useState<Component[]>([]);
@@ -204,19 +204,43 @@ export default function IncidentManagement() {
     { key: "settings", label: "Status Page Settings" },
   ];
 
-  if (loading) return <div className="p-8 text-center text-dark-300 font-mono">Loading...</div>;
+  if (loading) {
+    return (
+      <div className={embedded ? "space-y-4" : "p-6 lg:p-8 space-y-4"}>
+        <div className="h-7 w-56 bg-dark-700/60 rounded animate-pulse" />
+        <div className="h-24 bg-dark-700/60 rounded animate-pulse" />
+        <div className="h-24 bg-dark-700/60 rounded animate-pulse" />
+      </div>
+    );
+  }
+
+  const statusLink = (
+    <a href="/status" target="_blank" rel="noreferrer" className="px-4 py-2 bg-dark-700 text-dark-100 rounded-lg text-sm font-mono hover:bg-dark-600 transition-colors border border-dark-500">
+      View Public Status Page
+    </a>
+  );
 
   return (
-    <div className="p-6 lg:p-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
-        <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Incident Management</h1>
-          <p className="text-sm text-dark-200 mt-1 font-mono">Manage incidents, components & public status page</p>
+    <div>
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-base font-semibold text-dark-50">Incident Management</h2>
+            <p className="text-xs text-dark-300 mt-0.5 font-mono">Manage incidents, components &amp; public status page</p>
+          </div>
+          {statusLink}
         </div>
-        <a href="/status" target="_blank" className="px-4 py-2 bg-dark-700 text-dark-100 rounded-lg text-sm font-mono hover:bg-dark-600 transition-colors border border-dark-500">
-          View Public Status Page
-        </a>
-      </div>
+      ) : (
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Incident Management</h1>
+            <p className="page-header-subtitle">Manage incidents, components &amp; public status page</p>
+          </div>
+          {statusLink}
+        </div>
+      )}
+
+      <div className={embedded ? "" : "p-6 lg:p-8"}>
 
       {message.text && (
         <div className={`mb-4 px-4 py-3 rounded-lg text-sm border font-mono flex items-center justify-between ${
@@ -509,6 +533,7 @@ export default function IncidentManagement() {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

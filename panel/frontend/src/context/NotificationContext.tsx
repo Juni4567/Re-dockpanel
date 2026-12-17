@@ -10,6 +10,7 @@ import {
 } from "react";
 import { ApiError, withDesktopToken } from "../api";
 import { useOptionalAuth } from "./AuthContext";
+import { isDesktopApp } from "../utils/desktop";
 
 export type LiveNotificationEvent = Record<string, unknown> & {
   id?: string;
@@ -1066,7 +1067,7 @@ export function GlobalNotificationBanner() {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-5 right-5 z-[60] w-[min(94vw,430px)] flex flex-col gap-2.5 pointer-events-none"
+      className={`fixed ${isDesktopApp() ? "bottom-14" : "bottom-5"} right-5 z-[60] w-[min(94vw,430px)] flex flex-col gap-2.5 pointer-events-none`}
     >
       {notifications.length > 1 && (
         <div className="pointer-events-auto flex items-center justify-between px-3 py-1.5 rounded-lg bg-dark-900/90 border border-dark-700/80 backdrop-blur-md text-[11px] font-mono text-dark-300 shadow-lg">

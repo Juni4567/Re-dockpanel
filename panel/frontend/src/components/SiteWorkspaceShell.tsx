@@ -133,7 +133,7 @@ export default function SiteWorkspaceShell({
                     href={externalUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="absolute inset-0 bg-black/65 opacity-0 group-hover/thumb:opacity-100 flex items-center justify-center transition-opacity text-white text-[10px] font-semibold"
+                    className="absolute inset-0 bg-black/65 opacity-0 group-hover/thumb:opacity-100 group-focus-within/thumb:opacity-100 focus-visible:opacity-100 flex items-center justify-center transition-opacity text-white text-[10px] font-semibold"
                     title="Open site in new tab"
                   >
                     Visit

@@ -913,8 +913,19 @@ export default function GitDeploys() {
               {deploys.map((d) => (
                 <tr
                   key={d.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={selected?.id === d.id}
                   onClick={() => setSelected(selected?.id === d.id ? null : d)}
-                  className={`cursor-pointer transition-colors ${
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      const target = e.target as HTMLElement | null;
+                      if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                      e.preventDefault();
+                      setSelected(selected?.id === d.id ? null : d);
+                    }
+                  }}
+                  className={`cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
                     selected?.id === d.id ? "bg-dark-700/50" : "hover:bg-dark-700/30"
                   }`}
                 >

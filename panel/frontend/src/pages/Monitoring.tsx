@@ -2,6 +2,7 @@ import { useState, useEffect, lazy, Suspense } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import Tabs from "../components/Tabs";
+import { MetricInfoTip } from "../components/FieldHelp";
 
 const MonitorsContent = lazy(() => import("./Monitors"));
 const AlertsContent = lazy(() => import("./Alerts"));
@@ -40,33 +41,52 @@ export default function Monitoring() {
   };
 
   return (
-    <div className="p-6 lg:p-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
+    <div>
+      <div className="page-header">
         <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Monitoring</h1>
-          <p className="text-sm text-dark-200 mt-1">Uptime monitors, certificates, alerts, and status page</p>
+          <div className="flex items-center gap-2">
+            <h1 className="page-header-title">Monitoring</h1>
+            <MetricInfoTip
+              label="Monitoring & Alerting"
+              description="Track endpoint uptime, SSL certificate expirations, alert escalation chains, maintenance windows, and your public status page from one workspace."
+              items={[
+                "Monitors run HTTP(S), TCP port, ICMP ping, and dead-man's-switch heartbeat checks.",
+                "Schedule maintenance windows before upgrades to silence expected alert paging.",
+              ]}
+            />
+          </div>
+          <p className="page-header-subtitle">Uptime monitors, certificates, alerts, and status page</p>
         </div>
       </div>
-      <Tabs
-        ariaLabel="Monitoring sections"
-        className="mb-6"
-        activeKey={tab}
-        onChange={selectTab}
-        items={[
-          { key: "monitors" as const, label: "Monitors" },
-          { key: "alerts" as const, label: "Alerts" },
-          { key: "certificates" as const, label: "Certificates" },
-          { key: "maintenance" as const, label: "Maintenance" },
-          ...(isAdmin ? [{ key: "statuspage" as const, label: "Status Page" }] : []),
-        ]}
-      />
-      <Suspense fallback={<div className="py-12 text-center text-xs font-mono text-dark-300">Loading...</div>}>
-        {tab === "monitors" && <MonitorsContent />}
-        {tab === "alerts" && <AlertsContent />}
-        {tab === "certificates" && <CertificatesContent />}
-        {tab === "maintenance" && <MaintenanceContent />}
-        {tab === "statuspage" && isAdmin && <IncidentManagementContent />}
-      </Suspense>
+      <div className="p-6 lg:p-8">
+        <Tabs
+          ariaLabel="Monitoring sections"
+          className="mb-6"
+          activeKey={tab}
+          onChange={selectTab}
+          items={[
+            { key: "monitors" as const, label: "Monitors" },
+            { key: "alerts" as const, label: "Alerts" },
+            { key: "certificates" as const, label: "Certificates" },
+            { key: "maintenance" as const, label: "Maintenance" },
+            ...(isAdmin ? [{ key: "statuspage" as const, label: "Status Page" }] : []),
+          ]}
+        />
+        <Suspense
+          fallback={
+            <div className="space-y-4">
+              <div className="h-24 bg-dark-700/60 rounded animate-pulse" />
+              <div className="h-40 bg-dark-700/60 rounded animate-pulse" />
+            </div>
+          }
+        >
+          {tab === "monitors" && <MonitorsContent embedded />}
+          {tab === "alerts" && <AlertsContent embedded />}
+          {tab === "certificates" && <CertificatesContent />}
+          {tab === "maintenance" && <MaintenanceContent />}
+          {tab === "statuspage" && isAdmin && <IncidentManagementContent embedded />}
+        </Suspense>
+      </div>
     </div>
   );
 }

@@ -231,29 +231,39 @@ export default function Cdn() {
 
   if (loading) {
     return (
-      <div className="p-6 lg:p-8">
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-6 animate-pulse">
-          <div className="h-6 bg-dark-700 rounded w-48 mb-4" />
-          <div className="h-4 bg-dark-700 rounded w-32" />
+      <div>
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">CDN</h1>
+            <p className="page-header-subtitle">Manage CDN zones, purge cache, and view bandwidth stats</p>
+          </div>
+        </div>
+        <div className="p-6 lg:p-8">
+          <div className="bg-dark-800 rounded-lg border border-dark-500 p-6 animate-pulse">
+            <div className="h-6 bg-dark-700/60 rounded w-48 mb-4" />
+            <div className="h-4 bg-dark-700/60 rounded w-32" />
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="p-6 lg:p-8 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div>
+      <div className="page-header">
         <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">CDN</h1>
-          <p className="text-sm text-dark-200 mt-1">Manage CDN zones, purge cache, and view bandwidth stats</p>
+          <h1 className="page-header-title">CDN</h1>
+          <p className="page-header-subtitle">Manage CDN zones, purge cache, and view bandwidth stats</p>
         </div>
         <button
+          type="button"
           onClick={() => setShowAddZone(true)}
           className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors"
         >
           Add CDN Zone
         </button>
       </div>
+      <div className="p-6 lg:p-8 space-y-6">
 
       {/* Message */}
       {message.text && (
@@ -646,6 +656,7 @@ export default function Cdn() {
             </div>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

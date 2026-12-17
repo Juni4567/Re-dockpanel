@@ -1064,7 +1064,22 @@ function ServerMailAdmin() {
               </div>
               <div className="divide-y divide-dark-600">
                 {domains.map((d) => (
-                  <div key={d.id} className={`px-4 py-3 cursor-pointer hover:bg-dark-800 flex items-center justify-between transition-colors ${selectedDomain?.id === d.id ? "bg-dark-50/5 border-l-2 border-dark-50" : ""}`} onClick={() => selectDomain(d)}>
+                  <div
+                    key={d.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={selectedDomain?.id === d.id}
+                    className={`px-4 py-3 cursor-pointer hover:bg-dark-800 flex items-center justify-between transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${selectedDomain?.id === d.id ? "bg-dark-50/5 border-l-2 border-dark-50" : ""}`}
+                    onClick={() => selectDomain(d)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        const target = e.target as HTMLElement | null;
+                        if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                        e.preventDefault();
+                        selectDomain(d);
+                      }
+                    }}
+                  >
                     <div className="min-w-0">
                       <span className="text-sm font-medium text-dark-50 truncate font-mono block">{d.domain}</span>
                       <span className="text-[10px] text-dark-300">{d.dkim_public_key ? "DKIM ready" : "No DKIM"}</span>

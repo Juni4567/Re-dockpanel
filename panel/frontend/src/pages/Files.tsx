@@ -1218,8 +1218,18 @@ export default function Files() {
                 <tbody className="divide-y divide-dark-700 font-mono">
                   {currentPath !== "." && (
                     <tr
-                      className="hover:bg-dark-700/40 transition-colors cursor-pointer"
+                      role="button"
+                      tabIndex={0}
+                      className="hover:bg-dark-700/40 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500"
                       onClick={goUp}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          const target = e.target as HTMLElement | null;
+                          if (target && target !== e.currentTarget && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+                          e.preventDefault();
+                          goUp();
+                        }
+                      }}
                     >
                       <td className="p-3" />
                       <td colSpan={desktop ? 4 : 6} className="px-3 py-2.5 text-dark-200 flex items-center gap-2 font-medium">
@@ -1343,7 +1353,7 @@ export default function Files() {
 
                         {/* Row Actions */}
                         <td className="px-3 py-2.5 text-right">
-                          <div className="flex items-center justify-end gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
+                          <div className="flex items-center justify-end gap-1 opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                             {/* Extract Button for Archives */}
                             {isArch && (
                               <button aria-label="Extract archive"

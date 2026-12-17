@@ -1,6 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { api } from "../api";
 import { Link } from "react-router-dom";
+import { MetricInfoTip } from "../components/FieldHelp";
 
 interface DashboardData {
   panel_name: string | null;
@@ -25,10 +26,15 @@ export default function ResellerDashboard() {
   const [servers, setServers] = useState<ServerItem[]>([]);
   const [error, setError] = useState("");
 
-  useEffect(() => {
+  const loadDashboard = useCallback(() => {
+    setError("");
     api.get<DashboardData>("/reseller/dashboard").then(setData).catch((e) => setError(e.message));
     api.get<ServerItem[]>("/reseller/servers").then(setServers).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
 
   const pct = (used: number, max: number | null) => max ? Math.min(100, Math.round((used / max) * 100)) : 0;
   const barColor = (used: number, max: number | null) => {
@@ -37,17 +43,67 @@ export default function ResellerDashboard() {
     return p >= 90 ? "bg-danger-500" : p >= 70 ? "bg-warn-500" : "bg-rust-500";
   };
 
-  if (error) return <div className="p-6"><div className="px-4 py-3 bg-danger-500/10 border border-danger-500/30 rounded-lg text-sm text-danger-400">{error}</div></div>;
-  if (!data) return <div className="p-6"><div className="w-6 h-6 border-2 border-dark-600 border-t-rust-500 rounded-full animate-spin" /></div>;
+  const header = (
+    <div className="page-header">
+      <div>
+        <div className="flex items-center gap-2">
+          <h1 className="page-header-title">
+            {data?.panel_name || "Reseller Dashboard"}
+          </h1>
+          <MetricInfoTip
+            label="Reseller Quotas & Allocations"
+            description="Tracks your allocated user accounts, sites, and databases against your reseller plan limits, along with the servers assigned to your account."
+            items={[
+              "Quota bars turn amber at 70% utilization and red at 90%.",
+              "Server count reflects host nodes delegated by your panel administrator.",
+            ]}
+          />
+        </div>
+        <p className="page-header-subtitle">Manage your users, sites, and resource quotas</p>
+      </div>
+    </div>
+  );
+
+  if (error) {
+    return (
+      <div>
+        {header}
+        <div className="p-6 lg:p-8">
+          <div role="alert" className="px-4 py-3 bg-danger-500/10 border border-danger-500/30 rounded-lg text-sm text-danger-400 flex items-center justify-between gap-3">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={loadDashboard}
+              className="px-3 py-1 bg-danger-500/20 hover:bg-danger-500/30 text-danger-300 rounded text-xs font-medium transition-colors shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div>
+        {header}
+        <div className="p-6 lg:p-8 space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="h-28 bg-dark-700/60 rounded-lg animate-pulse" />
+            ))}
+          </div>
+          <div className="h-36 bg-dark-700/60 rounded-lg animate-pulse" />
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-dark-50 font-mono">
-          {data.panel_name || "Reseller Dashboard"}
-        </h1>
-        <p className="text-sm text-dark-300 mt-1">Manage your users, sites, and resource quotas</p>
-      </div>
+    <div>
+      {header}
+      <div className="p-6 lg:p-8 space-y-6">
 
       {/* Quota Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -102,6 +158,7 @@ export default function ResellerDashboard() {
         <Link to="/sites" className="px-4 py-2 bg-dark-700 text-dark-200 rounded-lg text-sm hover:bg-dark-600 transition-colors">
           View Sites
         </Link>
+      </div>
       </div>
     </div>
   );

@@ -2427,7 +2427,7 @@ export function WordPressPanel({
             {/* Terminal Output Window */}
             <div className="flex-1 bg-dark-950 border border-dark-700 rounded-lg p-4 font-mono text-xs text-dark-100 overflow-y-auto space-y-3 min-h-[240px] max-h-[380px]">
               <div className="text-dark-400 border-b border-dark-800 pb-2">
-                WordPress CLI Environment connected to /var/www/{domain}/public
+                WordPress CLI Environment connected to {desktop ? "site root" : `/var/www/${domain}/public`}
                 Type any WP-CLI command below (wp prefix is automatic).
               </div>
               {cliHistory.map((item, idx) => (

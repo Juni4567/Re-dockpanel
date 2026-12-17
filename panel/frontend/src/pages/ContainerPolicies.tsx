@@ -136,13 +136,14 @@ export default function ContainerPolicies() {
   const usersWithoutPolicy = users.filter(u => !policies.some(p => p.user_id === u.id));
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
+    <div>
+      <div className="page-header">
         <div>
-          <h1 className="text-xl font-bold text-dark-50">Container Policies</h1>
-          <p className="text-sm text-dark-300 mt-1">Manage per-user container limits and resource quotas</p>
+          <h1 className="page-header-title">Container Policies</h1>
+          <p className="page-header-subtitle">Manage per-user container limits and resource quotas</p>
         </div>
         <button
+          type="button"
           onClick={() => { resetForm(); setShowForm(true); }}
           className="flex items-center gap-2 px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-medium hover:bg-rust-600 transition-colors"
         >
@@ -150,6 +151,8 @@ export default function ContainerPolicies() {
           Add Policy
         </button>
       </div>
+      <div className="p-6 lg:p-8">
+      <div className="max-w-5xl mx-auto space-y-6">
 
       {message.text && (
         <div className={`px-4 py-3 rounded-lg text-sm border ${message.type === "success" ? "bg-rust-500/10 text-rust-400 border-rust-500/20" : "bg-danger-500/10 text-danger-400 border-danger-500/20"}`}>
@@ -269,7 +272,17 @@ export default function ContainerPolicies() {
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={5} className="text-center py-8 text-dark-400">Loading...</td></tr>
+              <>
+                {[1, 2, 3].map((i) => (
+                  <tr key={i} className="border-b border-dark-700">
+                    <td className="px-4 py-3"><div className="h-4 w-40 bg-dark-700/60 rounded animate-pulse" /></td>
+                    <td className="px-4 py-3"><div className="h-4 w-16 mx-auto bg-dark-700/60 rounded animate-pulse" /></td>
+                    <td className="px-4 py-3"><div className="h-4 w-14 mx-auto bg-dark-700/60 rounded animate-pulse" /></td>
+                    <td className="px-4 py-3"><div className="h-4 w-12 mx-auto bg-dark-700/60 rounded animate-pulse" /></td>
+                    <td className="px-4 py-3"><div className="h-4 w-20 ml-auto bg-dark-700/60 rounded animate-pulse" /></td>
+                  </tr>
+                ))}
+              </>
             ) : policies.length === 0 ? (
               <tr><td colSpan={5} className="text-center py-8 text-dark-400">No policies configured. Users have unlimited container access by default.</td></tr>
             ) : (
@@ -320,6 +333,8 @@ export default function ContainerPolicies() {
           </p>
           <p className="text-xs text-dark-400 mt-2">Users without a policy have no container limits applied. Only administrators can deploy containers, so a policy on any other account has nothing to restrict.</p>
         </div>
+      </div>
+      </div>
       </div>
     </div>
   );

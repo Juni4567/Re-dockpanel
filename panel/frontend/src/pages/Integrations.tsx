@@ -202,27 +202,29 @@ export default function Integrations() {
   if (!user || user.role !== "admin") return <Navigate to="/" replace />;
 
   return (
-    <div className="p-6 lg:p-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
+    <div>
+      <div className="page-header">
         <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Integrations</h1>
-          <p className="text-sm text-dark-200 mt-1">Webhooks, extensions, and billing</p>
+          <h1 className="page-header-title">Integrations</h1>
+          <p className="page-header-subtitle">Webhooks, extensions, and billing</p>
         </div>
       </div>
-      <Tabs
-        ariaLabel="Integration sections"
-        className="mb-6"
-        activeKey={tab}
-        onChange={selectTab}
-        items={[
-          { key: "webhooks" as const, label: "Webhooks" },
-          { key: "extensions" as const, label: "Extensions" },
-          { key: "whmcs" as const, label: "WHMCS" },
-        ]}
-      />
-      {tab === "webhooks" && <WebhookGatewayContent />}
-      {tab === "extensions" && <ExtensionsContent />}
-      {tab === "whmcs" && <WhmcsContent />}
+      <div className="p-6 lg:p-8">
+        <Tabs
+          ariaLabel="Integration sections"
+          className="mb-6"
+          activeKey={tab}
+          onChange={selectTab}
+          items={[
+            { key: "webhooks" as const, label: "Webhooks" },
+            { key: "extensions" as const, label: "Extensions" },
+            { key: "whmcs" as const, label: "WHMCS" },
+          ]}
+        />
+        {tab === "webhooks" && <WebhookGatewayContent embedded />}
+        {tab === "extensions" && <ExtensionsContent embedded />}
+        {tab === "whmcs" && <WhmcsContent />}
+      </div>
     </div>
   );
 }

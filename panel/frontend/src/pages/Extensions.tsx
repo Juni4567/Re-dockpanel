@@ -39,7 +39,7 @@ const EVENT_TYPES = [
 
 const API_SCOPES = ["sites:read", "metrics:read", "monitors:read"];
 
-export default function Extensions() {
+export default function Extensions({ embedded = false }: { embedded?: boolean }) {
   const [extensions, setExtensions] = useState<Extension[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -161,19 +161,40 @@ export default function Extensions() {
     }
   };
 
-  if (loading) return <div className="p-6"><div className="w-6 h-6 border-2 border-dark-600 border-t-rust-500 rounded-full animate-spin" /></div>;
+  if (loading) return (
+    <div className={embedded ? "space-y-3" : "p-6 lg:p-8 space-y-3"}>
+      <div className="h-7 w-44 bg-dark-700/60 rounded animate-pulse" />
+      <div className="h-24 bg-dark-700/60 rounded animate-pulse" />
+    </div>
+  );
+
+  const addButton = (
+    <button onClick={() => { setCreating(!creating); setNewKey(null); setError(""); }} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors">
+      + Add Extension
+    </button>
+  );
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-dark-50 font-mono">Extensions</h1>
-          <p className="text-sm text-dark-300 mt-1">Webhook-based integrations that receive DockPanel events</p>
+    <div>
+      {!embedded && (
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Extensions</h1>
+            <p className="page-header-subtitle">Webhook-based integrations that receive DockPanel events</p>
+          </div>
+          {addButton}
         </div>
-        <button onClick={() => { setCreating(!creating); setNewKey(null); setError(""); }} className="px-4 py-2 bg-rust-500 text-white rounded-lg text-sm font-bold hover:bg-rust-400 transition-colors">
-          + Add Extension
-        </button>
-      </div>
+      )}
+      <div className={embedded ? "space-y-6" : "p-6 lg:p-8 space-y-6"}>
+        {embedded && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-dark-50">Extensions</h2>
+              <p className="text-xs text-dark-300 mt-0.5">Webhook-based integrations that receive DockPanel events</p>
+            </div>
+            {addButton}
+          </div>
+        )}
 
       {error && <div className="px-4 py-3 bg-danger-500/10 border border-danger-500/30 rounded-lg text-sm text-danger-400">{error}</div>}
       {/* Issue #120: both prompts portal to document.body — their triggers sit on the extension rows far below. */}
@@ -351,6 +372,7 @@ export default function Extensions() {
             No extensions installed. Click "Add Extension" to create your first webhook integration.
           </div>
         )}
+      </div>
       </div>
     </div>
   );
