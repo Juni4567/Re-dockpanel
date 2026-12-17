@@ -329,35 +329,40 @@ export default function DesktopMailCatcher() {
   const activeSender = selected ? senderDisplay(selected.from) : null;
 
   return (
-    <div className="p-4 sm:p-6 max-w-[1600px] mx-auto space-y-4">
+    <div className="animate-fade-up">
       {/* Compact Inbox Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-lg font-bold text-dark-50 tracking-tight">Local Mail Catcher</h1>
-          <MetricInfoTip
-            label="Built-in Local SMTP Inbox"
-            description="Captures outgoing PHP mail(), WordPress wp_mail(), and Laravel/Node SMTP emails safely on your machine — nothing ever leaves your computer."
-            items={[
-              `SMTP Host: ${smtpHost}, Port: ${smtpPort} (no auth or TLS required).`,
-              "Emails are grouped automatically by site domain in the left sidebar.",
-              "Toggle Desktop / Mobile preview inside HTML emails to check responsive layouts.",
-            ]}
-          />
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono border ${
-              status?.running
-                ? "bg-emerald-950/40 text-emerald-300 border-emerald-800/50"
-                : "bg-dark-800 text-dark-400 border-dark-700"
-            }`}
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${status?.running ? "bg-emerald-400" : "bg-dark-500"}`} />
-            {status?.running && status.smtp_port ? `SMTP ${smtpHost}:${smtpPort}` : "SMTP Offline"}
-          </span>
-          {unreadCount > 0 && (
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-rust-500/20 text-rust-300 border border-rust-500/30">
-              {unreadCount} unread
+      <div className="page-header">
+        <div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="page-header-title">Local Mail Catcher</h1>
+            <MetricInfoTip
+              label="Built-in Local SMTP Inbox"
+              description="Captures outgoing PHP mail(), WordPress wp_mail(), and Laravel/Node SMTP emails safely on your machine — nothing ever leaves your computer."
+              items={[
+                `SMTP Host: ${smtpHost}, Port: ${smtpPort} (no auth or TLS required).`,
+                "Emails are grouped automatically by site domain in the left sidebar.",
+                "Toggle Desktop / Mobile preview inside HTML emails to check responsive layouts.",
+              ]}
+            />
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono border ${
+                status?.running
+                  ? "bg-emerald-950/40 text-emerald-300 border-emerald-800/50"
+                  : "bg-dark-800 text-dark-400 border-dark-700"
+              }`}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${status?.running ? "bg-emerald-400" : "bg-dark-500"}`} />
+              {status?.running && status.smtp_port ? `SMTP ${smtpHost}:${smtpPort}` : "SMTP Offline"}
             </span>
-          )}
+            {unreadCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-rust-500/20 text-rust-300 border border-rust-500/30">
+                {unreadCount} unread
+              </span>
+            )}
+          </div>
+          <p className="page-header-subtitle">
+            Local SMTP inbox capturing outgoing emails from your sites without sending externally
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -395,6 +400,7 @@ export default function DesktopMailCatcher() {
         </div>
       </div>
 
+      <div className="p-4 sm:p-6 max-w-[1600px] mx-auto space-y-4">
       {feedback && (
         <div
           className={`px-3.5 py-2 rounded-lg text-xs border flex items-center justify-between ${
@@ -411,7 +417,7 @@ export default function DesktopMailCatcher() {
       )}
 
       {/* 3-Pane Email Client */}
-      <div className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[620px]">
+      <div className="bg-dark-900 border border-dark-600 rounded-lg overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[620px]">
         {/* Pane 1: Folders & Site Rail */}
         <aside className="lg:col-span-2 bg-dark-950/50 border-b lg:border-b-0 lg:border-r border-dark-800 flex flex-col justify-between p-3 gap-4">
           <div className="space-y-4">
@@ -882,6 +888,7 @@ export default function DesktopMailCatcher() {
             </>
           )}
         </main>
+      </div>
       </div>
     </div>
   );

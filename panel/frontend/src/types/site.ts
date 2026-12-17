@@ -9,6 +9,7 @@ export interface SiteSummary {
   php_version?: string | null;
   php_preset?: string | null;
   is_wordpress?: boolean;
+  root_path?: string | null;
   document_root?: string | null;
 }
 

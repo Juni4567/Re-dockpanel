@@ -64,6 +64,7 @@ describe("SiteWorkspaceShell & MetricInfoTip", () => {
     );
 
     for (const html of [overviewHtml, filesHtml]) {
+      expect((html.match(/<h1\b/g) ?? []).length).toBe(1);
       expect(html).toContain("shop.local");
       expect(html).toContain("PHP 8.4");
       expect(html).toContain("wordpress");
@@ -75,6 +76,20 @@ describe("SiteWorkspaceShell & MetricInfoTip", () => {
       expect(html).toContain("Logs");
     }
     expect(filesHtml).toContain("Files body");
+
+    const wordpressHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ["/sites/site-123/wordpress"] },
+        React.createElement(
+          SiteWorkspaceShell,
+          { siteId: "site-123", site: sampleSite, activeSection: "wordpress", isWordPress: true },
+          React.createElement("div", null, "WordPress body")
+        )
+      )
+    );
+    expect((wordpressHtml.match(/<h1\b/g) ?? []).length).toBe(1);
+    expect(wordpressHtml).toContain("WordPress body");
   });
 
   it("keeps WordPress tab visible when php_preset is not wordpress if site.is_wordpress or isWordPress prop is true", () => {

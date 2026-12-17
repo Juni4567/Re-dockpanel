@@ -284,12 +284,20 @@ export default function Deploy() {
 
   if (loading) {
     return (
-      <div className="p-6 lg:p-8">
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-6 animate-pulse">
+      <SiteWorkspaceShell
+        siteId={id || ""}
+        site={siteInfo}
+        activeSection="deploy"
+        isWordPress={
+          sitePreset === "wordpress" || Boolean(siteInfo?.is_wordpress) || wpDetected
+        }
+        onSiteStatusChange={(s) => setSiteInfo((prev) => (prev ? { ...prev, status: s } : prev))}
+      >
+        <div className="bg-dark-800 rounded-lg border border-dark-600 p-6 animate-pulse">
           <div className="h-6 bg-dark-700 rounded w-48 mb-4" />
           <div className="h-4 bg-dark-700 rounded w-32" />
         </div>
-      </div>
+      </SiteWorkspaceShell>
     );
   }
 
@@ -305,9 +313,9 @@ export default function Deploy() {
     >
       <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">
+        <h2 className="text-base font-semibold text-dark-50 tracking-tight">
           {desktop ? "Git Repository" : "Git Repository & Deploy"}
-        </h1>
+        </h2>
         {!desktop && config && (
           <div className="flex items-center gap-3">
             <button

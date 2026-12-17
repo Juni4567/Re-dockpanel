@@ -728,11 +728,11 @@ export default function Files() {
       <div className="mb-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">
+            <h2 className="text-base font-semibold text-dark-50 tracking-tight">
               File Manager
-            </h1>
+            </h2>
             <p className="text-xs text-dark-400 font-mono mt-0.5">
-              Root: {site?.document_root || (site?.domain ? `/var/www/${site.domain}` : "—")}
+              Root: {site?.document_root || site?.root_path || (desktop ? "Site root" : site?.domain ? `/var/www/${site.domain}` : "—")}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

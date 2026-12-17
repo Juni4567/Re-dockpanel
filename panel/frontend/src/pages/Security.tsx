@@ -669,15 +669,22 @@ export default function Security() {
 
   if (loading) {
     return (
-      <div className="p-6 lg:p-8 animate-fade-up">
-        <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest mb-6">Security</h1>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[...Array(4)].map((_, i) => (
-            <div key={i} className="bg-dark-800 rounded-lg border border-dark-500 p-5 animate-pulse">
-              <div className="h-4 bg-dark-700 rounded w-20 mb-3" />
-              <div className="h-8 bg-dark-700 rounded w-16" />
-            </div>
-          ))}
+      <div className="animate-fade-up">
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Security</h1>
+            <p className="page-header-subtitle">Firewall, fail2ban, and security scanning</p>
+          </div>
+        </div>
+        <div className="p-6 lg:p-8">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[...Array(4)].map((_, i) => (
+              <div key={i} className="bg-dark-800 rounded-lg border border-dark-600 p-5 animate-pulse">
+                <div className="h-4 bg-dark-700 rounded w-20 mb-3" />
+                <div className="h-8 bg-dark-700 rounded w-16" />
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );

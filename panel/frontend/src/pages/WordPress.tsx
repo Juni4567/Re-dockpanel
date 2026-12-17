@@ -1,8 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, type ReactNode } from "react";
 import { useParams, Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import SiteThumbnail from "../components/SiteThumbnail";
-import { Breadcrumbs, SiteSubNav } from "../components/Breadcrumbs";
+import SiteWorkspaceShell from "../components/SiteWorkspaceShell";
 import { showGlobalNotification, buildAlertDetails } from "../context/NotificationContext";
 import ProvisionLog from "../components/ProvisionLog";
 import DatabaseImportPanel from "../components/DatabaseImportPanel";
@@ -1042,11 +1042,28 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     Boolean(p.vulnerable) || getPluginVulns(p).length > 0;
   const vulnerablePluginsCount = plugins.filter(isPluginVulnerable).length;
 
-  if (loading) {
+  const wrapStandalone = (content: ReactNode) => {
+    if (embedded) return content;
     return (
-      <div className="p-6 lg:p-8 animate-fade-up">
+      <SiteWorkspaceShell
+        siteId={id || ""}
+        site={site}
+        activeSection="wordpress"
+        isWordPress
+        activePort={activePort}
+        sslPort={sslPort}
+        onSiteStatusChange={(s) => setSite((prev) => (prev ? { ...prev, status: s } : prev))}
+      >
+        {content}
+      </SiteWorkspaceShell>
+    );
+  };
+
+  if (loading) {
+    return wrapStandalone(
+      <div className="animate-fade-up">
         <div className="h-6 bg-dark-700 rounded w-48 mb-6" />
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-8 animate-pulse">
+        <div className="bg-dark-800 rounded-lg border border-dark-600 p-8 animate-pulse">
           <div className="h-8 bg-dark-700 rounded w-64 mb-4" />
           <div className="h-4 bg-dark-700 rounded w-32" />
         </div>
@@ -1080,20 +1097,8 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     );
   });
 
-  return (
-    <div className={embedded ? "space-y-6" : "p-6 lg:p-8 animate-fade-up space-y-6"}>
-      {!embedded && id && (
-        <>
-          <Breadcrumbs
-            items={[
-              { label: "Sites", to: "/sites" },
-              { label: domain || "Site", to: `/sites/${id}`, mono: true },
-              { label: "WordPress" },
-            ]}
-          />
-          <SiteSubNav siteId={id} isWordPress />
-        </>
-      )}
+  return wrapStandalone(
+    <div className={embedded ? "space-y-6" : "animate-fade-up space-y-6"}>
       {error ? (
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-8 text-center max-w-md mx-auto">
           <div className="w-16 h-16 bg-danger-500/15 rounded-2xl flex items-center justify-center mx-auto mb-4">
@@ -1150,23 +1155,26 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
             {/* Left Column: Persistent Site Screenshot Preview & WP Toolkit Access Box */}
             <div className="lg:col-span-1 space-y-4">
               {/* Screenshot Box with Refresh Button on bottom-right corner */}
-              <div className="bg-dark-800 rounded-lg border border-dark-600 p-1.5 overflow-hidden shadow-sm">
-                <div className="relative group">
-                  <SiteThumbnail domain={domain} className="w-full h-44 rounded object-cover" showRefresh={true} />
+              {!embedded && (
+                <div className="bg-dark-800 rounded-lg border border-dark-600 p-1.5 overflow-hidden shadow-sm">
+                  <div className="relative group">
+                    <SiteThumbnail domain={domain} className="w-full h-44 rounded object-cover" showRefresh={true} />
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* WP Toolkit access Card */}
               <div className="bg-dark-800 rounded-lg border border-dark-600 p-4 space-y-3">
                 <div className="text-xs font-bold text-dark-100">
                   WP Toolkit access
                 </div>
-                <div
+                <button
+                  type="button"
                   onClick={() => setShowWpToolkitModal(true)}
-                  className="text-[11px] text-accent-400 hover:underline cursor-pointer"
+                  className="text-[11px] text-accent-400 hover:underline cursor-pointer text-left"
                 >
                   Get WP Toolkit plugin for WordPress
-                </div>
+                </button>
 
                 <div className="flex items-center gap-3 pt-1">
                   <button
@@ -1211,9 +1219,9 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
             {/* Right Column: Title, Tabs, and Dynamic Content by Active Tab */}
             <div className="lg:col-span-3 space-y-4">
               {/* Site Title Row with Inline Edit & Visit Site */}
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  {!embedded && (
+              {!embedded && (
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
                     <Link
                       to={`/sites/${id}`}
                       className="p-1 text-dark-400 hover:text-dark-100 rounded hover:bg-dark-700 transition-colors"
@@ -1224,53 +1232,55 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
                         <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" />
                       </svg>
                     </Link>
-                  )}
-                  {isEditingTitle ? (
-                    <input
-                      type="text"
-                      value={siteTitle}
-                      onChange={(e) => setSiteTitle(e.target.value)}
-                      onBlur={() => {
-                        setIsEditingTitle(false);
-                        handleSetupSave();
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
+                    {isEditingTitle ? (
+                      <input
+                        type="text"
+                        value={siteTitle}
+                        onChange={(e) => setSiteTitle(e.target.value)}
+                        onBlur={() => {
                           setIsEditingTitle(false);
                           handleSetupSave();
-                        }
-                      }}
-                      autoFocus
-                      className="text-xl font-bold text-dark-50 bg-dark-700 border border-dark-500 rounded px-2 py-0.5 outline-none focus:border-rust-500"
-                    />
-                  ) : (
-                    <h1 className="text-xl font-bold text-dark-50 flex items-center gap-2">
-                      {siteTitle || domain}
-                      <button aria-label="Edit site title"
-                        onClick={() => setIsEditingTitle(true)}
-                        className="text-dark-400 hover:text-dark-200 transition-colors"
-                        title="Edit site title"
-                      >
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                        </svg>
-                      </button>
-                    </h1>
-                  )}
-                </div>
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            setIsEditingTitle(false);
+                            handleSetupSave();
+                          }
+                        }}
+                        autoFocus
+                        className="text-base font-semibold text-dark-50 bg-dark-700 border border-dark-500 rounded px-2 py-0.5 outline-none focus:border-rust-500"
+                      />
+                    ) : (
+                      <h2 className="text-base font-semibold text-dark-50 flex items-center gap-2">
+                        {siteTitle || domain}
+                        <button
+                          type="button"
+                          aria-label="Edit site title"
+                          onClick={() => setIsEditingTitle(true)}
+                          className="text-dark-400 hover:text-dark-200 transition-colors"
+                          title="Edit site title"
+                        >
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                          </svg>
+                        </button>
+                      </h2>
+                    )}
+                  </div>
 
-                <a
-                  href={desktop ? buildSiteExternalUrl(domain, sslPort || activePort, Boolean(sslPort)) : (site?.ssl_enabled ? `https://${domain}` : `http://${domain}`)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2.5 py-1 bg-dark-700 hover:bg-dark-600 text-dark-200 hover:text-dark-50 text-xs font-mono rounded transition-colors flex items-center gap-1.5"
-                >
-                  <span>Visit Site</span>
-                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                  </svg>
-                </a>
-              </div>
+                  <a
+                    href={desktop ? buildSiteExternalUrl(domain, sslPort || activePort, Boolean(sslPort)) : (site?.ssl_enabled ? `https://${domain}` : `http://${domain}`)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 bg-dark-700 hover:bg-dark-600 text-dark-200 hover:text-dark-50 text-xs font-mono rounded transition-colors flex items-center gap-1.5"
+                  >
+                    <span>Visit Site</span>
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                    </svg>
+                  </a>
+                </div>
+              )}
 
               {/* 5 Navigation Tabs under Title */}
               <Tabs

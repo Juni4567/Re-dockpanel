@@ -1134,14 +1134,14 @@ export default function Logs() {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <div className="px-6 pt-6 pb-0">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-4 border-b border-dark-600">
-          <div>
-            <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Logs</h1>
-            <p className="text-sm text-dark-200 font-mono mt-1">{tabSubtitle[tab]}</p>
-          </div>
+      <div className="page-header shrink-0">
+        <div>
+          <h1 className="page-header-title">Logs</h1>
+          <p className="page-header-subtitle">{tabSubtitle[tab]}</p>
         </div>
-        {/* Tabs */}
+      </div>
+      {/* Tabs */}
+      <div className="px-6 lg:px-8 shrink-0">
         <Tabs
           ariaLabel="Log categories"
           className="mb-6"

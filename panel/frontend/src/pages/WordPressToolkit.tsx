@@ -857,13 +857,20 @@ export default function WordPressToolkit() {
 
   if (loading) {
     return (
-      <div className="p-6 lg:p-8">
-        <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest mb-6">
-          WordPress Toolkit
-        </h1>
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-6 animate-pulse">
-          <div className="h-6 bg-dark-700 rounded w-48 mb-4" />
-          <div className="h-4 bg-dark-700 rounded w-32" />
+      <div className="animate-fade-up">
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">WordPress Toolkit</h1>
+            <p className="page-header-subtitle">
+              Monitor, update, harden, and access all WordPress installations from one fleet view.
+            </p>
+          </div>
+        </div>
+        <div className="p-6 lg:p-8">
+          <div className="bg-dark-800 rounded-lg border border-dark-600 p-6 animate-pulse">
+            <div className="h-6 bg-dark-700 rounded w-48 mb-4" />
+            <div className="h-4 bg-dark-700 rounded w-32" />
+          </div>
         </div>
       </div>
     );
@@ -891,14 +898,12 @@ export default function WordPressToolkit() {
   };
 
   return (
-    <div className="px-5 py-5 lg:px-7 lg:py-6 space-y-5">
+    <div className="animate-fade-up">
       {/* Clean Fleet Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-dark-700/80">
+      <div className="page-header">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-base font-semibold text-dark-50 tracking-tight">
-              WordPress Toolkit
-            </h1>
+            <h1 className="page-header-title">WordPress Toolkit</h1>
             <MetricInfoTip
               label="WordPress Fleet Command Center"
               description="Central workspace to monitor core/plugin updates, run vulnerability scans, enforce hardening, and launch 1-click WP-Admin SSO across all WordPress sites."
@@ -909,7 +914,7 @@ export default function WordPressToolkit() {
               ]}
             />
           </div>
-          <p className="text-xs text-dark-400 mt-0.5">
+          <p className="page-header-subtitle">
             Monitor, update, harden, and access all WordPress installations from one fleet view.
           </p>
         </div>
@@ -954,16 +959,17 @@ export default function WordPressToolkit() {
         </div>
       </div>
 
+      <div className="p-6 lg:p-8 space-y-5">
       {/* Interactive Fleet KPI Strip */}
       {sites.length > 0 && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <button
             type="button"
             onClick={() => { setTab("overview"); setStatusFilter("all"); }}
-            className={`text-left bg-dark-800/80 rounded-xl border p-4 transition-all ${
+            className={`text-left bg-dark-800/80 rounded-lg border p-4 transition-all ${
               tab === "overview" && statusFilter === "all"
                 ? "border-rust-500/50 ring-1 ring-rust-500/25"
-                : "border-dark-700 hover:border-dark-500"
+                : "border-dark-600 hover:border-dark-500"
             }`}
           >
             <div className="flex items-center justify-between gap-2">
@@ -980,10 +986,10 @@ export default function WordPressToolkit() {
           <button
             type="button"
             onClick={() => { setTab("overview"); setStatusFilter("clean"); }}
-            className={`text-left bg-dark-800/80 rounded-xl border p-4 transition-all ${
+            className={`text-left bg-dark-800/80 rounded-lg border p-4 transition-all ${
               tab === "overview" && statusFilter === "clean"
                 ? "border-emerald-500/50 ring-1 ring-emerald-500/25"
-                : "border-dark-700 hover:border-dark-500"
+                : "border-dark-600 hover:border-dark-500"
             }`}
           >
             <div className="flex items-center justify-between gap-2">
@@ -1002,10 +1008,10 @@ export default function WordPressToolkit() {
           <button
             type="button"
             onClick={() => { setTab("overview"); setStatusFilter("updates"); }}
-            className={`text-left bg-dark-800/80 rounded-xl border p-4 transition-all ${
+            className={`text-left bg-dark-800/80 rounded-lg border p-4 transition-all ${
               tab === "overview" && statusFilter === "updates"
                 ? "border-warn-500/50 ring-1 ring-warn-500/25"
-                : "border-dark-700 hover:border-dark-500"
+                : "border-dark-600 hover:border-dark-500"
             }`}
           >
             <div className="flex items-center justify-between gap-2">
@@ -1028,10 +1034,10 @@ export default function WordPressToolkit() {
           <button
             type="button"
             onClick={() => { setTab("overview"); setStatusFilter("vulns"); }}
-            className={`text-left bg-dark-800/80 rounded-xl border p-4 transition-all ${
+            className={`text-left bg-dark-800/80 rounded-lg border p-4 transition-all ${
               tab === "overview" && statusFilter === "vulns"
                 ? "border-danger-500/50 ring-1 ring-danger-500/25"
-                : "border-dark-700 hover:border-dark-500"
+                : "border-dark-600 hover:border-dark-500"
             }`}
           >
             <div className="flex items-center justify-between gap-2">
@@ -1091,7 +1097,7 @@ export default function WordPressToolkit() {
 
       {/* No sites */}
       {sites.length === 0 && (
-        <div className="bg-dark-800 rounded-xl border border-dark-600 p-12 text-center">
+        <div className="bg-dark-800 rounded-lg border border-dark-600 p-12 text-center">
           <div className="w-16 h-16 bg-dark-700 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <svg className="w-8 h-8 text-dark-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9.004 9.004 0 0 0 8.716-6.747M12 21a9.004 9.004 0 0 1-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 0 1 7.843 4.582M12 3a8.997 8.997 0 0 0-7.843 4.582m15.686 0A11.953 11.953 0 0 1 12 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0 1 21 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0 1 12 16.5a17.92 17.92 0 0 1-8.716-2.247m0 0A8.966 8.966 0 0 1 3 12c0-1.264.26-2.466.732-3.558" />
@@ -1114,7 +1120,7 @@ export default function WordPressToolkit() {
       {tab === "overview" && sites.length > 0 && (
         <div className="space-y-4">
           {/* Context-aware Fleet Filter, Search, Sort & View Toolbar */}
-          <div className="bg-dark-800/70 border border-dark-700/80 rounded-xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="bg-dark-800/70 border border-dark-600 rounded-lg px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex items-center gap-1.5 flex-wrap">
               {(
                 [
@@ -1195,7 +1201,7 @@ export default function WordPressToolkit() {
 
           {/* Bulk actions */}
           {selected.size > 0 && (
-            <div className="bg-dark-800 rounded-xl border border-rust-500/35 px-4 py-3 flex items-center gap-3 flex-wrap">
+            <div className="bg-dark-800 rounded-lg border border-rust-500/35 px-4 py-3 flex items-center gap-3 flex-wrap">
               <span className="text-xs font-semibold text-rust-300 font-mono">
                 {selected.size} site{selected.size === 1 ? "" : "s"} selected
               </span>
@@ -1261,7 +1267,7 @@ export default function WordPressToolkit() {
 
             if (filteredSites.length === 0) {
               return (
-                <div className="bg-dark-800/70 rounded-xl border border-dark-700 p-8 text-center">
+                <div className="bg-dark-800/70 rounded-lg border border-dark-600 p-8 text-center">
                   <p className="text-sm text-dark-300">No WordPress sites match the current filter.</p>
                   <button
                     type="button"
@@ -1712,6 +1718,7 @@ export default function WordPressToolkit() {
           </div>
         </>
       )}
+      </div>
     </div>
   );
 }

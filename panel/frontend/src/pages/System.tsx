@@ -34,35 +34,37 @@ export default function System() {
   if (!user || user.role !== "admin") return <Navigate to="/" replace />;
 
   return (
-    <div className="p-6 lg:p-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6 pb-4 border-b border-dark-600">
+    <div className="animate-fade-up">
+      <div className="page-header">
         <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">System</h1>
-          <p className="text-sm text-dark-200 mt-1">
+          <h1 className="page-header-title">System</h1>
+          <p className="page-header-subtitle">
             {desktop ? "Local Windows host health, resources, and runtime telemetry" : "System updates, services, and health monitoring"}
           </p>
         </div>
       </div>
-      <Tabs
-        ariaLabel="System sections"
-        className="mb-6"
-        activeKey={tab}
-        onChange={selectTab}
-        items={
-          desktop
-            ? [
-                { key: "health" as const, label: "Host Health" },
-                { key: "updates" as const, label: "Components & Updates" },
-              ]
-            : [
-                { key: "updates" as const, label: "Updates" },
-                { key: "health" as const, label: "Health" },
-              ]
-        }
-      />
-      {!desktop && tab === "updates" && <UpdatesContent />}
-      {desktop && tab === "updates" && <ComponentsUpdatePanel />}
-      {tab === "health" && <HealthContent desktop={desktop} onOpenUpdates={() => selectTab("updates")} />}
+      <div className="p-6 lg:p-8">
+        <Tabs
+          ariaLabel="System sections"
+          className="mb-6"
+          activeKey={tab}
+          onChange={selectTab}
+          items={
+            desktop
+              ? [
+                  { key: "health" as const, label: "Host Health" },
+                  { key: "updates" as const, label: "Components & Updates" },
+                ]
+              : [
+                  { key: "updates" as const, label: "Updates" },
+                  { key: "health" as const, label: "Health" },
+                ]
+          }
+        />
+        {!desktop && tab === "updates" && <UpdatesContent />}
+        {desktop && tab === "updates" && <ComponentsUpdatePanel />}
+        {tab === "health" && <HealthContent desktop={desktop} onOpenUpdates={() => selectTab("updates")} />}
+      </div>
     </div>
   );
 }

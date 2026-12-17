@@ -293,7 +293,7 @@ export default function Backups() {
       {/* Section Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-dark-700">
         <div>
-          <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest">Backups</h1>
+          <h2 className="text-base font-semibold text-dark-50 tracking-tight">Backups</h2>
           <p className="text-sm text-dark-200 mt-1 font-mono">{site?.domain}</p>
           {/* What an archive holds differs per archive: anything made before
               v2.34.0 is files only. Stating the general rule here and the actual

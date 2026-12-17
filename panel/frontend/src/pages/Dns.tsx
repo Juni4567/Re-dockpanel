@@ -572,11 +572,18 @@ export default function Dns() {
 
   if (loading) {
     return (
-      <div className="p-6 lg:p-8">
-        <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest mb-6">DNS Management</h1>
-        <div className="bg-dark-800 rounded-lg border border-dark-500 p-6 animate-pulse">
-          <div className="h-6 bg-dark-700 rounded w-48 mb-4" />
-          <div className="h-4 bg-dark-700 rounded w-32" />
+      <div className="animate-fade-up">
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">DNS Management</h1>
+            <p className="page-header-subtitle">Manage DNS records via Cloudflare or PowerDNS</p>
+          </div>
+        </div>
+        <div className="p-6 lg:p-8">
+          <div className="bg-dark-800 rounded-lg border border-dark-600 p-6 animate-pulse">
+            <div className="h-6 bg-dark-700 rounded w-48 mb-4" />
+            <div className="h-4 bg-dark-700 rounded w-32" />
+          </div>
         </div>
       </div>
     );

@@ -723,15 +723,22 @@ export default function Settings() {
 
   if (loading) {
     return (
-      <div className="p-6 lg:p-8">
-        <h1 className="text-sm font-medium text-dark-300 uppercase font-mono tracking-widest mb-6">Settings</h1>
-        <div className="space-y-4">
-          {[...Array(3)].map((_, i) => (
-            <div key={i} className="bg-dark-800 rounded-lg border border-dark-500 p-6 animate-pulse">
-              <div className="h-5 bg-dark-700 rounded w-40 mb-4" />
-              <div className="h-10 bg-dark-700 rounded w-full" />
-            </div>
-          ))}
+      <div className="animate-fade-up">
+        <div className="page-header">
+          <div>
+            <h1 className="page-header-title">Settings</h1>
+            <p className="page-header-subtitle">Manage panel configuration</p>
+          </div>
+        </div>
+        <div className="p-6 lg:p-8">
+          <div className="space-y-4">
+            {[...Array(3)].map((_, i) => (
+              <div key={i} className="bg-dark-800 rounded-lg border border-dark-600 p-6 animate-pulse">
+                <div className="h-5 bg-dark-700 rounded w-40 mb-4" />
+                <div className="h-10 bg-dark-700 rounded w-full" />
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );
