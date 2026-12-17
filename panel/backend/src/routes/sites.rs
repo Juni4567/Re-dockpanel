@@ -319,6 +319,7 @@ pub async fn list_for_admin(
 }
 
 const DISK_USAGE_CACHE_TTL: Duration = Duration::from_secs(180);
+const DISK_USAGE_CACHE_MAX_ENTRIES: usize = 256;
 
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct MetricsOverviewQuery {
@@ -350,6 +351,50 @@ impl Drop for DiskUsageInFlightGuard {
     }
 }
 
+fn store_disk_usage_cache_entry(
+    cache: &mut crate::DiskUsageCache,
+    server_id: Uuid,
+    expected_gen: u64,
+    map: HashMap<String, u64>,
+) {
+    let current_gen = cache.generations.get(&server_id).copied().unwrap_or(0);
+    if current_gen != expected_gen {
+        return;
+    }
+    cache
+        .entries
+        .retain(|_, (ts, _)| ts.elapsed() < DISK_USAGE_CACHE_TTL);
+    if !cache.entries.contains_key(&server_id)
+        && cache.entries.len() >= DISK_USAGE_CACHE_MAX_ENTRIES
+    {
+        if let Some(oldest) = cache
+            .entries
+            .iter()
+            .min_by_key(|(_, (ts, _))| *ts)
+            .map(|(k, _)| *k)
+        {
+            cache.entries.remove(&oldest);
+            cache.generations.remove(&oldest);
+        }
+    }
+    if cache.generations.len() > DISK_USAGE_CACHE_MAX_ENTRIES * 2 {
+        cache
+            .generations
+            .retain(|k, _| cache.entries.contains_key(k) || cache.in_flight.contains(k));
+    }
+    cache.entries.insert(server_id, (Instant::now(), map));
+}
+
+pub(crate) fn invalidate_disk_usage_cache(
+    cache: &Arc<Mutex<crate::DiskUsageCache>>,
+    server_id: Uuid,
+) {
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.entries.remove(&server_id);
+    let generation = guard.generations.entry(server_id).or_insert(0);
+    *generation = generation.wrapping_add(1);
+}
+
 /// Returns per-domain disk usage bytes for `server_id` using a 180s SWR cache.
 /// Fresh hits return immediately; stale hits return cached data and trigger at most
 /// one background refresh per `server_id`; cold misses or `force_refresh` fetch directly.
@@ -359,58 +404,52 @@ pub(crate) async fn get_cached_disk_usages(
     agent: &crate::services::agent::AgentHandle,
     force_refresh: bool,
 ) -> HashMap<String, u64> {
-    if !force_refresh {
-        let (stale_map, spawn_bg) = {
-            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((ts, map)) = guard.entries.get(&server_id) {
-                if ts.elapsed() < DISK_USAGE_CACHE_TTL {
-                    return map.clone();
-                }
-                let cloned = map.clone();
-                let should_spawn = guard.in_flight.insert(server_id);
-                (Some(cloned), should_spawn)
-            } else {
-                (None, false)
+    let (stale_map, spawn_bg, started_gen) = {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if force_refresh {
+            let generation = guard.generations.entry(server_id).or_insert(0);
+            *generation = generation.wrapping_add(1);
+            (None, false, *generation)
+        } else if let Some((ts, map)) = guard.entries.get(&server_id) {
+            if ts.elapsed() < DISK_USAGE_CACHE_TTL {
+                return map.clone();
             }
-        };
-
-        if let Some(map) = stale_map {
-            if spawn_bg {
-                let guard = DiskUsageInFlightGuard {
-                    cache: cache.clone(),
-                    server_id,
-                };
-                let cache_bg = cache.clone();
-                let agent_bg = agent.clone();
-                tokio::spawn(async move {
-                    let _guard = guard;
-                    if let Ok(val) = agent_bg.get("/sites/disk-usages").await {
-                        if let Ok(parsed) = serde_json::from_value::<HashMap<String, u64>>(val) {
-                            let mut c = cache_bg.lock().unwrap_or_else(|e| e.into_inner());
-                            if c.entries.len() > 256 {
-                                c.entries.retain(|_, (ts, _)| ts.elapsed() < DISK_USAGE_CACHE_TTL);
-                            }
-                            c.entries.insert(server_id, (Instant::now(), parsed));
-                        }
-                    }
-                });
-            }
-            return map;
+            let cloned = map.clone();
+            let current_gen = guard.generations.get(&server_id).copied().unwrap_or(0);
+            let should_spawn = guard.in_flight.insert(server_id);
+            (Some(cloned), should_spawn, current_gen)
+        } else {
+            let current_gen = guard.generations.get(&server_id).copied().unwrap_or(0);
+            (None, false, current_gen)
         }
+    };
+
+    if let Some(map) = stale_map {
+        if spawn_bg {
+            let guard = DiskUsageInFlightGuard {
+                cache: cache.clone(),
+                server_id,
+            };
+            let cache_bg = cache.clone();
+            let agent_bg = agent.clone();
+            tokio::spawn(async move {
+                let _guard = guard;
+                if let Ok(val) = agent_bg.get("/sites/disk-usages").await {
+                    if let Ok(parsed) = serde_json::from_value::<HashMap<String, u64>>(val) {
+                        let mut c = cache_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        store_disk_usage_cache_entry(&mut c, server_id, started_gen, parsed);
+                    }
+                }
+            });
+        }
+        return map;
     }
 
     match agent.get("/sites/disk-usages").await {
         Ok(val) => {
             if let Ok(parsed) = serde_json::from_value::<HashMap<String, u64>>(val) {
                 let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.entries.len() > 256 {
-                    guard
-                        .entries
-                        .retain(|_, (ts, _)| ts.elapsed() < DISK_USAGE_CACHE_TTL);
-                }
-                guard
-                    .entries
-                    .insert(server_id, (Instant::now(), parsed.clone()));
+                store_disk_usage_cache_entry(&mut guard, server_id, started_gen, parsed.clone());
                 parsed
             } else {
                 HashMap::new()
@@ -1595,6 +1634,7 @@ pub async fn create(
                 });
             }
 
+            invalidate_disk_usage_cache(&state.disk_usage_cache, server_id);
             Ok((StatusCode::CREATED, Json(updated)))
         }
         Err(e) => {
@@ -2600,6 +2640,9 @@ pub async fn remove(
         "domain": &site.domain,
         "kept_files": keep_files,
     }));
+    if let Some(sid) = site.server_id {
+        invalidate_disk_usage_cache(&state.disk_usage_cache, sid);
+    }
 
     // Auto-cleanup DNS record (best-effort, don't fail the delete)
     {
@@ -3826,6 +3869,9 @@ pub async fn clone_site(
         });
     }
 
+    if let Some(sid) = new_site.server_id {
+        invalidate_disk_usage_cache(&state.disk_usage_cache, sid);
+    }
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "ok": true, "site_id": new_site.id, "domain": target_domain }))))
 }
 
@@ -4447,6 +4493,10 @@ pub async fn rename_domain(
         .execute(&state.db)
         .await
         .map_err(|e| internal_error("rename domain", e))?;
+
+    if let Some(sid) = site.server_id {
+        invalidate_disk_usage_cache(&state.disk_usage_cache, sid);
+    }
 
     // The agent renamed each archive's `{old}-` prefix to `{new}-` as part of the
     // carry, so the rows have to follow or every filename in them names a file
@@ -6041,6 +6091,46 @@ mod tests {
         let d5 = get_cached_disk_usages(&cache, server_id, &agent, true).await;
         assert_eq!(d5.get("a.com").copied(), Some(3000));
         assert_eq!(hit_count.load(Ordering::SeqCst), 3);
+
+        // 5. Stale background write with old generation must NOT overwrite newer generation,
+        //    and cache hard-cap at 256 evicts oldest entry.
+        {
+            let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            let old_gen = guard.generations.get(&server_id).copied().unwrap_or(0);
+            drop(guard);
+            invalidate_disk_usage_cache(&cache, server_id);
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            store_disk_usage_cache_entry(
+                &mut guard,
+                server_id,
+                old_gen,
+                HashMap::from([("stale.com".to_string(), 999)]),
+            );
+            assert!(
+                !guard.entries.contains_key(&server_id),
+                "stale generation write must be discarded after invalidation"
+            );
+
+            let oldest_id = Uuid::new_v4();
+            guard.entries.insert(
+                oldest_id,
+                (
+                    Instant::now() - Duration::from_secs(60),
+                    HashMap::from([("oldest.com".to_string(), 1)]),
+                ),
+            );
+            for i in 0..DISK_USAGE_CACHE_MAX_ENTRIES {
+                let id = Uuid::new_v4();
+                store_disk_usage_cache_entry(
+                    &mut guard,
+                    id,
+                    0,
+                    HashMap::from([(format!("site{i}.com"), i as u64)]),
+                );
+            }
+            assert!(guard.entries.len() <= DISK_USAGE_CACHE_MAX_ENTRIES);
+            assert!(!guard.entries.contains_key(&oldest_id));
+        }
 
         srv.abort();
     }

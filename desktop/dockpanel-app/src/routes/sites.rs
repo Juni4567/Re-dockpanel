@@ -2138,28 +2138,38 @@ pub(crate) fn set_php_extension_enabled(version: &str, ext: &str, enable: bool) 
     Ok(ini_path.to_string_lossy().to_string())
 }
 
+async fn file_mtime_secs(path: &std::path::Path) -> Option<u64> {
+    tokio::fs::metadata(path)
+        .await
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
+
 pub(crate) async fn load_php_installed_extensions(
     state: &AppState,
     exe: &std::path::Path,
 ) -> Vec<String> {
     let exe_buf = exe.to_path_buf();
-    let mtime_secs = tokio::fs::metadata(&exe_buf)
-        .await
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let cache_key = (exe_buf.clone(), mtime_secs);
-    {
+    let exe_mtime_secs = file_mtime_secs(&exe_buf).await.unwrap_or(0);
+    let ini_mtime_secs = match exe_buf.parent() {
+        Some(dir) => file_mtime_secs(&dir.join("php.ini")).await,
+        None => None,
+    };
+    let cache_key = (exe_buf.clone(), exe_mtime_secs, ini_mtime_secs);
+    let started_gen = {
         let cache = state
             .php_ext_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = cache.get(&cache_key) {
+        if let Some(cached) = cache.entries.get(&cache_key) {
             return cached.clone();
         }
-    }
+        cache.generation
+    };
 
     let exe_for_cmd = exe_buf;
     let installed = tokio::task::spawn_blocking(move || {
@@ -2195,10 +2205,12 @@ pub(crate) async fn load_php_installed_extensions(
             .php_ext_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= 32 {
-            cache.clear();
+        if cache.generation == started_gen {
+            if cache.entries.len() >= 32 {
+                cache.entries.clear();
+            }
+            cache.entries.insert(cache_key, installed.clone());
         }
-        cache.insert(cache_key, installed.clone());
     }
     installed
 }
@@ -2482,6 +2494,7 @@ pub(crate) async fn site_health_handler(
     let Some(site) = state.get_site(&id) else {
         return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
+    state.invalidate_health_summary_cache(&site.id);
     let port = state.get_router_config().active_port;
     let start = std::time::Instant::now();
     let client = reqwest::Client::builder()
@@ -2541,6 +2554,7 @@ pub(crate) fn is_php_version_supported(version: &str) -> bool {
     (major, minor) >= (8, 2)
 }
 
+#[cfg(test)]
 pub(crate) fn compute_desktop_health_checks(
     site_active: bool,
     http_status: u16,
@@ -2857,12 +2871,15 @@ pub(crate) async fn site_health_summary_handler(
 
     let site_active = site.status == "active" && site.enabled;
     let worker_running = site.runtime == "static" || state.is_site_worker_running(&site.domain);
-    let sleeping_standby = site_active && !worker_running && state.is_on_demand_mode();
+    let can_sleep_on_demand = site.runtime == "php" || site.runtime == "node";
+    let should_probe_http = site_active && (worker_running || !can_sleep_on_demand);
+    let sleeping_standby =
+        can_sleep_on_demand && site_active && !worker_running && state.is_on_demand_mode();
     let clean_domain = site.domain.trim().to_lowercase();
 
     // 1. Live local HTTP reachability probe ONLY when the worker is already running
-    //    (or site is static) so sleeping on-demand PHP/Node pools are never woken.
-    let (http_status, response_time_ms) = if site_active && worker_running {
+    //    (or site runtime does not sleep on demand, e.g. static/proxy) so sleeping PHP/Node pools are never woken.
+    let (http_status, response_time_ms) = if should_probe_http {
         let port = state.get_router_config().active_port;
         let start = std::time::Instant::now();
         let res = desktop_health_http_client()
@@ -5140,6 +5157,38 @@ mod task4_perf_tests {
         assert_eq!(exts1_new, vec!["curl", "mbstring", "opcache"]);
         assert_eq!(std::fs::read_to_string(&log1).unwrap().lines().count(), 2);
 
+        // 5. Out-of-band php.ini mtime change misses cache and reloads
+        let ini1 = tmp.join("php.ini");
+        std::fs::write(&ini1, "extension=curl\n").unwrap();
+        let exts_with_ini = load_php_installed_extensions(&state, &php1).await;
+        assert_eq!(exts_with_ini, vec!["curl", "mbstring", "opcache"]);
+        assert_eq!(std::fs::read_to_string(&log1).unwrap().lines().count(), 3);
+
+        let ini_bumped = std::time::SystemTime::now() + std::time::Duration::from_secs(20);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&ini1)
+            .unwrap()
+            .set_modified(ini_bumped)
+            .unwrap();
+        let exts_after_ini_edit = load_php_installed_extensions(&state, &php1).await;
+        assert_eq!(exts_after_ini_edit, vec!["curl", "mbstring", "opcache"]);
+        assert_eq!(std::fs::read_to_string(&log1).unwrap().lines().count(), 4);
+
+        // 6. invalidate_php_ext_cache bumps generation and clears entries
+        let gen_before = state
+            .php_ext_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation;
+        state.invalidate_php_ext_cache();
+        let cache = state
+            .php_ext_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.generation, gen_before.wrapping_add(1));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -5316,6 +5365,7 @@ mod task4_perf_tests {
         // 4. Setting backup schedule invalidates health_summary cache
         let _ = state.update_site_status(&site.id, "active");
         let r4 = router
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri(format!("/sites/{}/health-summary", site.id))
@@ -5327,6 +5377,30 @@ mod task4_perf_tests {
         let h4: serde_json::Value =
             serde_json::from_slice(&to_bytes(r4.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(h4["uptime"]["status"], "sleeping");
+
+        // 5. Active proxy site without worker_ports in on_demand mode is NOT treated as sleeping standby
+        let proxy_site = state
+            .create_site_with_options("proxy.test", Some("proxy"), None, None, None, Some(3999))
+            .expect("create proxy site");
+        let r5 = router
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sites/{}/health-summary", proxy_site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let h5: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r5.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_ne!(h5["uptime"]["status"], "sleeping");
+        let proxy_reach = h5["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "reachability")
+            .unwrap();
+        assert_eq!(proxy_reach["passed"], false);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

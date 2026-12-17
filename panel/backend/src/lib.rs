@@ -19,6 +19,7 @@ use services::agent::{AgentClient, AgentRegistry};
 pub struct DiskUsageCache {
     pub entries: HashMap<uuid::Uuid, (Instant, HashMap<String, u64>)>,
     pub in_flight: HashSet<uuid::Uuid>,
+    pub generations: HashMap<uuid::Uuid, u64>,
 }
 
 #[derive(Default)]

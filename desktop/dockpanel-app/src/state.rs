@@ -262,6 +262,12 @@ pub struct HealthSummaryCache {
     pub generation: u64,
 }
 
+#[derive(Default)]
+pub struct PhpExtCache {
+    pub entries: HashMap<(PathBuf, u64, Option<u64>), Vec<String>>,
+    pub generation: u64,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub data: Arc<Mutex<AppData>>,
@@ -295,7 +301,7 @@ pub struct AppState {
     pub wp_snapshot_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     pub metrics_overview_cache: Arc<Mutex<MetricsOverviewCache>>,
     pub health_summary_cache: Arc<Mutex<HealthSummaryCache>>,
-    pub php_ext_cache: Arc<Mutex<HashMap<(PathBuf, u64), Vec<String>>>>,
+    pub php_ext_cache: Arc<Mutex<PhpExtCache>>,
     pub agent_sync_gen: Arc<std::sync::atomic::AtomicU64>,
     pub approved_db_scan_dirs: Arc<Mutex<Vec<PathBuf>>>,
     pub db_session_passwords: Arc<Mutex<HashMap<String, String>>>,
@@ -1036,7 +1042,7 @@ impl AppState {
             wp_snapshot_locks: Arc::new(Mutex::new(HashMap::new())),
             metrics_overview_cache: Arc::new(Mutex::new(MetricsOverviewCache::default())),
             health_summary_cache: Arc::new(Mutex::new(HealthSummaryCache::default())),
-            php_ext_cache: Arc::new(Mutex::new(HashMap::new())),
+            php_ext_cache: Arc::new(Mutex::new(PhpExtCache::default())),
             agent_sync_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             approved_db_scan_dirs: Arc::new(Mutex::new(Vec::new())),
             db_session_passwords: Arc::new(Mutex::new(HashMap::new())),
@@ -1915,12 +1921,14 @@ impl AppState {
         }
     }
 
-    /// Clears cached `php -m` extension lists (called after php.ini edits).
+    /// Clears cached `php -m` extension lists (called after php.ini edits) and bumps generation.
     pub fn invalidate_php_ext_cache(&self) {
-        self.php_ext_cache
+        let mut cache = self
+            .php_ext_cache
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+            .unwrap_or_else(|e| e.into_inner());
+        cache.entries.clear();
+        cache.generation = cache.generation.wrapping_add(1);
     }
 
     /// Returns `true` if a worker port is currently registered for `domain_or_id`.

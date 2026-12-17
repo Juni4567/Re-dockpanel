@@ -75,6 +75,7 @@ pub(crate) async fn create_backup_handler(
             .unwrap_or(backups::DEFAULT_BACKUP_RETENTION_COUNT);
         match backups::create_archive_for_sites_dir(&sites_dir, &site_dir, &domain, mariadb_port, keep_count) {
             Ok((entry, _)) => {
+                state_bg.invalidate_health_summary_cache(&domain);
                 state_bg.record_event(
                     "create_backup",
                     "backup",
@@ -154,6 +155,7 @@ pub(crate) async fn restore_backup_handler(
             .or_else(|| state_bg.start_mariadb().ok());
         match backups::restore_archive_with_db(&site_dir, &archive_path, mariadb_port) {
             Ok(()) => {
+                state_bg.invalidate_health_summary_cache(&domain);
                 state_bg.record_event(
                     "restore_backup",
                     "backup",
@@ -253,6 +255,7 @@ pub(crate) async fn delete_backup_handler(
     match std::fs::remove_file(&archive_path) {
         Ok(()) => {
             backups::remove_backup_sidecar(&archive_path);
+            state.invalidate_health_summary_cache(&site.id);
             state.record_event(
                 "delete_backup",
                 "backup",
