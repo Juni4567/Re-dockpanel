@@ -1153,7 +1153,7 @@ export default function Logs() {
                       "Use Export to download visible lines or Storage to inspect log file sizes.",
                     ]
                   : [
-                      "Use Live Stream (SSE) or Search mode with regex patterns when inspecting file logs.",
+                      "Use Live Stream (WebSocket) or Search mode with regex patterns when inspecting file logs.",
                       "Stats summarizes total requests, 5xx counts, status breakdown, and top URLs from access logs.",
                     ]
               }

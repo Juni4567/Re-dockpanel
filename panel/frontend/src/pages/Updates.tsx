@@ -303,7 +303,7 @@ export default function Updates() {
             </p>
             <MetricInfoTip
               label="OS Package Updates"
-              description="Lists pending host operating system package upgrades and streams live apt output when updating all or selected packages."
+              description="Lists pending host operating system package upgrades and streams live package manager output (apt/dnf/yum) when updating all or selected packages."
               items={[
                 "Select specific packages to upgrade only those, or leave none selected to upgrade all available packages.",
                 "If the live output stream disconnects during an upgrade, the update job continues running on the server.",
