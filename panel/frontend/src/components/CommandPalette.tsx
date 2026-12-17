@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { useServer } from "../context/ServerContext";
+import { useLayoutState, THEME_OPTIONS } from "../context/LayoutStateContext";
 import { isNavVisible, navFlagsFor } from "../data/navItems";
 import { isDesktopApp } from "../utils/desktop";
 import { useDialogA11y } from "./Modal";
@@ -47,14 +48,22 @@ interface Command {
   /** Declarative, so the same role filter the sidebar uses can be applied to it.
    *  While these were opaque `() => go("/users")` closures, nothing could tell
    *  that this palette was offering every admin page to every account. */
-  path: string;
+  path?: string;
+  action?: () => void;
   category: string;
   keywords?: string;
 }
 
+const LAYOUT_SWITCH_OPTIONS = [
+  { id: "command", name: "Sidebar", description: "Full sidebar" },
+  { id: "glass", name: "Compact", description: "Collapsible icon rail" },
+  { id: "atlas", name: "Topbar", description: "Horizontal navbar" },
+] as const;
+
 export default function CommandPalette() {
   const { user } = useAuth();
   const { activeServerId } = useServer();
+  const { theme, setTheme, layout } = useLayoutState();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -74,6 +83,23 @@ export default function CommandPalette() {
     navigate(path);
     setOpen(false);
   }, [navigate]);
+
+  const setLayout = useCallback((nextLayout: string) => {
+    localStorage.setItem("dp-layout", nextLayout);
+    document.documentElement.setAttribute("data-layout", nextLayout);
+    window.dispatchEvent(new Event("dp-layout-change"));
+  }, []);
+
+  const executeCommand = useCallback((cmd: Command) => {
+    if (cmd.action) {
+      cmd.action();
+      setOpen(false);
+      return;
+    }
+    if (cmd.path) {
+      go(cmd.path);
+    }
+  }, [go]);
 
   const icon = "M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"; // generic nav icon
 
@@ -255,15 +281,39 @@ export default function CommandPalette() {
       keywords: `database ${db.name} ${db.engine ?? ""}`.trim(),
     }));
 
-    return [...commands, ...siteCommands, ...dbCommands, ...quickActions];
+    const themeIcon = "M4.098 19.902a3.75 3.75 0 005.304 0l6.401-6.402M6.75 21A3.75 3.75 0 013 17.25V4.125C3 3.504 3.504 3 4.125 3h5.25c.621 0 1.125.504 1.125 1.125v4.072M6.75 21a3.75 3.75 0 003.75-3.75V8.197M6.75 21h13.125c.621 0 1.125-.504 1.125-1.125v-5.25c0-.621-.504-1.125-1.125-1.125h-4.072M10.5 8.197l2.88-2.88c.438-.439 1.15-.439 1.59 0l3.712 3.713c.44.44.44 1.152 0 1.59l-2.879 2.88M6.75 17.25h.008v.008H6.75v-.008z";
+    const layoutIcon = "M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z";
+
+    const themeCommands: Command[] = THEME_OPTIONS.map((t) => ({
+      id: `theme-${t.id}`,
+      label: `Switch theme: ${t.name}`,
+      description: `${theme === t.id ? "Active · " : ""}${t.mode === "dark" ? "Dark" : "Light"}`,
+      icon: themeIcon,
+      action: () => setTheme(t.id),
+      category: "Appearance",
+      keywords: `theme: ${t.name} color scheme appearance ${t.id} ${t.mode} ${t.description}`,
+    }));
+
+    const layoutCommands: Command[] = LAYOUT_SWITCH_OPTIONS.map((l) => ({
+      id: `layout-${l.id}`,
+      label: `Switch layout: ${l.name}`,
+      description: `${layout === l.id ? "Active · " : ""}${l.description}`,
+      icon: layoutIcon,
+      action: () => setLayout(l.id),
+      category: "Appearance",
+      keywords: `layout: ${l.name} navigation chrome ${l.id} ${l.description}`,
+    }));
+
+    return [...commands, ...siteCommands, ...dbCommands, ...quickActions, ...themeCommands, ...layoutCommands];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveSites, liveDatabases, desktop, user?.role]);
+  }, [liveSites, liveDatabases, desktop, user?.role, theme, layout, setTheme, setLayout]);
 
   // Same predicate, same registry as the sidebar. A command whose path has no
   // nav row (none today) is treated as unrestricted — this is a menu, and every
-  // destination still enforces its own access on arrival.
+  // destination still enforces its own access on arrival. Action-only commands
+  // (such as theme/layout switching) have no path and are available to all users.
   const allowed = useMemo(
-    () => allCommands.filter((c) => isNavVisible(navFlagsFor(c.path), user?.role ?? "")),
+    () => allCommands.filter((c) => (c.path ? isNavVisible(navFlagsFor(c.path), user?.role ?? "") : true)),
     [allCommands, user?.role],
   );
 
@@ -319,7 +369,7 @@ export default function CommandPalette() {
       e.preventDefault();
       setSelectedIndex((i) => Math.max(i - 1, 0));
     } else if (e.key === "Enter" && filtered[selectedIndex]) {
-      go(filtered[selectedIndex].path);
+      executeCommand(filtered[selectedIndex]);
     }
   };
 
@@ -400,7 +450,7 @@ export default function CommandPalette() {
                       id={`cmd-opt-${cmd.id}`}
                       role="option"
                       aria-selected={selectedIndex === idx}
-                      onClick={() => go(cmd.path)}
+                      onClick={() => executeCommand(cmd)}
                       onMouseEnter={() => setSelectedIndex(idx)}
                       className={`w-full flex items-center gap-3 px-4 py-2.5 text-left text-sm transition-colors ${
                         selectedIndex === idx

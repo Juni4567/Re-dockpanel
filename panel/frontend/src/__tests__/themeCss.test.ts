@@ -5,6 +5,24 @@ import fs from "node:fs";
 const cssPath = new URL("../index.css", import.meta.url);
 const css = fs.readFileSync(cssPath, "utf-8") as string;
 
+function collectSourceFiles(dirUrl: URL): URL[] {
+  const results: URL[] = [];
+  const entries = fs.readdirSync(dirUrl, { withFileTypes: true }) as Array<{
+    name: string;
+    isDirectory: () => boolean;
+  }>;
+  for (const entry of entries) {
+    if (entry.name === "__tests__" || entry.name === "node_modules") continue;
+    const childUrl = new URL(entry.isDirectory() ? `${entry.name}/` : entry.name, dirUrl);
+    if (entry.isDirectory()) {
+      results.push(...collectSourceFiles(childUrl));
+    } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
+      results.push(childUrl);
+    }
+  }
+  return results;
+}
+
 /** Extract the body of the first CSS block matching `headerPattern` up to its matching `}`. */
 function extractBlock(source: string, headerPattern: RegExp): string {
   const match = headerPattern.exec(source);
@@ -58,8 +76,8 @@ describe("theme CSS integrity (index.css)", () => {
     }
   });
 
-  it("defines matching light-theme overrides for the added tokens in arctic and clean", () => {
-    for (const theme of ["arctic", "clean"]) {
+  it("defines matching light-theme overrides for the added tokens across all 4 light themes", () => {
+    for (const theme of ["arctic", "clean", "sandstone", "paper"]) {
       const block = extractBlock(css, new RegExp(`^\\[data-theme="${theme}"\\]\\s*\\{`, "m"));
       for (const token of [
         "--color-warn-300",
@@ -68,6 +86,64 @@ describe("theme CSS integrity (index.css)", () => {
         "--color-accent-950",
       ]) {
         expect(block).toMatch(new RegExp(`${token}\\s*:\\s*#[0-9a-fA-F]{6}`));
+      }
+    }
+  });
+
+  it("defines all 12 themes with required palette tokens and --theme-glow-rgb", () => {
+    const baseTheme = extractBlock(css, /^@theme\s*\{/m);
+    expect(baseTheme).toMatch(/--theme-glow-rgb\s*:\s*\d+\s*,\s*\d+\s*,\s*\d+/);
+
+    const themedIds = [
+      "midnight",
+      "ember",
+      "clean-dark",
+      "graphite",
+      "nordic",
+      "forest",
+      "rosewood",
+      "arctic",
+      "clean",
+      "sandstone",
+      "paper",
+    ];
+    for (const theme of themedIds) {
+      const block = extractBlock(css, new RegExp(`^\\[data-theme="${theme}"\\]\\s*\\{`, "m"));
+      expect(block).toMatch(/--theme-glow-rgb\s*:\s*\d+\s*,\s*\d+\s*,\s*\d+/);
+      expect(block).toMatch(/--status-dot-glow-rgb\s*:\s*\d+\s*,\s*\d+\s*,\s*\d+/);
+      for (const token of [
+        "--color-dark-950",
+        "--color-dark-900",
+        "--color-dark-800",
+        "--color-dark-400",
+        "--color-dark-50",
+        "--color-rust-400",
+        "--color-rust-500",
+        "--color-rust-600",
+        "--color-accent-400",
+        "--color-accent-500",
+        "--color-accent-600",
+      ]) {
+        expect(block).toMatch(new RegExp(`${token}\\s*:\\s*#[0-9a-fA-F]{6}`));
+      }
+    }
+
+    for (const theme of ["graphite", "nordic", "forest", "rosewood", "sandstone", "paper"]) {
+      const block = extractBlock(css, new RegExp(`^\\[data-theme="${theme}"\\]\\s*\\{`, "m"));
+      for (const token of [
+        "--color-warn-300",
+        "--color-warn-400",
+        "--color-warn-500",
+        "--color-danger-300",
+        "--color-danger-400",
+        "--color-danger-500",
+        "--color-danger-600",
+        "--color-danger-950",
+        "--dp-input-bg",
+        "--dp-input-fg",
+        "--dp-input-border",
+      ]) {
+        expect(block).toContain(token);
       }
     }
   });
@@ -97,7 +173,9 @@ describe("theme CSS integrity (index.css)", () => {
   });
 
   it("preserves clean light-theme input borders, active buttons, and flat border-b dividers", () => {
-    expect(css).toMatch(/\[data-theme="clean"\]\s+\[class\*="border-dark-"]:not\(:is\(input,\s*select,\s*textarea\)\)/);
+    expect(css).toMatch(
+      /\[data-theme="clean"\]\s+\[class\*="border-dark-"]:not\(:is\(input,\s*select,\s*textarea,\s*button,\s*a,\s*label\)\)/
+    );
     expect(css).toMatch(
       /\[data-theme="clean"\]\s+button\[class\*="border-dark-"\]:not\(\[aria-pressed="true"\]\):not\(\[aria-selected="true"\]\):not\(\[class\*="bg-rust-"\]\):not\(\[class\*="bg-accent-"\]\)/
     );
@@ -106,23 +184,17 @@ describe("theme CSS integrity (index.css)", () => {
     );
   });
 
-  it("provides light-theme contrast overrides for dark-only status classes", () => {
-    for (const cls of [
-      "text-emerald-300",
-      "text-amber-300",
-      "text-amber-200",
-      "text-red-300",
-      "text-sky-300",
-      "text-violet-300",
-      "text-indigo-300",
-      "bg-red-950",
-      "bg-emerald-950",
-    ]) {
-      expect(css).toContain(cls);
-    }
-    expect(css).toMatch(/:is\(\[data-theme="arctic"\],\s*\[data-theme="clean"\]\)\s+\[class\*="text-sky-300"\]:not\(\[class\*="hover:text-sky-300"\]\)[\s\S]*?#0369a1/);
-    expect(css).toMatch(/:is\(\[data-theme="arctic"\],\s*\[data-theme="clean"\]\)\s+\[class\*="text-violet-300"\]:not\(\[class\*="hover:text-violet-300"\]\)[\s\S]*?#6d28d9/);
-    expect(css).toMatch(/:is\(\[data-theme="arctic"\],\s*\[data-theme="clean"\]\)\s+\[class\*="text-indigo-300"\]:not\(\[class\*="hover:text-indigo-300"\]\)[\s\S]*?#4338ca/);
+  it("drives shared light/dark overrides via [data-color-scheme] and --theme-glow-rgb", () => {
+    expect(css).toContain(':root[data-color-scheme="light"]');
+    expect(css).toContain(':root[data-color-scheme="dark"]');
+    expect(css).toContain('[data-color-scheme="light"] [class*="bg-rust-500/20"][class*="text-rust-"]');
+    expect(css).toContain('[data-color-scheme="light"] [class*="bg-accent-500/20"][class*="text-accent-"]');
+    expect(css).toContain('[data-color-scheme="light"] [class*="border-rust-500"]');
+    expect(css).toContain('[data-color-scheme="light"] .dp-modal');
+    expect(css).toContain('[data-color-scheme="light"] .page-header');
+    expect(css).toContain('[data-color-scheme="dark"] main [class*="bg-dark-800"][class*="border"]');
+    expect(css).toContain("rgba(var(--theme-glow-rgb,");
+    expect(css).not.toMatch(/text-emerald-300|text-sky-300|text-violet-300|text-indigo-300/);
   });
 
   it("tightens clean-theme modal text, hover-tinted rust buttons, and terminal pre exclusions", () => {
@@ -131,5 +203,14 @@ describe("theme CSS integrity (index.css)", () => {
     expect(css).toContain('button[class*="bg-rust-500"]:not([class*="hover:bg-rust-500"]):not([class*="bg-rust-500/"])');
     expect(css).toContain('[data-theme="clean"] code:not([data-surface="terminal"]):not([data-surface="terminal"] *)');
     expect(css).toContain('[data-theme="clean"] pre:not([data-surface="terminal"]):not([data-surface="terminal"] *)');
+  });
+
+  it("has zero bg-white text-dark-50 contrast regressions across frontend source", () => {
+    const files = collectSourceFiles(new URL("../", import.meta.url));
+    expect(files.length).toBeGreaterThan(20);
+    for (const fileUrl of files) {
+      const content = fs.readFileSync(fileUrl, "utf-8") as string;
+      expect(content, fileUrl.pathname).not.toMatch(/\bbg-white\b[^"\n]*\btext-dark-50\b|\btext-dark-50\b[^"\n]*\bbg-white\b/);
+    }
   });
 });

@@ -62,9 +62,11 @@ CSSCODE=$(sed 's://.*$::' "$CSS")
 # by any theme that does not override a step — which is exactly how the cascade
 # resolves it at runtime.
 TOKENS=$(printf '%s\n' "$CSSCODE" | awk '
-  /^@theme[[:space:]]*\{/                     { blk="terminal"; next }
+  /^@theme[[:space:]]*\{/                     { blk="terminal"; if (!(blk in tseen)) { tseen[blk]=1; themes[++nt]=blk }; next }
   /^\[data-theme="[a-z-]+"\][[:space:]]*\{$/  { match($0,/"[a-z-]+"/)
-                                                blk=substr($0,RSTART+1,RLENGTH-2); next }
+                                                blk=substr($0,RSTART+1,RLENGTH-2)
+                                                if (!(blk in tseen)) { tseen[blk]=1; themes[++nt]=blk }
+                                                next }
   /^\}/                                       { blk=""; next }
   blk != "" && /--color-[a-z]+-[0-9]+:/ {
       line=$0
@@ -76,8 +78,7 @@ TOKENS=$(printf '%s\n' "$CSSCODE" | awk '
       if (hex ~ /^#[0-9a-fA-F]{6}$/) { store[blk,name]=hex; if (!(name in seen)) { seen[name]=1; order[++n]=name } }
   }
   END {
-      split("terminal midnight arctic ember clean clean-dark",themes," ")
-      for (t=1; t<=6; t++) {
+      for (t=1; t<=nt; t++) {
         th=themes[t]
         for (i=1; i<=n; i++) {
           nm=order[i]
@@ -97,14 +98,14 @@ else
 fi
 
 THEMEN=$(printf '%s\n' "$TOKENS" | awk '{print $1}' | sort -u | grep -c . || true)
-if [ "$THEMEN" -eq 6 ]; then
-  ok "all six theme blocks parsed out of the stylesheet"
+if [ "$THEMEN" -ge 12 ]; then
+  ok "all $THEMEN theme blocks parsed out of the stylesheet"
 else
-  bad "parsed $THEMEN theme blocks, expected 6 — the token table is not trustworthy"
+  bad "parsed $THEMEN theme blocks, expected >= 12 — the token table is not trustworthy"
 fi
 
 TOKN=$(printf '%s\n' "$TOKENS" | grep -c . || true)
-if [ "$TOKN" -ge 200 ]; then
+if [ "$TOKN" -ge 400 ]; then
   ok "token table resolved: $TOKN theme/step pairs"
 else
   bad "token table has only $TOKN rows — parse failed"
@@ -125,13 +126,12 @@ fi
 echo "§1 every token the app consumes is defined in every theme"
 
 MISSING=$(printf '%s\n' "$TOKENS" | awk -v used="$USED" '
-  { have[$1 SUBSEP $2]=1 }
+  { have[$1 SUBSEP $2]=1; themes[$1]=1 }
   END {
     n=split(used, steps, /[ \n]+/)
-    split("terminal midnight arctic ember clean clean-dark", T, " ")
     for (i=1;i<=n;i++) if (steps[i] != "")
-      for (t=1;t<=6;t++)
-        if (!((T[t] SUBSEP steps[i]) in have)) out = out " " T[t] "/" steps[i]
+      for (th in themes)
+        if (!((th SUBSEP steps[i]) in have)) out = out " " th "/" steps[i]
     print out
   }')
 if [ -z "$MISSING" ]; then
@@ -186,11 +186,9 @@ contrast() {
                                    return (la+0.05)/(lb+0.05) }
     { tok[$1,$2]=$3; themes[$1]=1 }
     END {
-      split("terminal midnight arctic ember clean clean-dark", T, " ")
       split(want, W, ":")          # fg:bg:floor   (fg may be the literal #hex)
       worst=99; worstT=""
-      for (i=1;i<=6;i++) {
-        th=T[i]
+      for (th in themes) {
         fg = (W[1] ~ /^#/) ? W[1] : tok[th,W[1]]
         bg = (W[2] ~ /^#/) ? W[2] : tok[th,W[2]]
         if (fg=="" || bg=="") { print "MISSING " th; exit }
@@ -231,23 +229,22 @@ echo "§4 a hover step must be a different colour from the step it hovers"
 
 hover_moves() {  # from  to
   printf '%s\n' "$TOKENS" | awk -v a="$1" -v b="$2" '
-    { tok[$1,$2]=$3 }
+    { tok[$1,$2]=$3; themes[$1]=1 }
     END {
-      split("terminal midnight arctic ember clean clean-dark", T, " ")
-      for (i=1;i<=6;i++) if (tolower(tok[T[i],a]) == tolower(tok[T[i],b])) dead = dead " " T[i]
+      for (th in themes) if (tolower(tok[th,a]) == tolower(tok[th,b])) dead = dead " " th
       print (dead=="" ? "OK" : dead)
     }'
 }
 D=$(hover_moves rust-500 rust-600)
-if [ "$D" = "OK" ]; then ok "bg-rust-500 and its hover step differ in all six themes"
+if [ "$D" = "OK" ]; then ok "bg-rust-500 and its hover step differ in all themes"
 else bad "hover:bg-rust-600 is a visual no-op in:$D"; fi
 
 D=$(hover_moves rust-600 rust-700)
-if [ "$D" = "OK" ]; then ok "bg-rust-600 and its hover step differ in all six themes"
+if [ "$D" = "OK" ]; then ok "bg-rust-600 and its hover step differ in all themes"
 else bad "hover:bg-rust-700 is a visual no-op in:$D"; fi
 
 D=$(hover_moves danger-500 danger-600)
-if [ "$D" = "OK" ]; then ok "the destructive fill and its hover step differ in all six themes"
+if [ "$D" = "OK" ]; then ok "the destructive fill and its hover step differ in all themes"
 else bad "the destructive hover is a visual no-op in:$D"; fi
 
 echo "§5 the attribute that four call sites write now has a reader"

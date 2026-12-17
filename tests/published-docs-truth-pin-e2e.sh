@@ -50,7 +50,7 @@ ROUTER=panel/backend/src/routes/mod.rs
 APIREF=docs/api-reference.md
 THEMES=docs/guides/themes.md
 SECRETS=docs/guides/secrets.md
-LAYOUT=panel/frontend/src/hooks/useLayoutState.ts
+LAYOUT=panel/frontend/src/context/LayoutStateContext.tsx
 SETTINGS=panel/frontend/src/pages/Settings.tsx
 STATUSPAGE=docs/guides/status-page.md
 INCIDENTS=docs/guides/incidents.md
@@ -162,9 +162,10 @@ else
 fi
 
 # The retired names. These are the exact strings the guide published for months
-# against a panel that had renamed every one of them but Midnight.
+# against a panel that had renamed every one of them but Midnight. ("Forest"
+# later shipped as a real pine/sage theme in v2.274.0, so it is no longer retired.)
 RETIRED_HITS=0
-for name in "Nexus Dark" "Nexus Light" "Ocean" "Forest" "Sunset"; do
+for name in "Nexus Dark" "Nexus Light" "Ocean" "Sunset"; do
   if grep -qF "$name" "$THEMES"; then
     bad "themes.md still advertises the retired theme name \"$name\""
     RETIRED_HITS=$((RETIRED_HITS+1))

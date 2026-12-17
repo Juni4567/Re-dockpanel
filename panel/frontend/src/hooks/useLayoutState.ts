@@ -4,6 +4,8 @@ export {
   badgeCount,
   readStoredTheme,
   applyTheme,
+  themeOrder,
+  THEME_OPTIONS,
   LIGHT_THEMES,
   isLightTheme,
   THEME_META_COLOR,
@@ -11,4 +13,6 @@ export {
   THEME_CHANGE_EVENT,
   NOTIF_CHANGE_EVENT,
   type LayoutState,
+  type ThemeId,
+  type ThemeOption,
 } from "../context/LayoutStateContext";

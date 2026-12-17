@@ -14,22 +14,44 @@ import { isDesktopApp, isServerOnlyPath } from "../utils/desktop";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import { subscribeNotificationStream } from "./NotificationContext";
 
-const themeOrder = ["terminal", "midnight", "ember", "arctic", "clean", "clean-dark"] as const;
+export const themeOrder = ["terminal", "midnight", "ember", "clean-dark", "graphite", "nordic", "forest", "rosewood", "arctic", "clean", "sandstone", "paper"] as const;
 
-export const LIGHT_THEMES = new Set<string>(["arctic", "clean", "sandstone", "paper"]);
+export type ThemeId = (typeof themeOrder)[number];
+
+export interface ThemeOption {
+  id: ThemeId;
+  name: string;
+  description: string;
+  mode: "dark" | "light";
+  metaColor: string;
+}
+
+export const THEME_OPTIONS: readonly ThemeOption[] = [
+  { id: "terminal", name: "Terminal", description: "Hacker aesthetic", mode: "dark", metaColor: "#09090b" },
+  { id: "midnight", name: "Midnight", description: "Deep navy, modern", mode: "dark", metaColor: "#050a18" },
+  { id: "ember", name: "Ember", description: "Warm & premium", mode: "dark", metaColor: "#100e0d" },
+  { id: "clean-dark", name: "Clean Dark", description: "GitHub-dark, rounded", mode: "dark", metaColor: "#0d1117" },
+  { id: "graphite", name: "Graphite", description: "Neutral obsidian slate", mode: "dark", metaColor: "#0b0c0e" },
+  { id: "nordic", name: "Nordic", description: "Matte frosted blue-slate", mode: "dark", metaColor: "#1b2029" },
+  { id: "forest", name: "Forest", description: "Low-glare deep pine", mode: "dark", metaColor: "#0e1311" },
+  { id: "rosewood", name: "Rosewood", description: "Muted plum charcoal", mode: "dark", metaColor: "#13111c" },
+  { id: "arctic", name: "Arctic", description: "Teal & light", mode: "light", metaColor: "#ffffff" },
+  { id: "clean", name: "Clean Light", description: "Modern SaaS, blue", mode: "light", metaColor: "#ffffff" },
+  { id: "sandstone", name: "Sandstone", description: "Warm editorial paper", mode: "light", metaColor: "#faf8f5" },
+  { id: "paper", name: "Paper", description: "Crisp monochrome ink", mode: "light", metaColor: "#ffffff" },
+];
+
+export const LIGHT_THEMES = new Set<string>(
+  THEME_OPTIONS.filter((t) => t.mode === "light").map((t) => t.id)
+);
 
 export function isLightTheme(theme: string): boolean {
   return LIGHT_THEMES.has(theme);
 }
 
-export const THEME_META_COLOR: Record<string, string> = {
-  terminal: "#09090b",
-  midnight: "#050a18",
-  ember: "#100e0d",
-  "clean-dark": "#0d1117",
-  arctic: "#ffffff",
-  clean: "#ffffff",
-};
+export const THEME_META_COLOR: Record<string, string> = Object.fromEntries(
+  THEME_OPTIONS.map((t) => [t.id, t.metaColor])
+);
 
 export function updateMetaThemeColor(theme: string): void {
   if (typeof document === "undefined") return;

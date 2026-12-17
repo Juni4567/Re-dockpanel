@@ -11,7 +11,7 @@ import DesktopRedisCard from "../components/DesktopRedisCard";
 import DesktopS3BackupCard from "../components/DesktopS3BackupCard";
 import { isDesktopApp } from "../utils/desktop";
 import { timeAgo } from "../utils/format";
-import { applyTheme, readStoredTheme } from "../hooks/useLayoutState";
+import { applyTheme, readStoredTheme, THEME_CHANGE_EVENT } from "../hooks/useLayoutState";
 import { BRAND_ACCENT_PRESETS, BRANDING_CHANGE_EVENT } from "../context/BrandingContext";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import ConfirmDialog from "../components/ConfirmDialog";
@@ -103,29 +103,28 @@ const RECORD_COLUMN_BY_TYPE: Record<string, string> = {
  *
  *  Hand-copied out of index.css, field for field:
  *    bg → --color-dark-900 · sidebar → --color-dark-950 · card → --color-dark-800
- *    bar → --color-dark-700 · text → --color-dark-500
- *    accent → --color-rust-400 on the dark themes, --color-rust-500 on the two
- *             light ones (arctic, clean) — rust-400 is a light tint there and
- *             would not clear the 3.0 non-text floor against the swatch card.
+ *    bar → --color-dark-700 · text → --color-dark-500 (preview lines only)
+ *    labelText → --color-dark-100 · mutedText → --color-dark-300 (AA text on sidebar & bar)
+ *    accent → --color-rust-400 · secondary → --color-accent-400 · ctaBg → --color-rust-500
  *
  *  It is a copy on purpose: a getComputedStyle probe cannot work while terminal's
  *  ramp lives in @theme on :root with no [data-theme="terminal"] block, because a
  *  probe element inherits the CURRENT theme and would report ember's colours for
  *  Terminal while you are on ember. A pin asserts these stay in step with
- *  index.css — update both together, or the pin goes red.
- *
- *  Previously drifted: every one of ember's six fields was invented (none of the
- *  values appeared in index.css at all), terminal's and midnight's `text` had been
- *  hand-brightened, arctic's accent still held the pre-retune #0d9488, and the
- *  layout thumbnails below had no branch for clean or clean-dark and so rendered
- *  a black terminal preview inside a white card on both. */
+ *  index.css — update both together, or the pin goes red. */
 const THEME_SWATCHES = [
-  { id: "terminal", name: "Terminal", desc: "Hacker aesthetic", bg: "#111113", sidebar: "#09090b", accent: "#22c55e", card: "#18181b", text: "#52525b", bar: "#27272a" },
-  { id: "midnight", name: "Midnight", desc: "Deep navy, modern", bg: "#0a1628", sidebar: "#050a18", accent: "#3b82f6", card: "#0f1f3a", text: "#3a5785", bar: "#182d50" },
-  { id: "ember", name: "Ember", desc: "Warm & premium", bg: "#1c1917", sidebar: "#100e0d", accent: "#fb923c", card: "#292524", text: "#78716c", bar: "#3b3533" },
-  { id: "clean-dark", name: "Clean Dark", desc: "GitHub-dark, rounded", bg: "#161b22", sidebar: "#0d1117", accent: "#3b82f6", card: "#1c2333", text: "#636e7b", bar: "#2d333b" },
-  { id: "arctic", name: "Arctic", desc: "Teal & light", bg: "#f7f9fc", sidebar: "#ffffff", accent: "#0d7970", card: "#edf1f7", text: "#8d9bb0", bar: "#dce3ed" },
-  { id: "clean", name: "Clean Light", desc: "Modern SaaS, blue", bg: "#f8fafc", sidebar: "#ffffff", accent: "#2563eb", card: "#f1f5f9", text: "#94a3b8", bar: "#e2e8f0" },
+  { id: "terminal", name: "Terminal", mode: "dark", desc: "Hacker aesthetic", bg: "#111113", sidebar: "#09090b", accent: "#22c55e", secondary: "#818cf8", ctaBg: "#15803d", ctaText: "#ffffff", card: "#18181b", text: "#52525b", labelText: "#e4e4e7", mutedText: "#a1a1aa", bar: "#27272a" },
+  { id: "midnight", name: "Midnight", mode: "dark", desc: "Deep navy, modern", bg: "#0a1628", sidebar: "#050a18", accent: "#5b9bf8", secondary: "#a78bfa", ctaBg: "#2563eb", ctaText: "#ffffff", card: "#0f1f3a", text: "#3a5785", labelText: "#dae6f4", mutedText: "#8ba6c8", bar: "#182d50" },
+  { id: "ember", name: "Ember", mode: "dark", desc: "Warm & premium", bg: "#1c1917", sidebar: "#100e0d", accent: "#fb923c", secondary: "#fb7185", ctaBg: "#ea580c", ctaText: "#100e0d", card: "#292524", text: "#78716c", labelText: "#ebe2d9", mutedText: "#d6d3d1", bar: "#3b3533" },
+  { id: "clean-dark", name: "Clean Dark", mode: "dark", desc: "GitHub-dark, rounded", bg: "#161b22", sidebar: "#0d1117", accent: "#5b9bf8", secondary: "#60a5fa", ctaBg: "#2563eb", ctaText: "#ffffff", card: "#1c2333", text: "#636e7b", labelText: "#e6edf3", mutedText: "#b1bac4", bar: "#2d333b" },
+  { id: "graphite", name: "Graphite", mode: "dark", desc: "Neutral obsidian slate", bg: "#121417", sidebar: "#0b0c0e", accent: "#818cf8", secondary: "#38bdf8", ctaBg: "#4f46e5", ctaText: "#ffffff", card: "#181b20", text: "#555e6e", labelText: "#e8ecf1", mutedText: "#aeb7c4", bar: "#242830" },
+  { id: "nordic", name: "Nordic", mode: "dark", desc: "Matte frosted blue-slate", bg: "#222833", sidebar: "#1b2029", accent: "#67c4d0", secondary: "#8fb3e8", ctaBg: "#0e7490", ctaText: "#ffffff", card: "#29303d", text: "#687790", labelText: "#e6ebf2", mutedText: "#b8c3d4", bar: "#343d4d" },
+  { id: "forest", name: "Forest", mode: "dark", desc: "Low-glare deep pine", bg: "#141b18", sidebar: "#0e1311", accent: "#52c48c", secondary: "#60b8b0", ctaBg: "#157f4b", ctaText: "#ffffff", card: "#1b2420", text: "#5b7067", labelText: "#e5ede9", mutedText: "#b0c3ba", bar: "#26322d" },
+  { id: "rosewood", name: "Rosewood", mode: "dark", desc: "Muted plum charcoal", bg: "#191724", sidebar: "#13111c", accent: "#e0869a", secondary: "#a99cf0", ctaBg: "#a83353", ctaText: "#ffffff", card: "#211e2f", text: "#676186", labelText: "#eae8f2", mutedText: "#bbb6d1", bar: "#2d2940" },
+  { id: "arctic", name: "Arctic", mode: "light", desc: "Teal & light", bg: "#f7f9fc", sidebar: "#ffffff", accent: "#0c6b63", secondary: "#066594", ctaBg: "#0d7970", ctaText: "#ffffff", card: "#edf1f7", text: "#8d9bb0", labelText: "#172030", mutedText: "#3e5068", bar: "#dce3ed" },
+  { id: "clean", name: "Clean Light", mode: "light", desc: "Modern SaaS, blue", bg: "#f8fafc", sidebar: "#ffffff", accent: "#1555e1", secondary: "#1555e1", ctaBg: "#2563eb", ctaText: "#ffffff", card: "#f1f5f9", text: "#94a3b8", labelText: "#1e293b", mutedText: "#475569", bar: "#e2e8f0" },
+  { id: "sandstone", name: "Sandstone", mode: "light", desc: "Warm editorial paper", bg: "#f3efe9", sidebar: "#faf8f5", accent: "#9a3c1a", secondary: "#2f5e56", ctaBg: "#8c3415", ctaText: "#ffffff", card: "#ebe5dc", text: "#7c7265", labelText: "#1d1a16", mutedText: "#433c33", bar: "#ddd5c9" },
+  { id: "paper", name: "Paper", mode: "light", desc: "Crisp monochrome ink", bg: "#fafafa", sidebar: "#ffffff", accent: "#27272a", secondary: "#3730a3", ctaBg: "#18181b", ctaText: "#ffffff", card: "#f3f3f4", text: "#6e6e77", labelText: "#18181b", mutedText: "#3a3a42", bar: "#e4e4e7" },
 ] as const;
 
 const DEFAULT_SWATCH = THEME_SWATCHES[1]; // midnight — the default theme
@@ -314,8 +313,20 @@ export default function Settings() {
   // resolves to the theme actually on screen — this used to be the one reader
   // that skipped the migration, so such a user saw NO swatch marked active.
   const [currentTheme, setCurrentTheme] = useState(readStoredTheme);
+  const [currentLayout, setCurrentLayout] = useState(() => localStorage.getItem("dp-layout") || "command");
   const [showHeader, setShowHeader] = useState(() => localStorage.getItem("dp-show-header") === "true");
   const [flatNav, setFlatNav] = useState(() => localStorage.getItem("dp-flat-nav") === "true");
+
+  useEffect(() => {
+    const syncTheme = () => setCurrentTheme(readStoredTheme());
+    const syncLayout = () => setCurrentLayout(localStorage.getItem("dp-layout") || "command");
+    window.addEventListener(THEME_CHANGE_EVENT, syncTheme);
+    window.addEventListener("dp-layout-change", syncLayout);
+    return () => {
+      window.removeEventListener(THEME_CHANGE_EVENT, syncTheme);
+      window.removeEventListener("dp-layout-change", syncLayout);
+    };
+  }, []);
 
   const [pendingConfirm, setPendingConfirm] = useState<{ type: string; label: string; data?: Record<string, unknown> } | null>(null);
 
@@ -1509,32 +1520,29 @@ export default function Settings() {
                       </div>
                     )},
                 ] as const).map(l => {
-                  const currentLayout = localStorage.getItem("dp-layout") || "command";
                   const isActive = currentLayout === l.id;
-                  // Same table as the theme picker below. The ternary chain this
-                  // replaces branched on midnight/arctic/ember only, so both Clean
-                  // themes fell through to terminal's dark values.
                   const sw = THEME_SWATCHES.find(s => s.id === currentTheme) ?? DEFAULT_SWATCH;
-                  const { accent, bg, bar, text } = sw;
+                  const { accent, bg, bar, text, labelText, mutedText } = sw;
                   return (
-                    <button key={l.id} onClick={() => {
+                    <button key={l.id} type="button" aria-pressed={isActive} onClick={() => {
                       localStorage.setItem("dp-layout", l.id);
                       document.documentElement.setAttribute("data-layout", l.id);
+                      setCurrentLayout(l.id);
                       window.dispatchEvent(new Event("dp-layout-change"));
                     }}
                       className="text-left transition-all duration-150"
                       style={{
                         borderRadius: "8px",
                         border: isActive ? `2px solid ${accent}` : "2px solid transparent",
-                        boxShadow: isActive ? `0 0 12px ${accent}33` : "none",
+                        boxShadow: isActive ? `0 0 12px ${accent}33` : "0 0 0 1px var(--color-dark-600)",
                       }}
                     >
-                      <div style={{ background: bg, borderRadius: "6px 6px 0 0", overflow: "hidden", padding: "6px" }}>
+                      <div style={{ background: bg, borderRadius: "6px 6px 0 0", overflow: "hidden", padding: "6px" }} aria-hidden="true">
                         {l.preview({ bg, bar, accent, text })}
                       </div>
                       <div style={{ background: bar, borderRadius: "0 0 6px 6px", padding: "6px 10px" }}>
-                        <div style={{ color: isActive ? accent : text, fontSize: "12px", fontWeight: 600, fontFamily: "'Inter', sans-serif" }}>{l.name}</div>
-                        <div style={{ color: text, fontSize: "10px", fontFamily: "'Inter', sans-serif", opacity: 0.7 }}>{l.desc}</div>
+                        <div style={{ color: isActive ? accent : labelText, fontSize: "12px", fontWeight: 600, fontFamily: "'Inter', sans-serif" }}>{l.name}</div>
+                        <div style={{ color: mutedText, fontSize: "10px", fontFamily: "'Inter', sans-serif" }}>{l.desc}</div>
                       </div>
                     </button>
                   );
@@ -1571,63 +1579,90 @@ export default function Settings() {
             </div>
 
             {/* Theme selector */}
-            <div>
-              <p className="text-sm text-dark-100 mb-3">Theme</p>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {THEME_SWATCHES.map(t => {
-                  const active = currentTheme === t.id;
-                  return (
-                    <button key={t.id} onClick={() => {
-                      // Goes through applyTheme so the layout's useLayoutState
-                      // re-seeds. Writing the DOM here directly left that hook on
-                      // its mount-time value, so the header cycle button computed
-                      // its next theme from a stale one and looked dead for a click.
-                      applyTheme(t.id);
-                      setCurrentTheme(t.id);
-                    }}
-                      className="group text-left transition-all duration-150"
-                      style={{
-                        borderRadius: "8px",
-                        border: active ? `2px solid ${t.accent}` : "2px solid transparent",
-                        boxShadow: active ? `0 0 12px ${t.accent}33` : "none",
-                      }}
-                    >
-                      {/* Mini preview */}
-                      <div style={{ background: t.bg, borderRadius: "6px 6px 0 0", overflow: "hidden" }} className="p-1.5">
-                        <div className="flex gap-1" style={{ height: "52px" }}>
-                          {/* Mini sidebar */}
-                          <div style={{ background: t.sidebar, width: "20%", borderRadius: "3px" }} className="flex flex-col gap-1 p-1">
-                            <div style={{ background: t.accent, height: "3px", borderRadius: "1px", width: "80%" }} />
-                            <div style={{ background: t.bar, height: "2px", borderRadius: "1px" }} />
-                            <div style={{ background: t.bar, height: "2px", borderRadius: "1px", width: "70%" }} />
-                            <div style={{ background: t.bar, height: "2px", borderRadius: "1px", width: "85%" }} />
-                          </div>
-                          {/* Mini content */}
-                          <div style={{ width: "80%" }} className="flex flex-col gap-1 p-1">
-                            <div className="flex gap-1">
-                              <div style={{ background: t.card, height: "16px", borderRadius: "2px", flex: 1 }}>
-                                <div style={{ background: t.accent, height: "2px", borderRadius: "1px", width: "40%", margin: "4px" }} />
+            <div className="space-y-5">
+              <p className="text-sm text-dark-100">Color Theme</p>
+              {([
+                { label: "Dark Themes (8)", items: THEME_SWATCHES.filter(t => t.mode === "dark") },
+                { label: "Light Themes (4)", items: THEME_SWATCHES.filter(t => t.mode === "light") },
+              ] as const).map(group => (
+                <div key={group.label}>
+                  <p className="text-xs font-medium text-dark-300 mb-2.5">{group.label}</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {group.items.map(t => {
+                      const active = currentTheme === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            // Goes through applyTheme so the layout's LayoutStateContext
+                            // re-seeds and updates header cycle order immediately.
+                            applyTheme(t.id);
+                            setCurrentTheme(t.id);
+                          }}
+                          className="group text-left transition-all duration-150"
+                          style={{
+                            borderRadius: "8px",
+                            border: active ? `2px solid ${t.accent}` : "2px solid transparent",
+                            boxShadow: active ? `0 0 12px ${t.accent}33` : "0 0 0 1px var(--color-dark-600)",
+                          }}
+                        >
+                          {/* Mini preview */}
+                          <div style={{ background: t.bg, borderRadius: "6px 6px 0 0", overflow: "hidden" }} className="p-1.5 relative" aria-hidden="true">
+                            {active && (
+                              <span
+                                className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full flex items-center justify-center"
+                                style={{ background: t.ctaBg, color: t.ctaText }}
+                              >
+                                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                                </svg>
+                              </span>
+                            )}
+                            <div className="flex gap-1" style={{ height: "54px" }}>
+                              {/* Mini sidebar strip */}
+                              <div style={{ background: t.sidebar, width: "22%", borderRadius: "3px" }} className="flex flex-col gap-1 p-1">
+                                <div style={{ background: t.accent, height: "3px", borderRadius: "1px", width: "80%" }} />
+                                <div style={{ background: t.bar, height: "2px", borderRadius: "1px" }} />
+                                <div style={{ background: t.bar, height: "2px", borderRadius: "1px", width: "70%" }} />
+                                <div style={{ background: t.bar, height: "2px", borderRadius: "1px", width: "85%" }} />
                               </div>
-                              <div style={{ background: t.card, height: "16px", borderRadius: "2px", flex: 1 }}>
-                                <div style={{ background: t.text, height: "2px", borderRadius: "1px", width: "60%", margin: "4px" }} />
+                              {/* Mini main surface */}
+                              <div style={{ width: "78%" }} className="flex flex-col gap-1">
+                                {/* Top bar */}
+                                <div style={{ background: t.card, height: "10px", borderRadius: "2px" }} className="flex items-center justify-between px-1.5">
+                                  <div style={{ background: t.text, height: "2px", borderRadius: "1px", width: "42%" }} />
+                                  <div style={{ background: t.secondary, width: "5px", height: "5px", borderRadius: "9999px" }} />
+                                </div>
+                                {/* Cards */}
+                                <div className="flex gap-1 flex-1">
+                                  <div style={{ background: t.card, borderRadius: "2px", flex: 1 }} className="p-1 flex flex-col justify-between">
+                                    <div className="space-y-1">
+                                      <div style={{ background: t.text, height: "2px", borderRadius: "1px", width: "72%" }} />
+                                      <div style={{ background: t.bar, height: "2px", borderRadius: "1px", width: "50%" }} />
+                                    </div>
+                                    <div style={{ background: t.ctaBg, height: "4px", borderRadius: "9999px", width: "16px" }} />
+                                  </div>
+                                  <div style={{ background: t.card, borderRadius: "2px", width: "32%" }} className="p-1 flex flex-col gap-1">
+                                    <div style={{ background: t.accent, height: "3px", borderRadius: "1px", width: "55%" }} />
+                                    <div style={{ background: t.bar, height: "2px", borderRadius: "1px", width: "80%" }} />
+                                  </div>
+                                </div>
                               </div>
                             </div>
-                            <div style={{ background: t.card, flex: 1, borderRadius: "2px" }}>
-                              <div style={{ background: t.text, height: "2px", borderRadius: "1px", width: "70%", margin: "4px" }} />
-                              <div style={{ background: t.text, height: "2px", borderRadius: "1px", width: "50%", margin: "2px 4px" }} />
-                            </div>
                           </div>
-                        </div>
-                      </div>
-                      {/* Label */}
-                      <div style={{ background: t.sidebar, borderRadius: "0 0 6px 6px", padding: "6px 10px" }}>
-                        <div style={{ color: active ? t.accent : t.text, fontSize: "12px", fontWeight: 600, fontFamily: "'Inter', sans-serif" }}>{t.name}</div>
-                        <div style={{ color: t.text, fontSize: "10px", fontFamily: "'Inter', sans-serif", opacity: 0.7 }}>{t.desc}</div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                          {/* Label */}
+                          <div style={{ background: t.sidebar, borderRadius: "0 0 6px 6px", padding: "7px 10px" }}>
+                            <div style={{ color: active ? t.accent : t.labelText, fontSize: "12px", fontWeight: 600, fontFamily: "'Inter', sans-serif" }}>{t.name}</div>
+                            <div style={{ color: t.mutedText, fontSize: "10px", fontFamily: "'Inter', sans-serif" }}>{t.desc}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

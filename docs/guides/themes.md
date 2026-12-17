@@ -1,6 +1,6 @@
 # Themes & Layouts Guide
 
-DockPanel ships with 6 built-in themes and multiple layout options. Every theme works with every layout.
+DockPanel ships with 12 built-in themes and multiple layout options. Every theme works with every layout.
 
 ## Available Themes
 
@@ -10,11 +10,17 @@ DockPanel ships with 6 built-in themes and multiple layout options. Every theme 
 | **Midnight** | Deep navy, modern (the default) |
 | **Ember** | Warm & premium -- dark stone with an orange accent |
 | **Clean Dark** | GitHub-dark, rounded |
+| **Graphite** | Neutral obsidian slate with an indigo accent |
+| **Nordic** | Matte frosted blue-slate with a cyan accent |
+| **Forest** | Low-glare deep pine & sage |
+| **Rosewood** | Muted plum charcoal with a rose accent |
 | **Arctic** | Teal & light |
 | **Clean Light** | Modern SaaS, blue |
+| **Sandstone** | Warm low-glare editorial paper |
+| **Paper** | Crisp monochrome Swiss ink on white |
 
-Four are dark (Terminal, Midnight, Ember, Clean Dark) and two are light (Arctic,
-Clean Light).
+Eight are dark (Terminal, Midnight, Ember, Clean Dark, Graphite, Nordic, Forest,
+Rosewood) and four are light (Arctic, Clean Light, Sandstone, Paper).
 
 ## Changing Themes
 
@@ -22,9 +28,12 @@ Clean Light).
 
 Either:
 
-- Click the theme button in the top navigation bar to cycle through the six in
-  order, or
-- Go to **Settings** > **Appearance** and click a theme in the swatch grid.
+- Click the theme button in the top navigation bar to cycle through the twelve
+  in order,
+- Go to **Settings** > **Appearance** and click a theme in the Dark or Light
+  swatch grid, or
+- Open the command palette (`Ctrl+K` / `Cmd+K`) and run **Switch theme: ...**
+  or **Switch layout: ...**.
 
 Either way the theme applies immediately -- no page reload needed.
 
