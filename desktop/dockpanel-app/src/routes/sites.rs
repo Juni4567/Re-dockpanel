@@ -1281,6 +1281,80 @@ pub(crate) async fn switch_site_php_handler(
     }
 }
 
+pub(crate) fn validate_app_action(action: &str) -> Result<&'static str, String> {
+    match action.trim() {
+        "start" => Ok("start"),
+        "stop" => Ok("stop"),
+        "restart" => Ok("restart"),
+        other => Err(format!("Unsupported app action: '{}'", other)),
+    }
+}
+
+pub(crate) fn build_app_status_json(
+    site: &state::LocalSite,
+    active: bool,
+    ports: &[u16],
+    pid: Option<u32>,
+    exit_code: Option<i32>,
+) -> serde_json::Value {
+    let port = ports.first().copied();
+    let active_state = if active { "active" } else { "inactive" };
+    let sub_state = if active {
+        "running"
+    } else if exit_code.is_some() {
+        "exited"
+    } else {
+        "stopped"
+    };
+    serde_json::json!({
+        "active": active,
+        "status": if active { "running" } else { "stopped" },
+        "active_state": active_state,
+        "sub_state": sub_state,
+        "pid": pid,
+        "exit_code": exit_code,
+        "port": port,
+        "worker_ports": ports,
+        "worker_count": ports.len(),
+        "runtime": site.runtime,
+        "app_command": site.app_command,
+    })
+}
+
+fn inspect_site_app_status(state: &AppState, site: &state::LocalSite) -> serde_json::Value {
+    let ports = state.get_site_worker_ports(&site.domain);
+    let has_port = !ports.is_empty();
+    let (alive, pid, exit_code) = {
+        let mut procs = state.worker_processes.lock().unwrap();
+        if let Some(children) = procs.get_mut(&site.domain.to_lowercase()) {
+            let mut running_pid = None;
+            let mut last_exit = None;
+            for child in children.iter_mut() {
+                match child.try_wait() {
+                    Ok(None) => {
+                        if running_pid.is_none() {
+                            running_pid = Some(child.id());
+                        }
+                    }
+                    Ok(Some(status)) => {
+                        last_exit = status.code();
+                    }
+                    Err(_) => {}
+                }
+            }
+            (running_pid.is_some(), running_pid, last_exit)
+        } else {
+            (false, None, None)
+        }
+    };
+    let active = if site.runtime == "proxy" {
+        has_port
+    } else {
+        alive && has_port
+    };
+    build_app_status_json(site, active, &ports, pid, exit_code)
+}
+
 pub(crate) async fn site_app_status_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1288,33 +1362,51 @@ pub(crate) async fn site_app_status_handler(
     let Some(site) = state.get_site(&id) else {
         return json_err(StatusCode::NOT_FOUND, "Site not found");
     };
-    let ports = state.get_site_worker_ports(&site.domain);
-    let port = ports.first().copied();
-    let alive = {
-        let mut procs = state.worker_processes.lock().unwrap();
-        if let Some(children) = procs.get_mut(&site.domain.to_lowercase()) {
-            children
-                .iter_mut()
-                .any(|child| matches!(child.try_wait(), Ok(None)))
-        } else {
-            false
+    Json(inspect_site_app_status(&state, &site)).into_response()
+}
+
+pub(crate) async fn site_app_action_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let raw_action = payload
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let action = match validate_app_action(raw_action) {
+        Ok(a) => a,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
+    };
+    let Some(site) = state.get_site(&id) else {
+        return json_err(StatusCode::NOT_FOUND, "Site not found");
+    };
+    let result = match action {
+        "start" => state.start_site(&site.id),
+        "stop" => state.stop_site(&site.id),
+        "restart" => {
+            let _ = state.stop_site(&site.id);
+            state.start_site(&site.id)
         }
+        _ => unreachable!(),
     };
-    let active = if site.runtime == "proxy" {
-        port.is_some()
-    } else {
-        alive && port.is_some()
-    };
-    Json(serde_json::json!({
-        "active": active,
-        "status": if active { "running" } else { "stopped" },
-        "port": port,
-        "worker_ports": ports,
-        "worker_count": ports.len(),
-        "runtime": site.runtime,
-        "app_command": site.app_command,
-    }))
-    .into_response()
+    match result {
+        Ok(updated) => {
+            let status_payload = inspect_site_app_status(&state, &updated);
+            Json(serde_json::json!({
+                "ok": true,
+                "action": action,
+                "status": status_payload["status"],
+                "active_state": status_payload["active_state"],
+                "sub_state": status_payload["sub_state"],
+                "pid": status_payload["pid"],
+                "exit_code": status_payload["exit_code"],
+                "site": updated,
+            }))
+            .into_response()
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 pub(crate) async fn site_app_restart_handler(
@@ -3875,6 +3967,186 @@ mod health_settings_score_tests {
         assert!(is_php_version_supported("8.3"));
         assert!(is_php_version_supported("8.4"));
         assert!(is_php_version_supported("8.5"));
+    }
+}
+
+#[cfg(test)]
+mod app_lifecycle_tests {
+    use super::*;
+
+    fn sample_node_site() -> state::LocalSite {
+        state::LocalSite {
+            id: "node-1".to_string(),
+            domain: "nodeapp.test".to_string(),
+            runtime: "node".to_string(),
+            php_version: "8.4".to_string(),
+            document_root: "C:\\sites\\nodeapp.test".to_string(),
+            status: "active".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            ssl_enabled: true,
+            php_preset: None,
+            enabled: true,
+            max_upload_mb: 64,
+            php_memory_mb: 256,
+            php_max_workers: 4,
+            app_command: Some("node server.js".to_string()),
+            proxy_port: Some(3000),
+            aliases: vec![],
+            redirects: vec![],
+            xdebug_mode: "off".to_string(),
+            xdebug_port: 9003,
+            background_processes: vec![],
+            local_cron_enabled: false,
+            staging_safe_mode: false,
+            multisite_mode: None,
+            backup_schedule: "off".to_string(),
+            last_scheduled_backup_at: None,
+        }
+    }
+
+    #[test]
+    fn test_app_status_payload_includes_systemd_compat_fields() {
+        let site = sample_node_site();
+
+        let running = build_app_status_json(&site, true, &[3000], Some(4242), None);
+        assert_eq!(running["active"], true);
+        assert_eq!(running["status"], "running");
+        assert_eq!(running["active_state"], "active");
+        assert_eq!(running["sub_state"], "running");
+        assert_eq!(running["pid"], 4242);
+        assert!(running["exit_code"].is_null());
+        assert_eq!(running["port"], 3000);
+        assert_eq!(running["worker_ports"], serde_json::json!([3000]));
+        assert_eq!(running["worker_count"], 1);
+        assert_eq!(running["runtime"], "node");
+        assert_eq!(running["app_command"], "node server.js");
+
+        let stopped = build_app_status_json(&site, false, &[], None, None);
+        assert_eq!(stopped["active"], false);
+        assert_eq!(stopped["status"], "stopped");
+        assert_eq!(stopped["active_state"], "inactive");
+        assert_eq!(stopped["sub_state"], "stopped");
+        assert!(stopped["pid"].is_null());
+        assert!(stopped["exit_code"].is_null());
+
+        let exited = build_app_status_json(&site, false, &[], None, Some(1));
+        assert_eq!(exited["active"], false);
+        assert_eq!(exited["status"], "stopped");
+        assert_eq!(exited["active_state"], "inactive");
+        assert_eq!(exited["sub_state"], "exited");
+        assert!(exited["pid"].is_null());
+        assert_eq!(exited["exit_code"], 1);
+    }
+
+    #[test]
+    fn test_validate_app_action_rejects_unknown() {
+        assert_eq!(validate_app_action("start").unwrap(), "start");
+        assert_eq!(validate_app_action("stop").unwrap(), "stop");
+        assert_eq!(validate_app_action("restart").unwrap(), "restart");
+        assert!(validate_app_action("reload").is_err());
+        assert!(validate_app_action("").is_err());
+        assert!(validate_app_action("   ").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_app_action_and_status_routes() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let tmp = std::env::temp_dir().join(format!("dockpanel_app_action_{}", uuid::Uuid::new_v4()));
+        let state = Arc::new(AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites")));
+        let site = state
+            .create_site_with_options(
+                "nodeapp.test",
+                Some("node"),
+                None,
+                None,
+                Some("node server.js"),
+                Some(3123),
+            )
+            .expect("create node site");
+
+        let router = build_api_router(state.clone());
+
+        // Unknown action -> 400
+        let res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sites/{}/app/action", site.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"action":"reload"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // Unknown site -> 404
+        let res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/sites/does-not-exist/app/action")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"action":"start"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // Stop existing site -> 200 with full status schema
+        let res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sites/{}/app/action", site.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"action":"stop"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["action"], "stop");
+        assert_eq!(body["status"], "stopped");
+        assert_eq!(body["active_state"], "inactive");
+        assert_eq!(body["sub_state"], "stopped");
+        assert!(body["pid"].is_null());
+        assert!(body["exit_code"].is_null());
+        assert_eq!(body["site"]["id"], site.id);
+
+        // GET status -> 200 with systemd-compat + legacy fields
+        let res = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/sites/{}/app/status", site.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let status_body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status_body["active"], false);
+        assert_eq!(status_body["status"], "stopped");
+        assert_eq!(status_body["active_state"], "inactive");
+        assert_eq!(status_body["sub_state"], "stopped");
+        assert_eq!(status_body["runtime"], "node");
+        assert_eq!(status_body["app_command"], "node server.js");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

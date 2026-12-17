@@ -179,6 +179,7 @@ pub fn build_api_router(state: Arc<AppState>) -> Router {
         .route("/sites/{id}/php", put(switch_site_php_handler))
         .route("/sites/{id}/runtime", put(switch_site_runtime_handler))
         .route("/sites/{id}/app/status", get(site_app_status_handler))
+        .route("/sites/{id}/app/action", post(site_app_action_handler))
         .route("/sites/{id}/app/restart", post(site_app_restart_handler))
         .route("/sites/{id}/app/logs", get(site_app_logs_handler))
         .route("/sites/{id}/provision-log", get(site_provision_log_handler))
