@@ -348,6 +348,7 @@ pub struct AppState {
     pub redis_process: Arc<Mutex<Option<crate::redis_service::ActiveRedis>>>,
     pub site_bg_processes: Arc<Mutex<HashMap<String, crate::processes::RunningSiteProcess>>>,
     pub adminer_worker: Arc<Mutex<Option<crate::adminer::AdminerWorker>>>,
+    pub managed_module_processes: Arc<Mutex<HashMap<String, crate::modules::ManagedModuleProc>>>,
     pub mariadb_process: Arc<Mutex<Option<(std::process::Child, u16)>>>,
     pub php_installs: Arc<Mutex<HashMap<String, PhpInstallJob>>>,
     pub active_module_installs: Arc<Mutex<HashSet<String>>>,
@@ -542,6 +543,12 @@ pub fn find_node_binary() -> Option<PathBuf> {
         let is_node_exe = |p: &Path| -> bool {
             p.is_file() || (p.exists() && std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false))
         };
+
+        // 0. Check DockPanel's managed portable Node.js LTS runtime first
+        let managed_node = crate::modules::module_install_dir("nodejs").join("node.exe");
+        if is_node_exe(&managed_node) {
+            return Some(managed_node);
+        }
 
         // 1. Check current process PATH
         if let Ok(path_var) = std::env::var("PATH") {
@@ -1091,6 +1098,7 @@ impl AppState {
             redis_process: Arc::new(Mutex::new(None)),
             site_bg_processes: Arc::new(Mutex::new(HashMap::new())),
             adminer_worker: Arc::new(Mutex::new(None)),
+            managed_module_processes: Arc::new(Mutex::new(HashMap::new())),
             mariadb_process: Arc::new(Mutex::new(None)),
             php_installs: Arc::new(Mutex::new(HashMap::new())),
             active_module_installs: Arc::new(Mutex::new(HashSet::new())),
@@ -4571,6 +4579,7 @@ return false;
         crate::redis_service::stop_redis(self);
         crate::processes::stop_all_background_processes(&self.site_bg_processes);
         crate::adminer::stop_adminer_worker(self);
+        crate::modules::stop_all_managed_modules(self);
     }
 
     pub fn attach_child_to_job(&self, child: &std::process::Child) {
@@ -5073,6 +5082,7 @@ return false;
         if let Some(mk) = crate::ssl::find_mkcert_binary().filter(|p| p.is_file()) {
             tools.insert("mkcert".to_string(), mk.to_string_lossy().to_string());
         }
+        crate::modules::collect_installed_cli_shims(&mut tools);
 
         let active_port = self.get_router_config().active_port;
         let ssl_port = self.get_ssl_port();

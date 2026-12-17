@@ -63,14 +63,21 @@ pub struct GitCommitPushRequest {
 }
 
 pub fn find_git_binary() -> Option<PathBuf> {
-    let candidates = [
-        "git",
-        r"C:\Program Files\Git\cmd\git.exe",
-        r"C:\Program Files\Git\bin\git.exe",
-        r"C:\Program Files (x86)\Git\cmd\git.exe",
-    ];
+    let managed_git = crate::modules::module_install_dir("git")
+        .join("cmd")
+        .join("git.exe");
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if managed_git.is_file() {
+        candidates.push(managed_git);
+    }
+    candidates.extend([
+        PathBuf::from("git"),
+        PathBuf::from(r"C:\Program Files\Git\cmd\git.exe"),
+        PathBuf::from(r"C:\Program Files\Git\bin\git.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\Git\cmd\git.exe"),
+    ]);
     for c in candidates {
-        let mut cmd = Command::new(c);
+        let mut cmd = Command::new(&c);
         cmd.arg("--version");
         #[cfg(windows)]
         {
@@ -80,7 +87,7 @@ pub fn find_git_binary() -> Option<PathBuf> {
         }
         if let Ok(out) = cmd.output() {
             if out.status.success() {
-                return Some(PathBuf::from(c));
+                return Some(c);
             }
         }
     }

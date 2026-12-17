@@ -2235,19 +2235,31 @@ pub(crate) async fn desktop_module_install_cancel_handler(
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct ModuleUninstallQuery {
+    pub(crate) purge_data: Option<String>,
+}
+
 pub(crate) async fn desktop_module_uninstall_handler(
     State(state): State<Arc<AppState>>,
     Path(module_id): Path<String>,
+    Query(q): Query<ModuleUninstallQuery>,
 ) -> Response {
     if !crate::component_updates::is_supported_module_id(&module_id) {
         return json_err(StatusCode::NOT_FOUND, format!("Unsupported module id: {module_id}"));
     }
+    let purge_data = q
+        .purge_data
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let op_id = format!("uninstall-{}", uuid::Uuid::new_v4());
     let (guard, _cancel) = match state.try_acquire_module_install(&module_id, &op_id) {
         Ok(acquired) => acquired,
         Err(msg) => return json_err(StatusCode::CONFLICT, msg),
     };
-    let res = crate::component_updates::uninstall_module(&state, &module_id).await;
+    let res = crate::component_updates::uninstall_module_with_options(&state, &module_id, purge_data)
+        .await;
     drop(guard);
 
     match res {

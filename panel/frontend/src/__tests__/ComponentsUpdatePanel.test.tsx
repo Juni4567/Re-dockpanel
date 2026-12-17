@@ -207,4 +207,63 @@ describe("ComponentsUpdatePanel", () => {
     expect(html).toContain("Installing WP-CLI");
     expect(html).toContain("Cancel");
   });
+
+  it("renders Open links for running web UI services and Mail Catcher 1025 note on Mailpit", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(ComponentsUpdateView, {
+          loading: false,
+          refreshing: false,
+          updatingId: null,
+          onRefresh: () => {},
+          onUpdate: () => {},
+          onServiceAction: () => {},
+          snapshot: {
+            checked_at: "2026-12-16T20:00:00Z",
+            source: "cache",
+            updates_available: 0,
+            mail_catcher_port: 1025,
+            components: [
+              {
+                id: "mailpit",
+                name: "Mailpit",
+                category: "devtools",
+                installed: true,
+                installed_version: "1.22.0",
+                latest_version: "1.22.0",
+                update_available: false,
+                updatable: true,
+                detail: "Web UI 127.0.0.1:8025 · SMTP 127.0.0.1:1026",
+                is_service: true,
+                running: true,
+                port: 8025,
+              },
+              {
+                id: "minio",
+                name: "MinIO Object Storage",
+                category: "devtools",
+                installed: true,
+                installed_version: "2025.02.18",
+                latest_version: "2025.02.18",
+                update_available: false,
+                updatable: true,
+                detail: "S3 API 127.0.0.1:9000 · Console 127.0.0.1:9001",
+                is_service: true,
+                running: true,
+                port: 9000,
+                ui_port: 9001,
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    expect(html).toContain("http://127.0.0.1:8025");
+    expect(html).toContain("http://127.0.0.1:9001");
+    expect(html).toContain(">Open</a>");
+    expect(html).toContain("Mail Catcher is running on :1025");
+  });
 });

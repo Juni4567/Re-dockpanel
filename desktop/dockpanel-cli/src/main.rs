@@ -102,9 +102,31 @@ pub fn build_mcp_config_snippet(cli_path: &str) -> Value {
 }
 
 fn spawn_inherit_and_exit(bin: &str, args: &[String], cwd: Option<&Path>) -> i32 {
-    let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .stdin(Stdio::inherit())
+    #[cfg(windows)]
+    let mut cmd = {
+        let lower = bin.to_ascii_lowercase();
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            let mut c = Command::new("cmd.exe");
+            c.arg("/C").arg(bin).args(args);
+            c
+        } else {
+            let mut c = Command::new(bin);
+            c.args(args);
+            c
+        }
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new(bin);
+        c.args(args);
+        c
+    };
+    if let Some(bin_dir) = Path::new(bin).parent().filter(|p| !p.as_os_str().is_empty()) {
+        let current_path = std::env::var("PATH").unwrap_or_default();
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        cmd.env("PATH", format!("{}{sep}{current_path}", bin_dir.to_string_lossy()));
+    }
+    cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     if let Some(dir) = cwd {
@@ -2219,7 +2241,25 @@ fn main() {
                 php_args.extend(rest.iter().cloned());
                 exec_php(&manifest, None, &php_args, cwd.as_deref(), false)
             }
-            "redis-cli" | "redis-server" | "cloudflared" | "mkcert" => {
+            "redis-cli"
+            | "redis-server"
+            | "cloudflared"
+            | "mkcert"
+            | "node"
+            | "npm"
+            | "npx"
+            | "bun"
+            | "git"
+            | "go"
+            | "uv"
+            | "uvx"
+            | "psql"
+            | "pg_dump"
+            | "sqlite3"
+            | "caddy"
+            | "meilisearch"
+            | "minio"
+            | "mailpit" => {
                 let bin = manifest
                     .tools
                     .get(role.as_str())

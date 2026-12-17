@@ -484,6 +484,30 @@ fn install_exe_shim(cli_exe: &Path, dst_exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub const PORTABLE_TOOL_SHIMS: &[&str] = &[
+    "composer",
+    "wp",
+    "redis-cli",
+    "redis-server",
+    "cloudflared",
+    "mkcert",
+    "node",
+    "npm",
+    "npx",
+    "bun",
+    "git",
+    "go",
+    "uv",
+    "uvx",
+    "psql",
+    "pg_dump",
+    "sqlite3",
+    "caddy",
+    "meilisearch",
+    "minio",
+    "mailpit",
+];
+
 fn write_cmd_shim(
     shims_dir: &Path,
     name: &str,
@@ -526,6 +550,10 @@ fn write_cmd_shim(
             ));
         }
         format!("@echo off\r\n\"{}\" \"{}\" %*\r\n", php.php_exe, target_exe)
+    } else if target_exe.to_ascii_lowercase().ends_with(".cmd")
+        || target_exe.to_ascii_lowercase().ends_with(".bat")
+    {
+        format!("@echo off\r\ncall \"{}\" %*\r\n", target_exe)
     } else {
         format!("@echo off\r\n\"{}\" %*\r\n", target_exe)
     };
@@ -550,19 +578,9 @@ fn is_managed_shim_filename(name: &str) -> bool {
     }
     if matches!(
         stem,
-        "dockpanel"
-            | "php"
-            | "mariadb"
-            | "mysql"
-            | "mariadb-dump"
-            | "mysqldump"
-            | "composer"
-            | "wp"
-            | "redis-cli"
-            | "redis-server"
-            | "cloudflared"
-            | "mkcert"
-    ) {
+        "dockpanel" | "php" | "mariadb" | "mysql" | "mariadb-dump" | "mysqldump"
+    ) || PORTABLE_TOOL_SHIMS.contains(&stem)
+    {
         return true;
     }
     if let Some(rest) = stem.strip_prefix("php") {
@@ -603,7 +621,7 @@ pub fn sync_agent_shims(
         desired.push(("mariadb-dump".to_string(), dump.to_string()));
         desired.push(("mysqldump".to_string(), dump.to_string()));
     }
-    for tool in ["composer", "wp", "redis-cli", "redis-server", "cloudflared", "mkcert"] {
+    for &tool in PORTABLE_TOOL_SHIMS {
         if let Some(bin_path) = manifest.tools.get(tool).map(String::as_str).filter(|s| !s.trim().is_empty()) {
             if matches!(tool, "composer" | "wp") && default_php_opt.is_none() {
                 continue;
@@ -889,18 +907,9 @@ pub fn detect_shim_role(argv0: &str) -> Option<String> {
 
     if matches!(
         stem,
-        "php"
-            | "mariadb"
-            | "mysql"
-            | "mariadb-dump"
-            | "mysqldump"
-            | "composer"
-            | "wp"
-            | "redis-cli"
-            | "redis-server"
-            | "cloudflared"
-            | "mkcert"
-    ) {
+        "php" | "mariadb" | "mysql" | "mariadb-dump" | "mysqldump"
+    ) || PORTABLE_TOOL_SHIMS.contains(&stem)
+    {
         return Some(stem.to_string());
     }
     if let Some(rest) = stem.strip_prefix("php") {
@@ -1099,6 +1108,21 @@ mod tests {
         assert_eq!(detect_shim_role("redis-server").as_deref(), Some("redis-server"));
         assert_eq!(detect_shim_role("cloudflared.exe").as_deref(), Some("cloudflared"));
         assert_eq!(detect_shim_role("mkcert.exe").as_deref(), Some("mkcert"));
+        assert_eq!(detect_shim_role("node.exe").as_deref(), Some("node"));
+        assert_eq!(detect_shim_role("npm.cmd").as_deref(), Some("npm"));
+        assert_eq!(detect_shim_role("npx.exe").as_deref(), Some("npx"));
+        assert_eq!(detect_shim_role("bun.exe").as_deref(), Some("bun"));
+        assert_eq!(detect_shim_role("git.exe").as_deref(), Some("git"));
+        assert_eq!(detect_shim_role("go.exe").as_deref(), Some("go"));
+        assert_eq!(detect_shim_role("uv.exe").as_deref(), Some("uv"));
+        assert_eq!(detect_shim_role("uvx.exe").as_deref(), Some("uvx"));
+        assert_eq!(detect_shim_role("psql.exe").as_deref(), Some("psql"));
+        assert_eq!(detect_shim_role("pg_dump.exe").as_deref(), Some("pg_dump"));
+        assert_eq!(detect_shim_role("sqlite3.exe").as_deref(), Some("sqlite3"));
+        assert_eq!(detect_shim_role("caddy.exe").as_deref(), Some("caddy"));
+        assert_eq!(detect_shim_role("meilisearch.exe").as_deref(), Some("meilisearch"));
+        assert_eq!(detect_shim_role("minio.exe").as_deref(), Some("minio"));
+        assert_eq!(detect_shim_role("mailpit.exe").as_deref(), Some("mailpit"));
         assert_eq!(detect_shim_role("dockpanel-cli.exe"), None);
     }
 
@@ -1113,23 +1137,45 @@ mod tests {
         manifest.tools.insert("redis-server".to_string(), tmp.join("bin/redis/redis-server.exe").to_string_lossy().to_string());
         manifest.tools.insert("cloudflared".to_string(), tmp.join("bin/tools/cloudflared.exe").to_string_lossy().to_string());
         manifest.tools.insert("mkcert".to_string(), tmp.join("bin/tools/mkcert.exe").to_string_lossy().to_string());
+        manifest.tools.insert("node".to_string(), tmp.join("bin/node/node.exe").to_string_lossy().to_string());
+        manifest.tools.insert("npm".to_string(), tmp.join("bin/node/npm.cmd").to_string_lossy().to_string());
+        manifest.tools.insert("npx".to_string(), tmp.join("bin/node/npx.cmd").to_string_lossy().to_string());
+        manifest.tools.insert("bun".to_string(), tmp.join("bin/modules/bun/bun.exe").to_string_lossy().to_string());
+        manifest.tools.insert("git".to_string(), tmp.join("bin/modules/git/cmd/git.exe").to_string_lossy().to_string());
+        manifest.tools.insert("go".to_string(), tmp.join("bin/modules/go/bin/go.exe").to_string_lossy().to_string());
+        manifest.tools.insert("uv".to_string(), tmp.join("bin/modules/uv/uv.exe").to_string_lossy().to_string());
+        manifest.tools.insert("uvx".to_string(), tmp.join("bin/modules/uv/uvx.exe").to_string_lossy().to_string());
+        manifest.tools.insert("psql".to_string(), tmp.join("bin/modules/postgres/bin/psql.exe").to_string_lossy().to_string());
+        manifest.tools.insert("pg_dump".to_string(), tmp.join("bin/modules/postgres/bin/pg_dump.exe").to_string_lossy().to_string());
+        manifest.tools.insert("sqlite3".to_string(), tmp.join("bin/modules/sqlite3/sqlite3.exe").to_string_lossy().to_string());
+        manifest.tools.insert("caddy".to_string(), tmp.join("bin/modules/caddy/caddy.exe").to_string_lossy().to_string());
+        manifest.tools.insert("meilisearch".to_string(), tmp.join("bin/modules/meilisearch/meilisearch.exe").to_string_lossy().to_string());
+        manifest.tools.insert("minio".to_string(), tmp.join("bin/modules/minio/minio.exe").to_string_lossy().to_string());
+        manifest.tools.insert("mailpit".to_string(), tmp.join("bin/modules/mailpit/mailpit.exe").to_string_lossy().to_string());
 
         let created = sync_agent_shims(&shims, None, &manifest).unwrap();
-        for name in ["composer", "wp", "redis-cli", "redis-server", "cloudflared", "mkcert"] {
+        for &name in PORTABLE_TOOL_SHIMS {
             assert!(shims.join(format!("{name}.cmd")).is_file(), "missing {name}.cmd");
             assert!(created.iter().any(|c| c == name));
         }
         let wp_cmd = fs::read_to_string(shims.join("wp.cmd")).unwrap();
         assert!(wp_cmd.contains("php.exe"));
         assert!(wp_cmd.contains("wp-cli.phar"));
+        let npm_cmd = fs::read_to_string(shims.join("npm.cmd")).unwrap();
+        assert!(npm_cmd.contains("call \""));
 
         // Removing tools from manifest cleans up stale shims
         manifest.tools.remove("wp");
         manifest.tools.remove("mkcert");
+        manifest.tools.remove("uv");
+        manifest.tools.remove("caddy");
         sync_agent_shims(&shims, None, &manifest).unwrap();
         assert!(!shims.join("wp.cmd").exists());
         assert!(!shims.join("mkcert.cmd").exists());
+        assert!(!shims.join("uv.cmd").exists());
+        assert!(!shims.join("caddy.cmd").exists());
         assert!(shims.join("composer.cmd").is_file());
+        assert!(shims.join("node.cmd").is_file());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

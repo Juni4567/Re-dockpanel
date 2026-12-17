@@ -1,10 +1,13 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { api } from "../api";
 import { showGlobalNotification } from "../context/NotificationContext";
+import { openExternalUrl } from "../utils/desktop";
 import { MetricInfoTip } from "./FieldHelp";
 import ConfirmDialog from "./ConfirmDialog";
 import Modal from "./Modal";
 import ProvisionLog from "./ProvisionLog";
+
+const WEB_UI_SERVICE_IDS = new Set(["meilisearch", "minio", "mailpit", "phpmyadmin"]);
 
 export interface ComponentUpdateItem {
   id: string;
@@ -24,6 +27,7 @@ export interface ComponentUpdateItem {
   is_service?: boolean;
   running?: boolean;
   port?: number | null;
+  ui_port?: number | null;
   removable?: boolean;
   in_use_reason?: string | null;
 }
@@ -32,6 +36,7 @@ export interface ComponentUpdatesSnapshot {
   checked_at: string;
   source: string;
   updates_available: number;
+  mail_catcher_port?: number | null;
   components: ComponentUpdateItem[];
 }
 
@@ -193,7 +198,7 @@ export function ComponentsUpdateView({
           <p className="text-xs text-dark-400 mt-1">
             {snapshot?.checked_at
               ? `Last checked ${new Date(snapshot.checked_at).toLocaleString()} (${snapshot.source})`
-              : "Manage local PHP branches, MariaDB, Redis, WP-CLI, Composer, Xdebug, mkcert, cloudflared, and Adminer."}
+              : "Manage local runtimes, databases, search, storage, mail, and developer tools."}
           </p>
         </div>
 
@@ -358,6 +363,12 @@ export function ComponentsUpdateView({
                   {comp.description && comp.detail !== comp.description && (
                     <p className="text-[11px] text-dark-300 mt-0.5">{comp.detail}</p>
                   )}
+                  {comp.id === "mailpit" &&
+                    (snapshot?.mail_catcher_port === 1025 || comp.note?.includes("1025")) && (
+                      <p className="text-[11px] text-dark-400 mt-0.5">
+                        Built-in Mail Catcher is running on :1025 — Mailpit defaults to SMTP :1026.
+                      </p>
+                    )}
                   {depBlocked && (
                     <p className="text-[11px] text-warn-400 mt-0.5">
                       Install PHP first before installing {comp.name}.
@@ -384,6 +395,24 @@ export function ComponentsUpdateView({
                       </>
                     )}
                   </div>
+
+                  {comp.is_service &&
+                    comp.running &&
+                    WEB_UI_SERVICE_IDS.has(comp.id) &&
+                    (comp.ui_port ?? comp.port) && (
+                      <a
+                        href={`http://127.0.0.1:${comp.ui_port ?? comp.port}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          void openExternalUrl(`http://127.0.0.1:${comp.ui_port ?? comp.port}`);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-accent-500/15 hover:bg-accent-500/25 border border-accent-500/30 text-accent-300 transition-colors"
+                      >
+                        Open
+                      </a>
+                    )}
 
                   {comp.is_service && comp.installed && onServiceAction && (
                     <div className="flex items-center gap-1.5">
@@ -703,10 +732,17 @@ export default function ComponentsUpdatePanel() {
                   "MariaDB server will be stopped before removing binaries.",
                   "Your databases inside .dockpanel-db are preserved untouched.",
                 ]
-              : [
-                  "Managed binaries and CLI shims for this module will be removed.",
-                  "You can reinstall it anytime from Modules & Runtimes.",
-                ]
+              : pendingUninstall.id === "postgres" ||
+                  pendingUninstall.id === "meilisearch" ||
+                  pendingUninstall.id === "minio"
+                ? [
+                    `${pendingUninstall.name} service will be stopped before removing binaries.`,
+                    "Your data in module-data is preserved across updates and uninstalls.",
+                  ]
+                : [
+                    "Managed binaries and CLI shims for this module will be removed.",
+                    "You can reinstall it anytime from Modules & Runtimes.",
+                  ]
           }
           confirmLabel="Uninstall"
           tone="danger"

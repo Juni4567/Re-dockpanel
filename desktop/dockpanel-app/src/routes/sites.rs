@@ -107,7 +107,7 @@ pub(crate) async fn create_site_handler(
 
     #[cfg(not(test))]
     if runtime == "node" && state::find_node_binary().is_none() {
-        return json_err(StatusCode::BAD_REQUEST, "Node.js was not found on PATH or standard install folders. Install Node.js (https://nodejs.org) and try again.");
+        return json_err(StatusCode::BAD_REQUEST, "Node.js was not found. Install Node.js LTS from System -> Modules (or install Node.js on PATH) and try again.");
     }
 
     match state.create_site_with_options(domain, Some(runtime), php, custom_root, app_command, proxy_port) {

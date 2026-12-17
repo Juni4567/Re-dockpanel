@@ -17,6 +17,7 @@ pub mod live_sync;
 mod logging;
 pub mod mail_catcher;
 pub mod mariadb;
+pub mod modules;
 pub mod platform;
 pub mod processes;
 pub mod redis_service;
@@ -759,6 +760,9 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     *control_flow = ControlFlow::Exit;
                 }
             },
+            Event::LoopDestroyed => {
+                state_exit.stop_all_workers();
+            }
             _ => {}
         }
     });

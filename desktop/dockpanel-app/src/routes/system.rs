@@ -1200,6 +1200,16 @@ pub(crate) async fn services_install_status_handler(State(state): State<Arc<AppS
         .lock()
         .map(|g| !g.is_empty())
         .unwrap_or(false);
+    let running_modules = crate::modules::snapshot_running_managed_modules(&state);
+    let mod_status = |id: &str, default_port: u16| {
+        let installed = crate::modules::managed_module_entry_path(id).is_file();
+        let port = running_modules.get(id).map(|(p, _)| *p);
+        serde_json::json!({
+            "installed": installed,
+            "running": port.is_some(),
+            "port": port.unwrap_or(default_port),
+        })
+    };
 
     Json(serde_json::json!({
         "php": {
@@ -1229,6 +1239,11 @@ pub(crate) async fn services_install_status_handler(State(state): State<Arc<AppS
             "running": redis_st.running,
             "port": redis_st.port.unwrap_or(6379),
         },
+        "postgres": mod_status("postgres", 5432),
+        "meilisearch": mod_status("meilisearch", 7700),
+        "minio": mod_status("minio", 9000),
+        "mailpit": mod_status("mailpit", 8025),
+        "phpmyadmin": mod_status("phpmyadmin", 8090),
         "certbot": { "installed": false },
         "ufw": { "installed": false, "active": false },
         "fail2ban": { "installed": false, "running": false },

@@ -62,6 +62,8 @@ pub struct ComponentUpdateItem {
     pub running: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_port: Option<u16>,
     #[serde(default)]
     pub removable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,6 +87,8 @@ pub struct UpstreamComponentsCatalog {
     pub adminer: Option<(String, String)>,
     #[serde(default)]
     pub xdebug: Option<(String, String)>,
+    #[serde(default)]
+    pub portable: HashMap<String, (String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +97,8 @@ pub struct ComponentUpdatesSnapshot {
     pub fetched_at_unix: u64,
     pub source: String,
     pub updates_available: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_catcher_port: Option<u16>,
     pub components: Vec<ComponentUpdateItem>,
 }
 
@@ -250,29 +256,32 @@ pub async fn get_php_release_catalog(data_dir: &Path, force_refresh: bool) -> (V
         }
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent(crate::downloads::desktop_user_agent())
-        .build()
-        .unwrap_or_default();
-
-    if let Ok(resp) = client
-        .get("https://windows.php.net/downloads/releases/releases.json")
-        .send()
-        .await
+    #[cfg(not(test))]
     {
-        if resp.status().is_success() {
-            if let Ok(val) = resp.json::<serde_json::Value>().await {
-                let entries = parse_windows_php_releases_json(&val);
-                if !entries.is_empty() {
-                    let checked_at = chrono::Utc::now().to_rfc3339();
-                    let cache = PhpCatalogCache {
-                        fetched_at_unix: now,
-                        checked_at: checked_at.clone(),
-                        entries: entries.clone(),
-                    };
-                    save_php_catalog_cache(data_dir, &cache);
-                    return (entries, "live".to_string(), checked_at);
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .user_agent(crate::downloads::desktop_user_agent())
+            .build()
+            .unwrap_or_default();
+
+        if let Ok(resp) = client
+            .get("https://windows.php.net/downloads/releases/releases.json")
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    let entries = parse_windows_php_releases_json(&val);
+                    if !entries.is_empty() {
+                        let checked_at = chrono::Utc::now().to_rfc3339();
+                        let cache = PhpCatalogCache {
+                            fetched_at_unix: now,
+                            checked_at: checked_at.clone(),
+                            entries: entries.clone(),
+                        };
+                        save_php_catalog_cache(data_dir, &cache);
+                        return (entries, "live".to_string(), checked_at);
+                    }
                 }
             }
         }
@@ -431,6 +440,7 @@ pub fn merge_php_versions_with_local(
         .collect()
 }
 
+#[cfg(not(test))]
 async fn fetch_github_latest_tag(client: &reqwest::Client, repo: &str) -> Option<(String, String)> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let resp = client.get(&url).send().await.ok()?;
@@ -448,6 +458,7 @@ async fn fetch_github_latest_tag(client: &reqwest::Client, repo: &str) -> Option
     Some((ver, html_url))
 }
 
+#[cfg(not(test))]
 async fn fetch_latest_mariadb_lts(client: &reqwest::Client) -> Option<(String, String)> {
     let resp = client
         .get("https://downloads.mariadb.org/rest-api/mariadb/")
@@ -474,6 +485,7 @@ async fn fetch_latest_mariadb_lts(client: &reqwest::Client) -> Option<(String, S
     None
 }
 
+#[cfg(not(test))]
 async fn fetch_latest_composer(client: &reqwest::Client) -> Option<(String, String)> {
     let resp = client.get("https://getcomposer.org/versions").send().await.ok()?;
     if !resp.status().is_success() {
@@ -508,76 +520,137 @@ async fn fetch_upstream_components_catalog(
     force_refresh: bool,
     stale: Option<UpstreamComponentsCatalog>,
 ) -> (UpstreamComponentsCatalog, String) {
-    let now = now_unix();
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent(crate::downloads::desktop_user_agent())
-        .build()
-        .unwrap_or_default();
-
-    let (php_fut, mdb_fut, cf_fut, wp_fut, mkcert_fut, comp_fut, adminer_fut, redis_fut, xdebug_fut) = (
-        get_php_release_catalog(data_dir, force_refresh),
-        fetch_latest_mariadb_lts(&client),
-        fetch_github_latest_tag(&client, "cloudflare/cloudflared"),
-        fetch_github_latest_tag(&client, "wp-cli/wp-cli"),
-        fetch_github_latest_tag(&client, "FiloSottile/mkcert"),
-        fetch_latest_composer(&client),
-        fetch_github_latest_tag(&client, "vrana/adminer"),
-        fetch_github_latest_tag(&client, "redis-windows/redis-windows"),
-        fetch_github_latest_tag(&client, "xdebug/xdebug"),
-    );
-
-    let (
-        (php_catalog, php_source, checked_at),
-        latest_mdb,
-        latest_cf,
-        latest_wp,
-        latest_mkcert,
-        latest_comp,
-        latest_adminer,
-        latest_redis,
-        latest_xdebug,
-    ) = tokio::join!(
-        php_fut,
-        mdb_fut,
-        cf_fut,
-        wp_fut,
-        mkcert_fut,
-        comp_fut,
-        adminer_fut,
-        redis_fut,
-        xdebug_fut
-    );
-
-    let any_tool_live = latest_mdb.is_some()
-        || latest_cf.is_some()
-        || latest_wp.is_some()
-        || latest_mkcert.is_some()
-        || latest_comp.is_some()
-        || latest_adminer.is_some()
-        || latest_redis.is_some()
-        || latest_xdebug.is_some();
-
-    let catalog = UpstreamComponentsCatalog {
-        fetched_at_unix: now,
-        checked_at,
-        php_source: php_source.clone(),
-        php_catalog,
-        mariadb: latest_mdb.or_else(|| stale.as_ref().and_then(|s| s.mariadb.clone())),
-        redis: latest_redis.or_else(|| stale.as_ref().and_then(|s| s.redis.clone())),
-        cloudflared: latest_cf.or_else(|| stale.as_ref().and_then(|s| s.cloudflared.clone())),
-        mkcert: latest_mkcert.or_else(|| stale.as_ref().and_then(|s| s.mkcert.clone())),
-        wp_cli: latest_wp.or_else(|| stale.as_ref().and_then(|s| s.wp_cli.clone())),
-        composer: latest_comp.or_else(|| stale.as_ref().and_then(|s| s.composer.clone())),
-        adminer: latest_adminer.or_else(|| stale.as_ref().and_then(|s| s.adminer.clone())),
-        xdebug: latest_xdebug.or_else(|| stale.as_ref().and_then(|s| s.xdebug.clone())),
-    };
-
-    if php_source == "live" || any_tool_live {
-        save_upstream_catalog_cache(data_dir, &catalog);
+    #[cfg(test)]
+    {
+        let _ = (data_dir, force_refresh);
+        if let Some(s) = stale {
+            return (s, "cache".to_string());
+        }
+        let fallback_php = FALLBACK_PHP_BRANCHES
+            .iter()
+            .map(|(b, eol)| PhpReleaseEntry {
+                branch: (*b).to_string(),
+                latest_patch: format!("{b}.0"),
+                download_url: None,
+                sha256: None,
+                eol: *eol,
+            })
+            .collect();
+        return (
+            UpstreamComponentsCatalog {
+                fetched_at_unix: now_unix(),
+                checked_at: chrono::Utc::now().to_rfc3339(),
+                php_source: "fallback".to_string(),
+                php_catalog: fallback_php,
+                mariadb: None,
+                redis: None,
+                cloudflared: None,
+                mkcert: None,
+                wp_cli: None,
+                composer: None,
+                adminer: None,
+                xdebug: None,
+                portable: HashMap::new(),
+            },
+            "fallback".to_string(),
+        );
     }
 
-    (catalog, php_source)
+    #[cfg(not(test))]
+    {
+        let now = now_unix();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .user_agent(crate::downloads::desktop_user_agent())
+            .build()
+            .unwrap_or_default();
+
+        let (
+            php_fut,
+            mdb_fut,
+            cf_fut,
+            wp_fut,
+            mkcert_fut,
+            comp_fut,
+            adminer_fut,
+            redis_fut,
+            xdebug_fut,
+            portable_fut,
+        ) = (
+            get_php_release_catalog(data_dir, force_refresh),
+            fetch_latest_mariadb_lts(&client),
+            fetch_github_latest_tag(&client, "cloudflare/cloudflared"),
+            fetch_github_latest_tag(&client, "wp-cli/wp-cli"),
+            fetch_github_latest_tag(&client, "FiloSottile/mkcert"),
+            fetch_latest_composer(&client),
+            fetch_github_latest_tag(&client, "vrana/adminer"),
+            fetch_github_latest_tag(&client, "redis-windows/redis-windows"),
+            fetch_github_latest_tag(&client, "xdebug/xdebug"),
+            crate::modules::fetch_portable_upstream_catalog(&client),
+        );
+
+        let (
+            (php_catalog, php_source, checked_at),
+            latest_mdb,
+            latest_cf,
+            latest_wp,
+            latest_mkcert,
+            latest_comp,
+            latest_adminer,
+            latest_redis,
+            latest_xdebug,
+            mut portable_live,
+        ) = tokio::join!(
+            php_fut,
+            mdb_fut,
+            cf_fut,
+            wp_fut,
+            mkcert_fut,
+            comp_fut,
+            adminer_fut,
+            redis_fut,
+            xdebug_fut,
+            portable_fut
+        );
+
+        let any_tool_live = latest_mdb.is_some()
+            || latest_cf.is_some()
+            || latest_wp.is_some()
+            || latest_mkcert.is_some()
+            || latest_comp.is_some()
+            || latest_adminer.is_some()
+            || latest_redis.is_some()
+            || latest_xdebug.is_some()
+            || !portable_live.is_empty();
+
+        if let Some(ref s) = stale {
+            for (k, v) in &s.portable {
+                portable_live.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+
+        let catalog = UpstreamComponentsCatalog {
+            fetched_at_unix: now,
+            checked_at,
+            php_source: php_source.clone(),
+            php_catalog,
+            mariadb: latest_mdb.or_else(|| stale.as_ref().and_then(|s| s.mariadb.clone())),
+            redis: latest_redis.or_else(|| stale.as_ref().and_then(|s| s.redis.clone())),
+            cloudflared: latest_cf.or_else(|| stale.as_ref().and_then(|s| s.cloudflared.clone())),
+            mkcert: latest_mkcert.or_else(|| stale.as_ref().and_then(|s| s.mkcert.clone())),
+            wp_cli: latest_wp.or_else(|| stale.as_ref().and_then(|s| s.wp_cli.clone())),
+            composer: latest_comp.or_else(|| stale.as_ref().and_then(|s| s.composer.clone())),
+            adminer: latest_adminer.or_else(|| stale.as_ref().and_then(|s| s.adminer.clone())),
+            xdebug: latest_xdebug.or_else(|| stale.as_ref().and_then(|s| s.xdebug.clone())),
+            portable: portable_live,
+        };
+
+        if php_source == "live" || any_tool_live {
+            save_upstream_catalog_cache(data_dir, &catalog);
+        }
+
+        (catalog, php_source)
+    }
 }
 
 struct LocalModuleProbeCtx {
@@ -587,6 +660,8 @@ struct LocalModuleProbeCtx {
     mariadb_port: Option<u16>,
     redis_port: Option<u16>,
     active_tunnel_count: usize,
+    mail_catcher_smtp_port: Option<u16>,
+    managed_modules: HashMap<String, (u16, Option<u16>)>,
 }
 
 fn build_component_items_from_local(
@@ -677,6 +752,7 @@ fn build_component_items_from_local(
             is_service: false,
             running: false,
             port: None,
+            ui_port: None,
             removable,
             in_use_reason,
         });
@@ -728,6 +804,7 @@ fn build_component_items_from_local(
         is_service: true,
         running: ctx.mariadb_port.is_some(),
         port: ctx.mariadb_port,
+        ui_port: None,
         removable: mdb_installed && mdb_managed,
         in_use_reason: (mdb_installed && !mdb_managed)
             .then(|| "Externally managed MariaDB installation".to_string()),
@@ -785,6 +862,7 @@ fn build_component_items_from_local(
         is_service: true,
         running: ctx.redis_port.is_some(),
         port: ctx.redis_port,
+        ui_port: None,
         removable: redis_installed && redis_managed,
         in_use_reason: (redis_installed && !redis_managed)
             .then(|| "Externally managed Redis binary".to_string()),
@@ -829,6 +907,7 @@ fn build_component_items_from_local(
         is_service: false,
         running: ctx.active_tunnel_count > 0,
         port: None,
+        ui_port: None,
         removable: cf_installed && cf_managed && ctx.active_tunnel_count == 0,
         in_use_reason: cf_in_use,
     });
@@ -865,6 +944,7 @@ fn build_component_items_from_local(
         is_service: false,
         running: false,
         port: None,
+        ui_port: None,
         removable: mk_installed && mk_managed,
         in_use_reason: (mk_installed && !mk_managed)
             .then(|| "Externally managed mkcert binary".to_string()),
@@ -909,6 +989,7 @@ fn build_component_items_from_local(
         is_service: false,
         running: false,
         port: None,
+        ui_port: None,
         removable: wp_installed,
         in_use_reason: None,
     });
@@ -946,6 +1027,7 @@ fn build_component_items_from_local(
         is_service: false,
         running: false,
         port: None,
+        ui_port: None,
         removable: comp_installed,
         in_use_reason: None,
     });
@@ -995,6 +1077,7 @@ fn build_component_items_from_local(
         is_service: false,
         running: false,
         port: None,
+        ui_port: None,
         removable: xdebug_installed,
         in_use_reason: None,
     });
@@ -1034,9 +1117,17 @@ fn build_component_items_from_local(
         is_service: false,
         running: false,
         port: None,
+        ui_port: None,
         removable: adminer_installed,
         in_use_reason: None,
     });
+
+    crate::modules::append_portable_module_items(
+        catalog,
+        &ctx.managed_modules,
+        ctx.mail_catcher_smtp_port,
+        &mut components,
+    );
 
     components
 }
@@ -1073,6 +1164,8 @@ pub async fn check_all_component_updates(
         .lock()
         .map(|g| g.len())
         .unwrap_or(0);
+    let mail_catcher_smtp_port = state.mail_catcher.smtp_port();
+    let managed_modules = crate::modules::snapshot_running_managed_modules(state);
     let ctx = LocalModuleProbeCtx {
         config_dir: state.config_dir.clone(),
         default_php_version: settings.get("default_php_version").cloned(),
@@ -1080,6 +1173,8 @@ pub async fn check_all_component_updates(
         mariadb_port: state.get_mariadb_port(),
         redis_port: crate::redis_service::get_redis_port(state),
         active_tunnel_count,
+        mail_catcher_smtp_port,
+        managed_modules,
     };
     let checked_at = catalog.checked_at.clone();
     let fetched_at_unix = catalog.fetched_at_unix;
@@ -1096,6 +1191,7 @@ pub async fn check_all_component_updates(
         fetched_at_unix,
         source,
         updates_available,
+        mail_catcher_port: mail_catcher_smtp_port,
         components,
     }
 }
@@ -1410,12 +1506,15 @@ pub fn is_supported_module_id(id: &str) -> bool {
     matches!(
         id,
         "mariadb" | "redis" | "cloudflared" | "mkcert" | "wp_cli" | "composer" | "adminer" | "xdebug"
-    )
+    ) || crate::modules::is_portable_module_id(id)
 }
 
 pub fn module_display_name(id: &str) -> String {
     if let Some(branch) = id.strip_prefix("php:") {
         return format!("PHP {branch}");
+    }
+    if let Some(spec) = crate::modules::portable_module_spec(id) {
+        return spec.name.to_string();
     }
     match id {
         "mariadb" => "MariaDB Server".to_string(),
@@ -1431,15 +1530,13 @@ pub fn module_display_name(id: &str) -> String {
 }
 
 pub fn missing_module_dependencies(module_id: &str) -> Vec<&'static str> {
-    match module_id {
-        "wp_cli" | "composer" | "adminer" | "xdebug" => {
-            if crate::state::find_php_binary(None).is_none() {
-                vec!["php"]
-            } else {
-                Vec::new()
-            }
-        }
-        _ => Vec::new(),
+    let requires_php = matches!(module_id, "wp_cli" | "composer" | "adminer" | "xdebug")
+        || crate::modules::portable_module_spec(module_id)
+            .is_some_and(|s| s.requires.contains(&"php"));
+    if requires_php && crate::state::find_php_binary(None).is_none() {
+        vec!["php"]
+    } else {
+        Vec::new()
     }
 }
 
@@ -1513,6 +1610,17 @@ where
     }
     if cancel_flag.is_some_and(|f| f.load(Ordering::SeqCst)) {
         return Err("Installation cancelled by user".to_string());
+    }
+
+    if crate::modules::is_portable_module_id(component_id) {
+        return crate::modules::install_or_update_portable_module(
+            state,
+            component_id,
+            force,
+            cancel_flag,
+            on_progress,
+        )
+        .await;
     }
 
     if let Some(branch) = component_id.strip_prefix("php:") {
@@ -1592,6 +1700,11 @@ where
         let stopped_bg_procs =
             crate::processes::stop_running_php_processes_for_branch(state, &clean);
         let adminer_was_running = stop_adminer_if_running(state);
+        let pma_was_running =
+            crate::modules::snapshot_running_managed_modules(state).contains_key("phpmyadmin");
+        if pma_was_running {
+            crate::modules::stop_managed_module(state, "phpmyadmin");
+        }
 
         let swap_res = swap_dir_with_rollback(&dir, &staging);
         if swap_res.is_err() {
@@ -1614,6 +1727,10 @@ where
             }
         })
         .await;
+        if pma_was_running {
+            let _ = crate::modules::control_portable_module_service(state, "phpmyadmin", "start")
+                .await;
+        }
         swap_res?;
         on_progress("install", &format!("PHP {clean} activated"), "done", Some(100));
         return Ok(format!("PHP {clean} installed/updated to latest Windows build"));
@@ -1853,6 +1970,19 @@ pub async fn uninstall_module(
     state: &std::sync::Arc<crate::state::AppState>,
     component_id: &str,
 ) -> Result<(u64, String), (u16, String)> {
+    uninstall_module_with_options(state, component_id, false).await
+}
+
+/// Safely uninstalls a DockPanel-managed module with optional persistent data purge.
+pub async fn uninstall_module_with_options(
+    state: &std::sync::Arc<crate::state::AppState>,
+    component_id: &str,
+    purge_data: bool,
+) -> Result<(u64, String), (u16, String)> {
+    if crate::modules::is_portable_module_id(component_id) {
+        return crate::modules::uninstall_portable_module(state, component_id, purge_data).await;
+    }
+
     if let Some(branch) = component_id.strip_prefix("php:") {
         let st = state.clone();
         let br = branch.to_string();
@@ -2044,6 +2174,10 @@ pub async fn control_module_service(
     component_id: &str,
     action: &str,
 ) -> Result<serde_json::Value, (u16, String)> {
+    if crate::modules::is_portable_module_id(component_id) {
+        return crate::modules::control_portable_module_service(state, component_id, action).await;
+    }
+
     match (component_id, action) {
         ("mariadb", "start") => {
             let st = state.clone();
@@ -2238,6 +2372,7 @@ mod tests {
             composer: None,
             adminer: Some(("5.0.0".to_string(), "https://www.adminer.org/".to_string())),
             xdebug: None,
+            portable: HashMap::new(),
         };
         save_upstream_catalog_cache(&config_dir, &catalog);
 
