@@ -1002,6 +1002,48 @@ async fn download_replace(url: &str, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn collect_live_worker_sites(
+    worker_processes: &std::sync::Mutex<HashMap<String, Vec<std::process::Child>>>,
+    sites: &[crate::state::LocalSite],
+) -> Vec<crate::state::LocalSite> {
+    let Ok(mut guard) = worker_processes.lock() else {
+        return Vec::new();
+    };
+    sites
+        .iter()
+        .filter(|s| {
+            let key = s.domain.trim().to_lowercase();
+            guard
+                .get_mut(&key)
+                .map(|children| children.iter_mut().any(|c| matches!(c.try_wait(), Ok(None))))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect()
+}
+
+fn stop_adminer_if_running(state: &crate::state::AppState) -> bool {
+    let running = state
+        .adminer_worker
+        .lock()
+        .ok()
+        .and_then(|mut guard| {
+            let alive = guard
+                .as_mut()
+                .map(|w| matches!(w.child.try_wait(), Ok(None)))
+                .unwrap_or(false);
+            if !alive {
+                *guard = None;
+            }
+            Some(alive)
+        })
+        .unwrap_or(false);
+    if running {
+        crate::adminer::stop_adminer_worker(state);
+    }
+    running
+}
+
 /// Perform an in-place install or update for a managed Desktop component.
 pub async fn update_component(
     state: &std::sync::Arc<crate::state::AppState>,
@@ -1045,26 +1087,43 @@ pub async fn update_component(
             }
         }
 
-        // Stop active workers using this PHP branch so Windows unlocks php.exe / DLLs before swap
+        // Stop active PHP workers (site HTTP workers, PHP site background processes, and Adminer)
+        // so Windows unlocks php{clean}\php.exe and DLLs before swap, remembering which ones were
+        // actually running so idle-slept on_demand sites are not woken afterward.
         let active_sites: Vec<crate::state::LocalSite> = state
             .list_sites()
             .into_iter()
             .filter(|s| s.runtime == "php" && s.php_version.trim() == clean)
             .collect();
+        let live_worker_sites = collect_live_worker_sites(&state.worker_processes, &active_sites);
         for s in &active_sites {
             state.stop_domain_workers(&s.domain);
         }
+        let stopped_bg_procs =
+            crate::processes::stop_running_php_processes_for_branch(state, &clean);
+        let adminer_was_running = stop_adminer_if_running(state);
 
         let swap_res = swap_dir_with_rollback(&dir, &staging);
         if swap_res.is_err() {
             let _ = std::fs::remove_dir_all(&staging);
         }
         crate::state::invalidate_php_binary_cache();
-        for s in &active_sites {
-            if s.status == "active" && s.enabled {
-                state.spawn_site_worker(s);
+
+        let state_restart = state.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for s in &live_worker_sites {
+                if s.status == "active" && s.enabled {
+                    state_restart.spawn_site_worker(s);
+                }
             }
-        }
+            for (site_id, proc_id) in &stopped_bg_procs {
+                let _ = crate::processes::start_site_process(&state_restart, site_id, proc_id);
+            }
+            if adminer_was_running {
+                let _ = crate::adminer::ensure_adminer_worker_port(&state_restart);
+            }
+        })
+        .await;
         swap_res?;
         return Ok(format!("PHP {clean} installed/updated to latest Windows build"));
     }
@@ -1325,6 +1384,96 @@ mod tests {
         assert!(adm2.installed);
         assert_eq!(adm2.installed_version.as_deref(), Some("4.8.1"));
         assert!(adm2.update_available);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn spawn_dummy_child(alive: bool) -> std::process::Child {
+        let mut cmd = if cfg!(windows) {
+            if alive {
+                let mut c = std::process::Command::new("ping");
+                c.args(["-n", "30", "127.0.0.1"]);
+                c
+            } else {
+                let mut c = std::process::Command::new("cmd");
+                c.args(["/C", "exit", "0"]);
+                c
+            }
+        } else if alive {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            c
+        } else {
+            std::process::Command::new("true")
+        };
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd.spawn().unwrap();
+        if !alive {
+            let _ = child.wait();
+        }
+        child
+    }
+
+    #[test]
+    fn collect_live_worker_sites_returns_only_sites_with_running_workers() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_live_workers_{}", uuid::Uuid::new_v4()));
+        let state = crate::state::AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites"));
+
+        let s_live = state.create_site("live-site.local", Some("8.4")).unwrap();
+        let s_idle = state.create_site("idle-site.local", Some("8.4")).unwrap();
+        let s_exited = state.create_site("exited-site.local", Some("8.4")).unwrap();
+
+        {
+            let mut procs = state.worker_processes.lock().unwrap();
+            procs.insert("live-site.local".to_string(), vec![spawn_dummy_child(true)]);
+            procs.insert("exited-site.local".to_string(), vec![spawn_dummy_child(false)]);
+        }
+
+        let candidates = vec![s_live.clone(), s_idle, s_exited];
+        let live_only = collect_live_worker_sites(&state.worker_processes, &candidates);
+        assert_eq!(live_only.len(), 1);
+        assert_eq!(live_only[0].id, s_live.id);
+
+        state.stop_domain_workers("live-site.local");
+        state.stop_domain_workers("exited-site.local");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stop_adminer_if_running_stops_live_worker_and_ignores_exited_or_missing() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_adm_stop_{}", uuid::Uuid::new_v4()));
+        let state = crate::state::AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites"));
+
+        // Missing -> false
+        assert!(!stop_adminer_if_running(&state));
+
+        // Exited -> false and clears entry
+        {
+            let mut guard = state.adminer_worker.lock().unwrap();
+            *guard = Some(crate::adminer::AdminerWorker {
+                child: spawn_dummy_child(false),
+                port: 19999,
+            });
+        }
+        assert!(!stop_adminer_if_running(&state));
+        assert!(state.adminer_worker.lock().unwrap().is_none());
+
+        // Live -> true, kills child, and clears entry
+        {
+            let mut guard = state.adminer_worker.lock().unwrap();
+            *guard = Some(crate::adminer::AdminerWorker {
+                child: spawn_dummy_child(true),
+                port: 19998,
+            });
+        }
+        assert!(stop_adminer_if_running(&state));
+        assert!(state.adminer_worker.lock().unwrap().is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

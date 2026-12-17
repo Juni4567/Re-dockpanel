@@ -98,6 +98,60 @@ pub fn validate_process_command(command: &str) -> Result<Vec<String>, String> {
     Ok(parts)
 }
 
+/// Returns `true` if `command` invokes `php` or `php.exe` (matching `start_site_process`).
+pub fn is_php_process_command(command: &str) -> bool {
+    validate_process_command(command)
+        .ok()
+        .and_then(|parts| parts.into_iter().next())
+        .map(|bin| bin.eq_ignore_ascii_case("php") || bin.eq_ignore_ascii_case("php.exe"))
+        .unwrap_or(false)
+}
+
+/// Stops all currently running `php`/`php.exe` site background processes configured for
+/// `php_branch`, returning `(site_id, proc_id)` pairs for processes that were alive.
+pub fn stop_running_php_processes_for_branch(
+    state: &AppState,
+    php_branch: &str,
+) -> Vec<(String, String)> {
+    let target_branch = php_branch.trim();
+    let mut candidates = Vec::new();
+    for site in state.list_sites() {
+        if site.php_version.trim() != target_branch {
+            continue;
+        }
+        for spec in &site.background_processes {
+            if is_php_process_command(&spec.command) {
+                candidates.push((site.id.clone(), site.domain.clone(), spec.id.clone()));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut stopped = Vec::new();
+    let mut children_to_kill = Vec::new();
+    if let Ok(mut guard) = state.site_bg_processes.lock() {
+        for (site_id, domain, proc_id) in candidates {
+            let key = map_key(&domain, &proc_id);
+            if let Some(mut entry) = guard.remove(&key) {
+                let alive = matches!(entry.child.try_wait(), Ok(None));
+                children_to_kill.push(entry);
+                if alive {
+                    stopped.push((site_id, proc_id));
+                }
+            }
+        }
+    }
+
+    for mut entry in children_to_kill {
+        let _ = entry.child.kill();
+        let _ = entry.child.wait();
+    }
+
+    stopped
+}
+
 /// Returns framework-aware 1-click process presets for a site.
 pub fn process_presets_for_site(runtime: &str, php_preset: Option<&str>) -> Vec<serde_json::Value> {
     match (runtime, php_preset) {
@@ -353,5 +407,128 @@ mod tests {
         assert!(validate_process_command("php artisan queue:work; rm -rf /").is_err());
         assert!(validate_process_command("powershell -Command whoami").is_err());
         assert!(validate_process_command("").is_err());
+    }
+
+    fn spawn_test_child(alive: bool) -> Child {
+        let mut cmd = if cfg!(windows) {
+            if alive {
+                let mut c = Command::new("ping");
+                c.args(["-n", "30", "127.0.0.1"]);
+                c
+            } else {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "exit", "0"]);
+                c
+            }
+        } else if alive {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        } else {
+            Command::new("true")
+        };
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd.spawn().unwrap();
+        if !alive {
+            let _ = child.wait();
+        }
+        child
+    }
+
+    #[test]
+    fn is_php_process_command_matches_php_and_php_exe_only() {
+        assert!(is_php_process_command("php artisan queue:work --tries=3"));
+        assert!(is_php_process_command("php.exe wp-cron.php"));
+        assert!(is_php_process_command("  PHP  artisan schedule:work"));
+        assert!(is_php_process_command("\"php.exe\" script.php"));
+        assert!(!is_php_process_command("npm run dev"));
+        assert!(!is_php_process_command("node server.js"));
+        assert!(!is_php_process_command("composer install"));
+        assert!(!is_php_process_command("wp cron event run"));
+    }
+
+    #[test]
+    fn stop_running_php_processes_for_branch_stops_only_matching_live_php_processes() {
+        let tmp = std::env::temp_dir().join(format!("dockpanel_proc_php_{}", uuid::Uuid::new_v4()));
+        let state = AppState::new_with_dirs(tmp.join("cfg"), tmp.join("sites"));
+
+        let site_84 = state.create_site("app84.local", Some("8.4")).unwrap();
+        let site_83 = state.create_site("app83.local", Some("8.3")).unwrap();
+
+        let p_php_live = state
+            .add_site_process(&site_84.id, "Queue", "php artisan queue:work", "", false, true)
+            .unwrap();
+        let p_npm_live = state
+            .add_site_process(&site_84.id, "Vite", "npm run dev", "", false, true)
+            .unwrap();
+        let p_php_dead = state
+            .add_site_process(&site_84.id, "Cron", "php.exe wp-cron.php", "", false, true)
+            .unwrap();
+        let p_other_branch = state
+            .add_site_process(&site_83.id, "Queue83", "php artisan queue:work", "", false, true)
+            .unwrap();
+
+        {
+            let mut guard = state.site_bg_processes.lock().unwrap();
+            let c1 = spawn_test_child(true);
+            let pid1 = c1.id();
+            guard.insert(
+                map_key(&site_84.domain, &p_php_live.id),
+                RunningSiteProcess {
+                    child: c1,
+                    pid: pid1,
+                    started_at: "2026-12-17T00:00:00Z".to_string(),
+                },
+            );
+            let c2 = spawn_test_child(true);
+            let pid2 = c2.id();
+            guard.insert(
+                map_key(&site_84.domain, &p_npm_live.id),
+                RunningSiteProcess {
+                    child: c2,
+                    pid: pid2,
+                    started_at: "2026-12-17T00:00:00Z".to_string(),
+                },
+            );
+            let c3 = spawn_test_child(false);
+            let pid3 = c3.id();
+            guard.insert(
+                map_key(&site_84.domain, &p_php_dead.id),
+                RunningSiteProcess {
+                    child: c3,
+                    pid: pid3,
+                    started_at: "2026-12-17T00:00:00Z".to_string(),
+                },
+            );
+            let c4 = spawn_test_child(true);
+            let pid4 = c4.id();
+            guard.insert(
+                map_key(&site_83.domain, &p_other_branch.id),
+                RunningSiteProcess {
+                    child: c4,
+                    pid: pid4,
+                    started_at: "2026-12-17T00:00:00Z".to_string(),
+                },
+            );
+        }
+
+        let stopped = stop_running_php_processes_for_branch(&state, "8.4");
+        assert_eq!(stopped, vec![(site_84.id.clone(), p_php_live.id.clone())]);
+
+        {
+            let guard = state.site_bg_processes.lock().unwrap();
+            assert!(!guard.contains_key(&map_key(&site_84.domain, &p_php_live.id)));
+            assert!(!guard.contains_key(&map_key(&site_84.domain, &p_php_dead.id)));
+            assert!(guard.contains_key(&map_key(&site_84.domain, &p_npm_live.id)));
+            assert!(guard.contains_key(&map_key(&site_83.domain, &p_other_branch.id)));
+        }
+
+        stop_all_background_processes(&state.site_bg_processes);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
