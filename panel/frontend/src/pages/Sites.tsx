@@ -1198,7 +1198,8 @@ export default function Sites() {
       )}
 
       {/* Create form modal */}
-      <CreateSiteModal open={showForm} onClose={closeCreateModal} title="Create Site">
+      {showForm && (
+        <CreateSiteModal open={showForm} onClose={closeCreateModal} title="Create Site">
         <form onSubmit={handleCreate} className="space-y-4">
           {error && (
             <div role="alert" className="bg-danger-500/10 text-danger-400 text-sm px-4 py-3 rounded-lg border border-danger-500/20">
@@ -1887,7 +1888,8 @@ export default function Sites() {
             </button>
           </div>
         </form>
-      </CreateSiteModal>
+        </CreateSiteModal>
+      )}
 
       {/* Sites list */}
       {loading ? (

@@ -56,6 +56,7 @@ describe("Desktop onboarding & Sites ergonomics", () => {
 
     expect(sitesSrc).toContain('import CreateSiteModal from "../components/CreateSiteModal"');
     expect(sitesSrc).toContain("<CreateSiteModal");
+    expect(sitesSrc).toMatch(/\{showForm\s*&&\s*\(\s*<CreateSiteModal\s+open=\{showForm\}/);
     expect(sitesSrc).not.toContain("!showForm && sites.length === 0");
     expect(sitesSrc).toContain('api.post<Site>("/sites", body)');
 

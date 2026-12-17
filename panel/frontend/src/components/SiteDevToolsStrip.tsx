@@ -101,22 +101,26 @@ export default function SiteDevToolsStrip({
 
   const loadXdebug = useCallback(async () => {
     if (!isPhp) return;
-    try {
-      const data = await api.get<XdebugStatusResponse>(`/sites/${siteId}/xdebug`);
-      setXdebug(data);
-    } catch {
-      // Non-fatal
-    }
-    if (isWordPress) {
-      try {
-        const ms = await api.get<{ mode?: string | null; staging_safe_mode?: boolean }>(
-          `/sites/${siteId}/multisite`
-        );
-        if (typeof ms.staging_safe_mode === "boolean") setStagingSafe(ms.staging_safe_mode);
-        setMultisiteMode(ms.mode || "off");
-      } catch {
-        // Non-fatal
+    const xdebugPromise = api.get<XdebugStatusResponse>(`/sites/${siteId}/xdebug`);
+    if (!isWordPress) {
+      const [xdebugRes] = await Promise.allSettled([xdebugPromise]);
+      if (xdebugRes.status === "fulfilled") {
+        setXdebug(xdebugRes.value);
       }
+      return;
+    }
+
+    const multisitePromise = api.get<{ mode?: string | null; staging_safe_mode?: boolean }>(
+      `/sites/${siteId}/multisite`
+    );
+    const [xdebugRes, multisiteRes] = await Promise.allSettled([xdebugPromise, multisitePromise]);
+    if (xdebugRes.status === "fulfilled") {
+      setXdebug(xdebugRes.value);
+    }
+    if (multisiteRes.status === "fulfilled") {
+      const ms = multisiteRes.value;
+      if (typeof ms.staging_safe_mode === "boolean") setStagingSafe(ms.staging_safe_mode);
+      setMultisiteMode(ms.mode || "off");
     }
   }, [siteId, isPhp, isWordPress]);
 

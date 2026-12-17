@@ -17,7 +17,7 @@ import {
 import { WpFleetExtensionManager } from "../components/WpExtensionTable";
 import { useDesktopPorts } from "../hooks/useDesktopPorts";
 import { wordpressApi } from "../services/wordpressApi";
-import type { WpSiteSummary as WPSite } from "../types/site";
+import type { WpSiteSummary as WPSite, HardeningHistoryRow } from "../types/site";
 import { MetricInfoTip } from "../components/FieldHelp";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
@@ -74,13 +74,6 @@ function flattenVulns(result: VulnScanResult): VulnItem[] {
 
 interface SecurityCheckResponse {
   checks?: SecurityItem[];
-}
-
-interface HardeningHistoryRow {
-  check_name: string;
-  status: string;
-  details?: string | null;
-  checked_at: string;
 }
 
 interface BulkUpdateResult {
@@ -700,12 +693,29 @@ export default function WordPressToolkit() {
     fetchSites();
   }, [fetchSites]);
 
-  // Fetch hardening history for all sites
+  // Populate hardening history from inline site rows, fetching only sites where it is omitted
   useEffect(() => {
+    if (sites.length === 0) {
+      setHardeningHistory({});
+      return;
+    }
     let cancelled = false;
+    const prefilled: Record<string, HardeningHistoryRow[]> = {};
+    const missing: WPSite[] = [];
+    for (const site of sites) {
+      if (Array.isArray(site.hardening_history)) {
+        prefilled[site.site_id] = site.hardening_history;
+      } else {
+        missing.push(site);
+      }
+    }
+    setHardeningHistory(prefilled);
+    if (missing.length === 0) {
+      return;
+    }
     (async () => {
       const entries = await Promise.all(
-        sites.map(async (site) => {
+        missing.map(async (site) => {
           try {
             const rows = await api.get<HardeningHistoryRow[]>(
               `/sites/${site.site_id}/wordpress/hardening-history`
@@ -717,7 +727,7 @@ export default function WordPressToolkit() {
         })
       );
       if (!cancelled) {
-        setHardeningHistory(Object.fromEntries(entries));
+        setHardeningHistory({ ...prefilled, ...Object.fromEntries(entries) });
       }
     })();
     return () => {
@@ -798,13 +808,25 @@ export default function WordPressToolkit() {
     }
   };
 
-  // Check all sites
+  // Check all sites (bounded concurrency pool of 4)
   const handleCheckAll = async () => {
+    if (sites.length === 0) return;
     setCheckingAll(true);
-    for (const site of sites) {
-      await handleSecurityCheck(site.site_id);
+    try {
+      const concurrency = Math.min(4, sites.length);
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < sites.length) {
+          const site = sites[cursor++];
+          if (site) {
+            await handleSecurityCheck(site.site_id);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+    } finally {
+      setCheckingAll(false);
     }
-    setCheckingAll(false);
   };
 
   // Apply hardening

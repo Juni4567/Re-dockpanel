@@ -41,6 +41,13 @@ export interface SiteRecord {
   updated_at?: string;
 }
 
+export interface HardeningHistoryRow {
+  check_name: string;
+  status: string;
+  details?: string | null;
+  checked_at: string;
+}
+
 export interface WpSiteSummary {
   site_id: string;
   domain: string;
@@ -49,4 +56,5 @@ export interface WpSiteSummary {
   update_available: boolean;
   vulns: number;
   critical_vulns: number;
+  hardening_history?: HardeningHistoryRow[];
 }

@@ -1208,7 +1208,7 @@ export default function SiteDetail() {
 
       {activeSiteTab === "wordpress" ? (
         <Suspense fallback={<div className="py-12 text-center text-xs font-mono text-dark-300">Loading WordPress Manager...</div>}>
-          <WordPressPanel siteId={id} embedded />
+          <WordPressPanel siteId={id} embedded initialSite={site} />
         </Suspense>
       ) : (
         <>

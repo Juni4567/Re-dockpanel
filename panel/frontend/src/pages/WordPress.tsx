@@ -111,10 +111,19 @@ interface CliHistoryItem {
   success: boolean;
 }
 
-export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; embedded?: boolean }) {
+export function WordPressPanel({
+  siteId,
+  embedded = false,
+  initialSite,
+}: {
+  siteId?: string;
+  embedded?: boolean;
+  initialSite?: Site | null;
+}) {
   const { id: routeId } = useParams<{ id: string }>();
   const id = siteId ?? routeId;
-  const [site, setSite] = useState<Site | null>(null);
+  const matchingInitialSite = initialSite && initialSite.id === id ? initialSite : null;
+  const [site, setSite] = useState<Site | null>(() => matchingInitialSite);
   const [info, setInfo] = useState<WpInfo | null>(null);
   const [dbInfo, setDbInfo] = useState<WpDbInfo | null>(null);
   const [plugins, setPlugins] = useState<WpPlugin[]>([]);
@@ -169,7 +178,7 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   const [debugLogClearing, setDebugLogClearing] = useState(false);
 
   // Plesk dashboard toggle switches state
-  const [siteTitle, setSiteTitle] = useState("WordPress Site");
+  const [siteTitle, setSiteTitle] = useState(() => matchingInitialSite?.domain || "WordPress Site");
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [wpDebug, setWpDebug] = useState(false);
   const [passProtect, setPassProtect] = useState(false);
@@ -284,20 +293,48 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
   const [showInstall, setShowInstall] = useState(false);
 
   const loadData = async () => {
+    if (!id) {
+      setLoading(false);
+      return;
+    }
     try {
-      const siteData = await api.get<Site>(`/sites/${id}`);
-      setSite(siteData);
-      setSiteTitle(siteData.domain);
+      const initial = initialSite && initialSite.id === id ? initialSite : null;
+      const shouldSpeculateWp = Boolean(
+        initial?.is_wordpress === true || initial?.php_preset === "wordpress"
+      );
 
-      const wpData = await api.get<WpInfo>(`/sites/${id}/wordpress`);
+      let speculativeValid = shouldSpeculateWp;
+      if (shouldSpeculateWp) {
+        const canCommit = () => speculativeValid;
+        void loadPlugins(canCommit);
+        void loadThemes(canCommit);
+        void loadDbInfo(initial?.domain, canCommit);
+        void loadFeaturesStatus(canCommit);
+      }
+
+      const [siteData, wpData] = await Promise.all([
+        initial ? Promise.resolve(initial) : api.get<Site>(`/sites/${id}`),
+        api.get<WpInfo>(`/sites/${id}/wordpress`),
+      ]);
+      setSite(siteData);
+      setSiteTitle((prev) => (prev === "WordPress Site" ? siteData.domain : prev));
       setInfo(wpData);
       setError("");
 
       if (wpData.installed) {
-        loadPlugins();
-        loadThemes();
-        loadDbInfo();
-        loadFeaturesStatus();
+        if (!shouldSpeculateWp) {
+          void Promise.all([
+            loadPlugins(),
+            loadThemes(),
+            loadDbInfo(siteData.domain),
+            loadFeaturesStatus(),
+          ]);
+        }
+      } else if (shouldSpeculateWp) {
+        speculativeValid = false;
+        setPlugins([]);
+        setThemes([]);
+        setDbInfo(null);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load WordPress status");
@@ -306,9 +343,10 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     }
   };
 
-  const loadFeaturesStatus = async () => {
+  const loadFeaturesStatus = async (shouldCommit: () => boolean = () => true) => {
     try {
       const feat = await api.get<WpFeaturesStatus>(`/sites/${id}/wordpress/features-status`);
+      if (!shouldCommit()) return;
       setWpDebug(Boolean(feat.wp_debug));
       setDebugEnabledDraft(Boolean(feat.wp_debug));
       setDebugLog(Boolean(feat.debug_log ?? feat.wp_debug_log));
@@ -328,13 +366,15 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     }
   };
 
-  const loadDbInfo = async () => {
+  const loadDbInfo = async (domainHint?: string, shouldCommit: () => boolean = () => true) => {
     try {
       const data = await api.get<WpDbInfo>(`/sites/${id}/wordpress/db-info`);
-      setDbInfo(data);
+      if (shouldCommit()) setDbInfo(data);
     } catch {
+      if (!shouldCommit()) return;
+      const fallbackDomain = domainHint || site?.domain || "";
       setDbInfo({
-        db_name: `wp_${site?.domain.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 8) || "db"}`,
+        db_name: `wp_${fallbackDomain.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 8) || "db"}`,
         db_user: "wp_user",
         db_host: "localhost:3306",
         table_prefix: "wp_",
@@ -342,21 +382,23 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
     }
   };
 
-  const loadPlugins = async () => {
+  const loadPlugins = async (shouldCommit: () => boolean = () => true) => {
     if (!id) return;
     try {
-      setPlugins(await wordpressApi.listExtensions(id, "plugin"));
+      const items = await wordpressApi.listExtensions(id, "plugin");
+      if (shouldCommit()) setPlugins(items);
     } catch {
-      setPlugins([]);
+      if (shouldCommit()) setPlugins([]);
     }
   };
 
-  const loadThemes = async () => {
+  const loadThemes = async (shouldCommit: () => boolean = () => true) => {
     if (!id) return;
     try {
-      setThemes(await wordpressApi.listExtensions(id, "theme"));
+      const items = await wordpressApi.listExtensions(id, "theme");
+      if (shouldCommit()) setThemes(items);
     } catch {
-      setThemes([]);
+      if (shouldCommit()) setThemes([]);
     }
   };
 
@@ -571,6 +613,12 @@ export function WordPressPanel({ siteId, embedded = false }: { siteId?: string; 
 
   const desktop = isDesktopApp();
   const { activePort, sslPort } = useDesktopPorts(true);
+
+  useEffect(() => {
+    if (initialSite && initialSite.id === id) {
+      setSite(initialSite);
+    }
+  }, [initialSite, id]);
 
   useEffect(() => {
     loadData();

@@ -79,6 +79,198 @@ export function withDesktopToken(url: string): string {
   return url;
 }
 
+const GET_CACHE_TTL_MS = 15_000;
+const GET_CACHE_MAX_ENTRIES = 100;
+
+interface CachedGetEntry {
+  expiresAt: number;
+  data: unknown;
+}
+
+const inFlightGets = new Map<string, Promise<unknown>>();
+const getCache = new Map<string, CachedGetEntry>();
+
+function getActiveServerId(): string | null {
+  if (typeof localStorage === "undefined" || typeof localStorage.getItem !== "function") {
+    return null;
+  }
+  try {
+    return localStorage.getItem("dp-active-server");
+  } catch {
+    return null;
+  }
+}
+
+function getCacheKey(path: string, serverId = getActiveServerId()): string {
+  return `${serverId || "local"}:${path}`;
+}
+
+function isRefreshQuery(path: string): boolean {
+  return path.includes("refresh=1") || path.includes("refresh=true");
+}
+
+function isUncacheablePath(path: string): boolean {
+  const clean = path.split("?")[0].toLowerCase();
+  return (
+    clean === "/auth" ||
+    clean.startsWith("/auth/") ||
+    clean === "/health" ||
+    clean.endsWith("/health") ||
+    clean.includes("/stream") ||
+    clean.includes("/sse") ||
+    clean.includes("/download") ||
+    clean.includes("/export")
+  );
+}
+
+function setCachedGet(key: string, data: unknown): void {
+  if (getCache.has(key)) {
+    getCache.delete(key);
+  } else if (getCache.size >= GET_CACHE_MAX_ENTRIES) {
+    const oldestKey = getCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      getCache.delete(oldestKey);
+    }
+  }
+  getCache.set(key, { expiresAt: Date.now() + GET_CACHE_TTL_MS, data });
+}
+
+function createAbortError(): Error {
+  if (typeof DOMException !== "undefined") {
+    return new DOMException("The operation was aborted.", "AbortError");
+  }
+  const err = new Error("The operation was aborted.");
+  err.name = "AbortError";
+  return err;
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+/** Clears cached GET entries and in-flight GET dedup state (optionally scoped by key/path prefix). */
+export function clearApiCache(prefix?: string): void {
+  if (prefix === undefined) {
+    getCache.clear();
+    inFlightGets.clear();
+    return;
+  }
+  for (const key of getCache.keys()) {
+    const colonIdx = key.indexOf(":");
+    const rawPath = colonIdx >= 0 ? key.slice(colonIdx + 1) : key;
+    if (key.startsWith(prefix) || rawPath.startsWith(prefix)) {
+      getCache.delete(key);
+    }
+  }
+  for (const key of inFlightGets.keys()) {
+    const colonIdx = key.indexOf(":");
+    const rawPath = colonIdx >= 0 ? key.slice(colonIdx + 1) : key;
+    if (key.startsWith(prefix) || rawPath.startsWith(prefix)) {
+      inFlightGets.delete(key);
+    }
+  }
+}
+
+function shouldInvalidateKey(rawPath: string, mutationPath: string): boolean {
+  const cleanMutation = mutationPath.split("?")[0];
+  const segments = cleanMutation.split("/").filter(Boolean);
+  const cleanKeyPath = rawPath.split("?")[0];
+
+  if (segments[0] === "sites") {
+    if (segments.length >= 2) {
+      const sitePrefix = `/sites/${segments[1]}`;
+      return (
+        cleanKeyPath === sitePrefix ||
+        cleanKeyPath.startsWith(`${sitePrefix}/`) ||
+        cleanKeyPath === "/sites" ||
+        cleanKeyPath === "/admin/sites" ||
+        cleanKeyPath.startsWith("/admin/sites/") ||
+        cleanKeyPath === "/sites/metrics-overview" ||
+        cleanKeyPath.startsWith("/sites/metrics-overview/") ||
+        rawPath.includes("/wordpress") ||
+        rawPath.includes("/dashboard") ||
+        rawPath.includes("/backup-setup-status")
+      );
+    }
+    return (
+      cleanKeyPath === "/sites" ||
+      cleanKeyPath.startsWith("/sites/") ||
+      cleanKeyPath === "/admin/sites" ||
+      cleanKeyPath.startsWith("/admin/sites/") ||
+      rawPath.includes("/wordpress") ||
+      rawPath.includes("/dashboard") ||
+      rawPath.includes("/backup-setup-status")
+    );
+  }
+
+  if (segments[0] === "databases") {
+    return (
+      rawPath.includes("/databases") ||
+      rawPath.includes("/dashboard") ||
+      rawPath.includes("/sites/metrics-overview")
+    );
+  }
+
+  if (segments[0] === "wordpress") {
+    return (
+      rawPath.includes("/wordpress") ||
+      rawPath.includes("/sites/") ||
+      rawPath.includes("/dashboard")
+    );
+  }
+
+  if (segments[0] === "mail" || (segments[0] === "desktop" && segments[1] === "mail")) {
+    return (
+      rawPath.includes("/mail") ||
+      rawPath.includes("/desktop/mail") ||
+      rawPath.includes("/dashboard")
+    );
+  }
+
+  if (segments.length === 0) {
+    return true;
+  }
+  const seg1 = `/${segments[0]}`;
+  return rawPath.includes(seg1) || rawPath.includes("/dashboard");
+}
+
+function invalidateCacheForMutation(mutationPath: string): void {
+  const serverPrefix = `${getActiveServerId() || "local"}:`;
+  for (const key of getCache.keys()) {
+    if (!key.startsWith(serverPrefix)) continue;
+    const rawPath = key.slice(serverPrefix.length);
+    if (shouldInvalidateKey(rawPath, mutationPath)) {
+      getCache.delete(key);
+    }
+  }
+  for (const key of inFlightGets.keys()) {
+    if (!key.startsWith(serverPrefix)) continue;
+    const rawPath = key.slice(serverPrefix.length);
+    if (shouldInvalidateKey(rawPath, mutationPath)) {
+      inFlightGets.delete(key);
+    }
+  }
+}
+
 async function request<T = unknown>(
   path: string,
   options?: RequestInit
@@ -92,7 +284,7 @@ async function request<T = unknown>(
   if (options?.body !== undefined) headers["Content-Type"] = "application/json";
 
   // Multi-server: attach X-Server-Id header if a server is selected
-  const serverId = localStorage.getItem("dp-active-server");
+  const serverId = getActiveServerId();
   if (serverId) headers["X-Server-Id"] = serverId;
 
   const res = await fetch(`${BASE}${path}`, {
@@ -126,10 +318,14 @@ async function request<T = unknown>(
     // the way out.
     if (
       (data as { code?: string }).code === CODE_SESSION_INVALID &&
+      typeof window !== "undefined" &&
+      window.location &&
       !PUBLIC_PATHS.has(window.location.pathname)
     ) {
-      localStorage.removeItem("dockpanel-sync-token");
-      localStorage.removeItem("dockpanel-sync-url");
+      if (typeof localStorage !== "undefined" && typeof localStorage.removeItem === "function") {
+        localStorage.removeItem("dockpanel-sync-token");
+        localStorage.removeItem("dockpanel-sync-url");
+      }
       window.location.href = "/login";
     }
     throw new ApiError(
@@ -193,7 +389,7 @@ function uploadWithProgress<T = unknown>(
       xhr.setRequestHeader("Authorization", desktopHeaders.Authorization);
     }
 
-    const serverId = localStorage.getItem("dp-active-server");
+    const serverId = getActiveServerId();
     if (serverId) xhr.setRequestHeader("X-Server-Id", serverId);
 
     xhr.withCredentials = true;
@@ -220,6 +416,8 @@ function uploadWithProgress<T = unknown>(
       if (xhr.status === 401) {
         if (
           data.code === CODE_SESSION_INVALID &&
+          typeof window !== "undefined" &&
+          window.location &&
           !PUBLIC_PATHS.has(window.location.pathname)
         ) {
           window.location.href = "/login";
@@ -273,26 +471,98 @@ function uploadWithProgress<T = unknown>(
   });
 }
 
+export interface ApiGetOptions {
+  signal?: AbortSignal;
+  cache?: RequestCache;
+  skipCache?: boolean;
+}
+
+async function cachedGet<T = unknown>(path: string, options?: ApiGetOptions): Promise<T> {
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const bypass = Boolean(
+    options?.skipCache ||
+      options?.cache === "no-store" ||
+      isRefreshQuery(path) ||
+      isUncacheablePath(path)
+  );
+
+  if (bypass) {
+    return request<T>(path, {
+      signal: options?.signal,
+      ...(options?.cache ? { cache: options.cache } : {}),
+    });
+  }
+
+  const cacheKey = getCacheKey(path);
+  const cached = getCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      return cached.data as T;
+    }
+    getCache.delete(cacheKey);
+  }
+
+  const existing = inFlightGets.get(cacheKey);
+  if (existing) {
+    return raceWithAbort(existing as Promise<T>, options?.signal);
+  }
+
+  let shared!: Promise<T>;
+  shared = request<T>(path, options?.cache ? { cache: options.cache } : undefined)
+    .then((data) => {
+      if (inFlightGets.get(cacheKey) === shared) {
+        setCachedGet(cacheKey, data);
+      }
+      return data;
+    })
+    .finally(() => {
+      if (inFlightGets.get(cacheKey) === shared) {
+        inFlightGets.delete(cacheKey);
+      }
+    });
+  inFlightGets.set(cacheKey, shared);
+  return raceWithAbort(shared, options?.signal);
+}
+
+async function mutateAndInvalidate<T = unknown>(
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,
+  body?: unknown,
+  options?: { signal?: AbortSignal }
+): Promise<T> {
+  try {
+    return await request<T>(path, {
+      method,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: options?.signal,
+    });
+  } finally {
+    invalidateCacheForMutation(path);
+  }
+}
+
 export const api = {
-  get: <T = unknown>(path: string, options?: { signal?: AbortSignal }) =>
-    request<T>(path, { signal: options?.signal }),
+  get: <T = unknown>(path: string, options?: ApiGetOptions) => cachedGet<T>(path, options),
   post: <T = unknown>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
-    request<T>(path, {
-      method: "POST",
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: options?.signal,
-    }),
+    mutateAndInvalidate<T>("POST", path, body, options),
   put: <T = unknown>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
-    request<T>(path, {
-      method: "PUT",
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: options?.signal,
-    }),
+    mutateAndInvalidate<T>("PUT", path, body, options),
+  patch: <T = unknown>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
+    mutateAndInvalidate<T>("PATCH", path, body, options),
   delete: <T = unknown>(path: string, options?: { signal?: AbortSignal }) =>
-    request<T>(path, { method: "DELETE", signal: options?.signal }),
-  upload: <T = unknown>(
+    mutateAndInvalidate<T>("DELETE", path, undefined, options),
+  upload: async <T = unknown>(
     path: string,
     body: unknown,
     onProgress?: (loaded: number, total: number) => void
-  ) => uploadWithProgress<T>(path, body, onProgress),
+  ) => {
+    try {
+      return await uploadWithProgress<T>(path, body, onProgress);
+    } finally {
+      invalidateCacheForMutation(path);
+    }
+  },
 };
