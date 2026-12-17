@@ -1,5 +1,5 @@
-import { useCallback, useRef } from "react";
-import { NavLink, Link, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { NavLink, Link, useLocation, useNavigate } from "react-router-dom";
 import { useLayoutState, badgeCount, isLightTheme } from "../hooks/useLayoutState";
 import { useServer } from "../context/ServerContext";
 import { useBranding } from "../context/BrandingContext";
@@ -74,7 +74,37 @@ export function AtlasTopbarChrome() {
   const isLight = isLightTheme(theme);
   const isDesktop = isDesktopApp();
   const { servers, activeServer, setActiveServerId } = useServer();
+  const location = useLocation();
   const navigate = useNavigate();
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const navRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    setOpenGroup(null);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!openGroup) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpenGroup(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenGroup(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openGroup]);
+
+  const isItemActive = (to: string) =>
+    to === "/"
+      ? location.pathname === "/"
+      : location.pathname === to || location.pathname.startsWith(`${to}/`);
 
   return (
     <header className="sticky top-0 z-40 bg-dark-950 border-b border-dark-600 h-14 shrink-0">
@@ -98,19 +128,21 @@ export function AtlasTopbarChrome() {
           </span>
         </Link>
 
-        {/* Desktop nav tabs */}
+        {/* Desktop nav groups */}
         <nav
+          ref={navRef}
           aria-label="Main navigation"
-          className="hidden md:flex items-center gap-1 flex-1 min-w-0 overflow-x-auto overflow-y-hidden whitespace-nowrap py-1 scrollbar-none"
+          className="hidden md:flex items-center gap-1 flex-1 min-w-0 py-1"
         >
-          {visibleGroups.map((group, gi) => (
-            <div key={group.key} className="contents">
-              {gi > 0 && <div className="w-px h-5 bg-dark-600 mx-1.5 shrink-0" />}
-              {group.items.map((item) => (
+          {visibleGroups.map((group) => {
+            if (group.items.length === 1) {
+              const item = group.items[0];
+              return (
                 <NavLink
                   key={item.to}
                   to={item.to}
                   end={item.to === "/"}
+                  onClick={() => setOpenGroup(null)}
                   className={({ isActive }) =>
                     `flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
                       isActive
@@ -119,32 +151,112 @@ export function AtlasTopbarChrome() {
                     }`
                   }
                 >
-                  <Icon name={item.iconName} className="w-4 h-4" />
+                  <Icon name={item.iconName} className="w-4 h-4 shrink-0" />
                   <span>{item.label}</span>
-                  {item.to === "/monitoring" && firingCount > 0 && (
+                </NavLink>
+              );
+            }
+
+            const isOpen = openGroup === group.key;
+            const groupActive = group.items.some((item) => isItemActive(item.to));
+            const hasMonitoring = group.items.some((item) => item.to === "/monitoring");
+
+            return (
+              <div key={group.key} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setOpenGroup(isOpen ? null : group.key)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rust-500 ${
+                    groupActive || isOpen
+                      ? "bg-rust-500/10 text-rust-400 font-medium"
+                      : "text-dark-300 hover:text-dark-100 hover:bg-dark-700/30"
+                  }`}
+                >
+                  <span>{group.label}</span>
+                  {hasMonitoring && firingCount > 0 && (
                     <span
                       title={`${firingCount} firing alert${firingCount === 1 ? "" : "s"}`}
-                      className="ml-1 px-1.5 py-0.5 text-[10px] font-bold bg-danger-500 text-white rounded-full"
+                      className="px-1.5 py-0.5 text-[10px] font-bold bg-danger-500 text-white rounded-full"
                     >
                       {badgeCount(firingCount)}
                     </span>
                   )}
-                  {item.to === "/monitoring" && incidentCount > 0 && (
+                  {hasMonitoring && incidentCount > 0 && (
                     <span
                       title={`${incidentCount} open incident${incidentCount === 1 ? "" : "s"}`}
-                      className="ml-1 px-1.5 py-0.5 text-[10px] font-bold bg-warn-500 text-dark-900 rounded-full"
+                      className="px-1.5 py-0.5 text-[10px] font-bold bg-warn-500 text-dark-900 rounded-full"
                     >
                       {badgeCount(incidentCount)}
                     </span>
                   )}
-                </NavLink>
-              ))}
-            </div>
-          ))}
+                  <svg
+                    className={`w-3.5 h-3.5 transition-transform ${isOpen ? "rotate-180" : ""}`}
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                    aria-hidden="true"
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+                  </svg>
+                </button>
+
+                {isOpen && (
+                  <div
+                    role="menu"
+                    aria-label={group.label}
+                    className="absolute left-0 top-full mt-1.5 min-w-[210px] bg-dark-900 border border-dark-600 rounded-lg shadow-xl py-1.5 z-50"
+                  >
+                    {group.items.map((item) => (
+                      <NavLink
+                        key={item.to}
+                        to={item.to}
+                        end={item.to === "/"}
+                        role="menuitem"
+                        onClick={() => setOpenGroup(null)}
+                        className={({ isActive }) =>
+                          `flex items-center gap-2.5 px-3.5 py-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rust-500 ${
+                            isActive
+                              ? "bg-rust-500/10 text-rust-400 font-medium"
+                              : "text-dark-200 hover:text-dark-50 hover:bg-dark-800"
+                          }`
+                        }
+                      >
+                        <Icon name={item.iconName} className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                        {item.to === "/monitoring" && (firingCount > 0 || incidentCount > 0) && (
+                          <span className="ml-auto flex items-center gap-1">
+                            {firingCount > 0 && (
+                              <span
+                                title={`${firingCount} firing alert${firingCount === 1 ? "" : "s"}`}
+                                className="px-1.5 py-0.5 text-[10px] font-bold bg-danger-500 text-white rounded-full"
+                              >
+                                {badgeCount(firingCount)}
+                              </span>
+                            )}
+                            {incidentCount > 0 && (
+                              <span
+                                title={`${incidentCount} open incident${incidentCount === 1 ? "" : "s"}`}
+                                className="px-1.5 py-0.5 text-[10px] font-bold bg-warn-500 text-dark-900 rounded-full"
+                              >
+                                {badgeCount(incidentCount)}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </NavLink>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </nav>
 
         {/* Right actions */}
-        <div className="flex items-center gap-2 shrink-0 ml-auto md:ml-4">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto md:ml-4">
           {!isDesktop && servers.length > 1 && (
             <select
               aria-label="Select server"
@@ -238,7 +350,12 @@ export function AtlasTopbarChrome() {
             )}
           </Link>
 
-          <LayoutSwitcher variant={isLight ? "light" : "dark"} />
+          <span className="sm:hidden">
+            <LayoutSwitcher variant={isLight ? "light" : "dark"} compact />
+          </span>
+          <span className="hidden sm:inline-flex">
+            <LayoutSwitcher variant={isLight ? "light" : "dark"} />
+          </span>
 
           <button
             type="button"
@@ -297,7 +414,37 @@ export function AtlasMobileDrawer() {
   const branding = useBranding();
   const isDesktop = isDesktopApp();
   const { servers, activeServer, setActiveServerId } = useServer();
+  const location = useLocation();
   const navigate = useNavigate();
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const navRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    setOpenGroup(null);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!openGroup) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpenGroup(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenGroup(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openGroup]);
+
+  const isItemActive = (to: string) =>
+    to === "/"
+      ? location.pathname === "/"
+      : location.pathname === to || location.pathname.startsWith(`${to}/`);
   const drawerRef = useRef<HTMLDivElement>(null);
   const closeDrawer = useCallback(() => setSidebarOpen(false), [setSidebarOpen]);
   useDialogA11y(sidebarOpen, drawerRef, closeDrawer);

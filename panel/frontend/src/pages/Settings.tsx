@@ -1848,7 +1848,14 @@ export default function Settings() {
         <PasskeysCard />
 
         {/* SSH Keys & Auto-Updates — Security tab (lazy-loaded) */}
-        <Suspense fallback={<div className="py-6 text-xs font-mono text-dark-300">Loading security controls...</div>}>
+        <Suspense
+          fallback={
+            <div className="space-y-3 py-4" aria-label="Loading security controls">
+              <div className="h-6 w-44 bg-dark-700/60 rounded animate-pulse" />
+              <div className="h-24 bg-dark-700/60 rounded animate-pulse" />
+            </div>
+          }
+        >
           <SSHKeys />
           <AutoUpdates />
         </Suspense>
@@ -3351,7 +3358,14 @@ export default function Settings() {
           <AgentExposureCard onStatusMessage={setMessage} />
         </div>
         ) : (
-        <Suspense fallback={<div className="py-8 text-center text-xs font-mono text-dark-300">Loading service cards...</div>}>
+        <Suspense
+          fallback={
+            <div className="space-y-4 py-4" aria-label="Loading service cards">
+              <div className="h-20 bg-dark-700/60 rounded animate-pulse" />
+              <div className="h-20 bg-dark-700/60 rounded animate-pulse" />
+            </div>
+          }
+        >
           <SettingsServicesCards
             pdnsApiUrl={pdnsApiUrl}
             setPdnsApiUrl={setPdnsApiUrl}

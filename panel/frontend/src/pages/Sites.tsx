@@ -2093,7 +2093,7 @@ export default function Sites() {
                           <div className="pt-3 border-t border-dark-600 flex items-center justify-between">
                             <div className="flex items-center gap-1">
                               <Link
-                                to={`/files/${site.domain}`}
+                                to={`/sites/${site.id}/files`}
                                 className="p-1.5 rounded text-dark-300 hover:text-dark-100 hover:bg-dark-700 transition-colors"
                                 title="File Manager"
                                 aria-label={`File Manager for ${site.domain}`}
@@ -2294,7 +2294,7 @@ export default function Sites() {
                           <td className="px-4 py-4 text-center whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1">
                               <Link
-                                to={`/files/${site.domain}`}
+                                to={`/sites/${site.id}/files`}
                                 className="p-1.5 rounded hover:bg-dark-700 text-dark-300 hover:text-dark-100 transition-colors"
                                 title="File Manager"
                                 aria-label={`File Manager for ${site.domain}`}

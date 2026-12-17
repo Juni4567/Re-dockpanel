@@ -2,7 +2,9 @@ import { useState, useEffect, lazy, Suspense } from "react";
 import { Link, Navigate, Outlet, useLocation } from "react-router-dom";
 import { LayoutStateProvider, useLayoutState, isLightTheme } from "../context/LayoutStateContext";
 import { useServer } from "../context/ServerContext";
+import { useBranding } from "../context/BrandingContext";
 import { GlobalNotificationBanner } from "../context/NotificationContext";
+import { navGroups } from "../data/navItems";
 import CommandPalette from "./CommandPalette";
 import ServiceReadinessBanner from "./ServiceReadinessBanner";
 import PageErrorBoundary from "./PageErrorBoundary";
@@ -21,11 +23,37 @@ const AtlasMobileDrawer = lazy(() =>
   import("./AtlasLayout").then((m) => ({ default: m.AtlasMobileDrawer }))
 );
 
+function resolveRouteTitle(pathname: string): string {
+  for (const group of navGroups) {
+    for (const item of group.items) {
+      if (item.to === pathname) return item.label;
+    }
+  }
+  if (/^\/sites\/[^/]+\/files$/.test(pathname)) return "Files";
+  if (/^\/sites\/[^/]+\/backups$/.test(pathname)) return "Backups";
+  if (/^\/sites\/[^/]+\/crons$/.test(pathname)) return "Cron Jobs";
+  if (/^\/sites\/[^/]+\/deploy$/.test(pathname)) return "Git & Deploy";
+  if (/^\/sites\/[^/]+$/.test(pathname)) return "Site Details";
+  return "";
+}
+
 function LayoutShellInner({ layout }: { layout: string }) {
   const state = useLayoutState();
   const { activeServerId } = useServer();
+  const branding = useBranding();
   const location = useLocation();
   const isLight = isLightTheme(state.theme);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const panelTitle = branding.hideBranding
+      ? "Control Panel"
+      : branding.panelName && branding.panelName !== "DockPanel"
+        ? branding.panelName
+        : "Re-DockPanel";
+    const pageTitle = resolveRouteTitle(location.pathname);
+    document.title = pageTitle ? `${pageTitle} — ${panelTitle}` : panelTitle;
+  }, [location.pathname, branding.panelName, branding.hideBranding]);
 
   const [showHeader, setShowHeader] = useState(
     () => localStorage.getItem("dp-show-header") === "true"

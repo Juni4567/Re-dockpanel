@@ -3,6 +3,7 @@ import { useNavigate, Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { useBranding } from "../context/BrandingContext";
+import AuthBrandHeader from "../components/AuthBrandHeader";
 import { FieldHelp } from "../components/FieldHelp";
 
 export default function Setup() {
@@ -71,20 +72,10 @@ export default function Setup() {
   return (
     <main className="min-h-screen flex items-center justify-center bg-dark-950 px-4">
       <div className="w-full max-w-sm">
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-14 h-14 bg-rust-500 rounded-xl mb-4">
-            <svg className="w-8 h-8 text-white" viewBox="0 0 32 32" fill="currentColor">
-              <rect x="4" y="4" width="10" height="10" rx="2" opacity="0.9" />
-              <rect x="18" y="4" width="10" height="10" rx="2" opacity="0.7" />
-              <rect x="4" y="18" width="10" height="10" rx="2" opacity="0.7" />
-              <rect x="18" y="18" width="10" height="10" rx="2" opacity="0.5" />
-            </svg>
-          </div>
-          {!branding.hideBranding && (
-            <h1 className="text-base font-bold text-rust-400 uppercase font-mono tracking-widest">{brandTitle}</h1>
-          )}
-          <p className="text-dark-200 text-sm mt-1">Set up your {branding.hideBranding ? "panel" : brandTitle} administrator</p>
-        </div>
+        <AuthBrandHeader
+          title={brandTitle}
+          subtitle={`Set up your ${branding.hideBranding ? "panel" : brandTitle} administrator`}
+        />
 
         <form onSubmit={handleSubmit} className="bg-dark-800 rounded-lg border border-dark-600 p-6 space-y-4">
           {error && (

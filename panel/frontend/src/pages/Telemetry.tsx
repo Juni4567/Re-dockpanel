@@ -5,6 +5,7 @@ import { api } from "../api";
 import { formatDate, safeHttpsUrl as safeHttpUrl } from "../utils/format";
 import { useVisibilityInterval } from "../hooks/useVisibilityInterval";
 import Modal from "../components/Modal";
+import ConfirmDialog from "../components/ConfirmDialog";
 
 interface TelemetryEvent {
   id: string;
@@ -191,7 +192,26 @@ function FieldDiffTable({ fields }: { fields: FieldDiff[] }) {
               <td className="px-2 py-1 font-mono text-dark-300">
                 {f.field}
                 {f.sensitive && (
-                  <span className="text-dark-400 ml-1" title="secret — compared by presence only">🔒</span>
+                  <span
+                    className="inline-flex items-center align-middle ml-1.5"
+                    title="secret — compared by presence only"
+                  >
+                    <svg
+                      className="w-3.5 h-3.5 text-dark-400"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                      role="img"
+                      aria-label="Sensitive value"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"
+                      />
+                    </svg>
+                  </span>
                 )}
               </td>
               <td className="px-2 py-1 text-dark-400 break-all">{fmtDriftVal(f.reference)}</td>
@@ -867,17 +887,20 @@ export default function Telemetry() {
             </button>
           </div>
 
-          {/* Confirm clear bar */}
+          {/* Confirm clear dialog */}
           {pendingClear !== null && (
-            <div className="border border-danger-500/30 bg-danger-500/5 rounded-lg px-4 py-3 mb-4 flex items-center justify-between">
-              <span className="text-xs text-danger-400 font-mono">
-                {pendingClear === "all" ? "Clear ALL telemetry events?" : `Clear events older than ${pendingClear} days?`}
-              </span>
-              <div className="flex items-center gap-2 shrink-0 ml-4">
-                <button onClick={executeClear} className="px-3 py-1.5 bg-danger-500 text-white text-xs font-bold uppercase tracking-wider hover:bg-danger-600 transition-colors">Confirm</button>
-                <button onClick={() => setPendingClear(null)} className="px-3 py-1.5 bg-dark-600 text-dark-200 text-xs font-bold uppercase tracking-wider hover:bg-dark-500 transition-colors">Cancel</button>
-              </div>
-            </div>
+            <ConfirmDialog
+              title={pendingClear === "all" ? "Clear All Telemetry Events" : "Clear Old Telemetry Events"}
+              label={
+                pendingClear === "all"
+                  ? "Clear ALL telemetry events? This cannot be undone."
+                  : `Clear telemetry events older than ${pendingClear} days?`
+              }
+              confirmLabel={pendingClear === "all" ? "Clear All" : "Clear Events"}
+              tone="danger"
+              onConfirm={executeClear}
+              onCancel={() => setPendingClear(null)}
+            />
           )}
 
           {/* Events table */}

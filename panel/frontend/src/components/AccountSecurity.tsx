@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { api, ApiError } from "../api";
+import ConfirmDialog from "./ConfirmDialog";
 
 /**
  * The self-service half of an account: the things a person changes about
@@ -76,23 +77,6 @@ function Banner({ msg }: { msg: Msg }) {
   return (
     <div className={`px-3 py-2 rounded text-xs ${msg.type === "success" ? "bg-rust-500/10 text-rust-400" : "bg-danger-500/10 text-danger-400"}`}>
       {msg.text}
-    </div>
-  );
-}
-
-/** The inline confirm bar from `Settings.tsx`, scoped to one card. */
-function Confirm({ label, onConfirm, onCancel }: { label: string; onConfirm: () => void; onCancel: () => void }) {
-  return (
-    <div className="px-4 py-3 rounded-lg border border-danger-500/30 bg-danger-500/5 flex items-center justify-between">
-      <span className="text-xs font-mono text-danger-400">{label}</span>
-      <div className="flex items-center gap-2 shrink-0 ml-4">
-        <button onClick={onConfirm} className="px-3 py-1.5 bg-danger-500 text-white text-xs font-bold uppercase tracking-wider hover:bg-danger-600 transition-colors">
-          Confirm
-        </button>
-        <button onClick={onCancel} className="px-3 py-1.5 bg-dark-600 text-dark-200 text-xs font-bold uppercase tracking-wider hover:bg-dark-500 transition-colors">
-          Cancel
-        </button>
-      </div>
     </div>
   );
 }
@@ -436,8 +420,11 @@ export function PasskeysCard() {
                     </div>
                   </div>
                   {confirmRemove === pk.id && (
-                    <Confirm
+                    <ConfirmDialog
+                      title="Remove Passkey"
                       label={`Remove passkey "${pk.name}"?`}
+                      confirmLabel="Remove"
+                      tone="danger"
                       onConfirm={async () => {
                         setConfirmRemove(null);
                         try {
@@ -664,25 +651,28 @@ export function SessionsCard() {
 
   return (
     <Card title="Sessions" hint="Devices currently signed in to your account">
-      {(msg.text || pending) && (
-        <div className="px-5 pt-4 space-y-3">
+      {msg.text && (
+        <div className="px-5 pt-4">
           <Banner msg={msg} />
-          {pending && (
-            <Confirm
-              label={`Revoke the session from ${pending.ip_address || "unknown"}?`}
-              onCancel={() => setPending(null)}
-              onConfirm={async () => {
-                const s = pending;
-                setPending(null);
-                try {
-                  await api.delete(`/auth/sessions/${s.id}`);
-                  setSessions(prev => prev.filter(x => x.id !== s.id));
-                  setMsg({ text: "Session revoked", type: "success" });
-                } catch (e) { setMsg({ text: errText(e, "Action failed"), type: "error" }); }
-              }}
-            />
-          )}
         </div>
+      )}
+      {pending && (
+        <ConfirmDialog
+          title="Revoke Session"
+          label={`Revoke the session from ${pending.ip_address || "unknown"}?`}
+          confirmLabel="Revoke Session"
+          tone="danger"
+          onCancel={() => setPending(null)}
+          onConfirm={async () => {
+            const s = pending;
+            setPending(null);
+            try {
+              await api.delete(`/auth/sessions/${s.id}`);
+              setSessions(prev => prev.filter(x => x.id !== s.id));
+              setMsg({ text: "Session revoked", type: "success" });
+            } catch (e) { setMsg({ text: errText(e, "Action failed"), type: "error" }); }
+          }}
+        />
       )}
       <div className="divide-y divide-dark-600">
         {sessions.length === 0 && (
@@ -743,25 +733,28 @@ export function ApiKeysCard() {
         </button>
       }
     >
-      {(msg.text || pending) && (
-        <div className="px-5 pt-4 space-y-3">
+      {msg.text && (
+        <div className="px-5 pt-4">
           <Banner msg={msg} />
-          {pending && (
-            <Confirm
-              label="Revoke this API key?"
-              onCancel={() => setPending(null)}
-              onConfirm={async () => {
-                const k = pending;
-                setPending(null);
-                try {
-                  await api.delete(`/api-keys/${k.id}`);
-                  setKeys(prev => prev.filter(x => x.id !== k.id));
-                  setMsg({ text: "API key revoked", type: "success" });
-                } catch (e) { setMsg({ text: errText(e, "Action failed"), type: "error" }); }
-              }}
-            />
-          )}
         </div>
+      )}
+      {pending && (
+        <ConfirmDialog
+          title="Revoke API Key"
+          label="Revoke this API key?"
+          confirmLabel="Revoke Key"
+          tone="danger"
+          onCancel={() => setPending(null)}
+          onConfirm={async () => {
+            const k = pending;
+            setPending(null);
+            try {
+              await api.delete(`/api-keys/${k.id}`);
+              setKeys(prev => prev.filter(x => x.id !== k.id));
+              setMsg({ text: "API key revoked", type: "success" });
+            } catch (e) { setMsg({ text: errText(e, "Action failed"), type: "error" }); }
+          }}
+        />
       )}
       {showNew && (
         <div className="px-5 py-3 border-b border-dark-600 flex gap-2">

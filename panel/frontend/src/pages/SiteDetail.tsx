@@ -1207,7 +1207,14 @@ export default function SiteDetail() {
       )}
 
       {activeSiteTab === "wordpress" ? (
-        <Suspense fallback={<div className="py-12 text-center text-xs font-mono text-dark-300">Loading WordPress Manager...</div>}>
+        <Suspense
+          fallback={
+            <div className="space-y-4 py-4" aria-label="Loading WordPress Manager">
+              <div className="h-24 bg-dark-700/60 rounded animate-pulse" />
+              <div className="h-40 bg-dark-700/60 rounded animate-pulse" />
+            </div>
+          }
+        >
           <WordPressPanel siteId={id} embedded initialSite={site} />
         </Suspense>
       ) : (
@@ -1292,7 +1299,7 @@ export default function SiteDetail() {
         {/* Left Column (7/12): Stack & Runtime + SSL/HTTPS */}
         <div className="xl:col-span-7 space-y-5">
           {/* Stack & Runtime Card */}
-          <div className="bg-dark-800/80 rounded-xl border border-dark-600/80 overflow-hidden">
+          <div className="bg-dark-800/80 rounded-lg border border-dark-600/80 overflow-hidden">
             <div className="px-5 py-3.5 border-b border-dark-700 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <h2 className="text-xs font-semibold text-dark-200 uppercase font-mono tracking-wider">
@@ -1535,7 +1542,7 @@ export default function SiteDetail() {
           </div>
 
           {/* SSL / HTTPS Card */}
-          <div className="bg-dark-800/80 rounded-xl border border-dark-600/80 overflow-hidden">
+          <div className="bg-dark-800/80 rounded-lg border border-dark-600/80 overflow-hidden">
             <div className="px-5 py-3.5 border-b border-dark-700 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 className="text-xs font-semibold text-dark-200 uppercase font-mono tracking-wider">
@@ -1849,14 +1856,14 @@ export default function SiteDetail() {
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <Link
           to={`/sites/${id}/files`}
-          className="bg-dark-800/80 rounded-xl border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group"
+          className="bg-dark-800/80 rounded-lg border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group"
         >
           <p className="text-xs font-semibold text-dark-50 group-hover:text-rust-300">File Manager</p>
           <p className="text-[11px] text-dark-400 mt-0.5">Browse &amp; edit code</p>
         </Link>
         <Link
           to={`/sites/${id}/backups`}
-          className="bg-dark-800/80 rounded-xl border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group"
+          className="bg-dark-800/80 rounded-lg border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group"
         >
           <p className="text-xs font-semibold text-dark-50 group-hover:text-rust-300">Backups</p>
           <p className="text-[11px] text-dark-400 mt-0.5">Snapshots &amp; restore</p>
@@ -1864,7 +1871,7 @@ export default function SiteDetail() {
         <button
           type="button"
           onClick={() => selectSiteTab("config")}
-          className="bg-dark-800/80 rounded-xl border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group text-left"
+          className="bg-dark-800/80 rounded-lg border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group text-left"
         >
           <p className="text-xs font-semibold text-dark-50 group-hover:text-rust-300">Config &amp; Env</p>
           <p className="text-[11px] text-dark-400 mt-0.5">Limits, PHP exts, .env</p>
@@ -1872,14 +1879,14 @@ export default function SiteDetail() {
         <button
           type="button"
           onClick={() => selectSiteTab("logs")}
-          className="bg-dark-800/80 rounded-xl border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group text-left"
+          className="bg-dark-800/80 rounded-lg border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group text-left"
         >
           <p className="text-xs font-semibold text-dark-50 group-hover:text-rust-300">Logs &amp; Errors</p>
           <p className="text-[11px] text-dark-400 mt-0.5">Live PHP &amp; access tail</p>
         </button>
         <Link
           to={`/sites/${id}/deploy`}
-          className="bg-dark-800/80 rounded-xl border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group"
+          className="bg-dark-800/80 rounded-lg border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group"
         >
           <p className="text-xs font-semibold text-dark-50 group-hover:text-rust-300">{desktop ? "Git Repository" : "Git & Deploy"}</p>
           <p className="text-[11px] text-dark-400 mt-0.5">{desktop ? "Branch & sync" : "Webhooks & releases"}</p>
@@ -1889,7 +1896,7 @@ export default function SiteDetail() {
             <button
               type="button"
               onClick={() => selectSiteTab("wordpress")}
-              className="bg-dark-800/80 rounded-xl border border-accent-500/30 p-3.5 hover:border-accent-400 hover:bg-dark-800 transition-all group text-left"
+              className="bg-dark-800/80 rounded-lg border border-accent-500/30 p-3.5 hover:border-accent-400 hover:bg-dark-800 transition-all group text-left"
             >
               <p className="text-xs font-semibold text-accent-300">WordPress</p>
               <p className="text-[11px] text-dark-400 mt-0.5">SSO, plugins &amp; tools</p>
@@ -1898,7 +1905,7 @@ export default function SiteDetail() {
             <button
               type="button"
               onClick={() => setShowInstallWpModal(true)}
-              className="bg-dark-800/80 rounded-xl border border-dashed border-dark-600 p-3.5 hover:border-accent-400 transition-all group text-left"
+              className="bg-dark-800/80 rounded-lg border border-dashed border-dark-600 p-3.5 hover:border-accent-400 transition-all group text-left"
             >
               <p className="text-xs font-semibold text-dark-100">Install WordPress</p>
               <p className="text-[11px] text-accent-400 mt-0.5">1-Click Setup</p>
@@ -1907,7 +1914,7 @@ export default function SiteDetail() {
         ) : !desktop ? (
           <Link
             to={`/terminal?site=${id}`}
-            className="bg-dark-800/80 rounded-xl border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group"
+            className="bg-dark-800/80 rounded-lg border border-dark-700 p-3.5 hover:border-rust-500/40 hover:bg-dark-800 transition-all group"
           >
             <p className="text-xs font-semibold text-dark-50 group-hover:text-rust-300">Terminal</p>
             <p className="text-[11px] text-dark-400 mt-0.5">Shell access</p>
@@ -2879,23 +2886,16 @@ export default function SiteDetail() {
                   </div>
                 </div>
 
-                {/* Inline staging confirmation bar */}
-                {pendingConfirm && (
-                  <div className={`px-4 py-3 rounded-lg border flex items-center justify-between ${
-                    pendingConfirm.type === "staging_delete" ? "border-danger-500/30 bg-danger-500/5" : "border-warn-500/30 bg-warn-500/5"
-                  }`}>
-                    <span className={`text-xs font-mono ${pendingConfirm.type === "staging_delete" ? "text-danger-400" : "text-warn-400"}`}>
-                      {pendingConfirm.label}
-                    </span>
-                    <div className="flex items-center gap-2 shrink-0 ml-4">
-                      <button onClick={executeConfirm} className="px-3 py-1.5 bg-danger-500 text-white text-xs font-bold uppercase tracking-wider hover:bg-danger-600 transition-colors">
-                        Confirm
-                      </button>
-                      <button onClick={() => setPendingConfirm(null)} className="px-3 py-1.5 bg-dark-600 text-dark-200 text-xs font-bold uppercase tracking-wider hover:bg-dark-500 transition-colors">
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
+                {/* Staging confirmation dialog */}
+                {pendingConfirm && (pendingConfirm.type === "staging_push" || pendingConfirm.type === "staging_delete") && (
+                  <ConfirmDialog
+                    title={pendingConfirm.type === "staging_delete" ? "Delete Staging Environment" : "Push Staging to Production"}
+                    label={pendingConfirm.label}
+                    confirmLabel={pendingConfirm.type === "staging_delete" ? "Delete Staging" : "Push to Prod"}
+                    tone={pendingConfirm.type === "staging_delete" ? "danger" : "warn"}
+                    onConfirm={executeConfirm}
+                    onCancel={() => setPendingConfirm(null)}
+                  />
                 )}
 
                 {/* Staging actions */}
@@ -2962,17 +2962,14 @@ export default function SiteDetail() {
                   and writes that SAME live database; it is not isolated.
                 </p>
                 {pendingConfirm && pendingConfirm.type === "staging_create_db_ack" && (
-                  <div className="px-4 py-3 rounded-lg border border-warn-500/30 bg-warn-500/5 flex items-center justify-between">
-                    <span className="text-xs font-mono text-warn-400">{pendingConfirm.label}</span>
-                    <div className="flex items-center gap-2 shrink-0 ml-4">
-                      <button onClick={executeConfirm} className="px-3 py-1.5 bg-warn-500/15 text-warn-400 border border-warn-500/40 text-xs font-bold uppercase tracking-wider hover:bg-warn-500/25 transition-colors">
-                        Continue Anyway
-                      </button>
-                      <button onClick={() => setPendingConfirm(null)} className="px-3 py-1.5 bg-dark-600 text-dark-200 text-xs font-bold uppercase tracking-wider hover:bg-dark-500 transition-colors">
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
+                  <ConfirmDialog
+                    title="Shared Database Warning"
+                    label={pendingConfirm.label}
+                    confirmLabel="Continue Anyway"
+                    tone="warn"
+                    onConfirm={executeConfirm}
+                    onCancel={() => setPendingConfirm(null)}
+                  />
                 )}
                 {showStagingForm ? (
                   <div className="flex items-end gap-3">
@@ -3448,13 +3445,23 @@ export default function SiteDetail() {
                   </button>
                 </div>
               </div>
-              <pre ref={logPreRef} data-surface="terminal" className="p-4 text-[11px] font-mono text-dark-200 bg-dark-950 max-h-80 overflow-y-auto overflow-x-auto whitespace-pre-wrap">
-                {(() => {
-                  const content = logType === "access" ? accessLogs : logType === "error" ? errorLogs : phpErrors;
-                  if (!content && logsLoading) return "Loading logs...";
-                  return content || "No logs available";
-                })()}
-              </pre>
+              {(() => {
+                const content = logType === "access" ? accessLogs : logType === "error" ? errorLogs : phpErrors;
+                if (!content && logsLoading) {
+                  return (
+                    <div className="p-4 space-y-2 bg-dark-950" aria-label="Loading logs">
+                      {[1, 2, 3, 4].map((i) => (
+                        <div key={i} className="h-3.5 bg-dark-700/60 rounded animate-pulse" />
+                      ))}
+                    </div>
+                  );
+                }
+                return (
+                  <pre ref={logPreRef} data-surface="terminal" className="p-4 text-[11px] font-mono text-dark-200 bg-dark-950 max-h-80 overflow-y-auto overflow-x-auto whitespace-pre-wrap">
+                    {content || "No logs available"}
+                  </pre>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -3619,7 +3626,14 @@ export default function SiteDetail() {
 
       {activeSiteTab === "config" && desktop && (site.runtime === "php" || site.runtime === "static" || isWordPress) && (
         <div className="bg-dark-800 rounded-lg border border-dark-500 p-5 mt-6">
-          <Suspense fallback={<div className="py-4 text-xs font-mono text-dark-300">Loading database import panel...</div>}>
+          <Suspense
+            fallback={
+              <div className="space-y-3 py-2" aria-label="Loading database import panel">
+                <div className="h-5 w-44 bg-dark-700/60 rounded animate-pulse" />
+                <div className="h-14 bg-dark-700/60 rounded animate-pulse" />
+              </div>
+            }
+          >
             <DatabaseImportPanel
               siteId={id!}
               domain={site.domain}

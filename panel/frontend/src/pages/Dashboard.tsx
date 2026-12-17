@@ -95,7 +95,14 @@ function useCountUp(target: number, duration = 800): number {
   useEffect(() => {
     const start = prev.current;
     const diff = target - start;
-    if (Math.abs(diff) < 0.5) { setValue(target); prev.current = target; return; }
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (prefersReducedMotion || Math.abs(diff) < 0.5) {
+      setValue(target);
+      prev.current = target;
+      return;
+    }
     const steps = Math.max(Math.floor(duration / 16), 1);
     let step = 0;
     const timer = setInterval(() => {
@@ -1114,37 +1121,35 @@ export default function Dashboard() {
         />
       )}
 
-      {/* Action confirmation bar for non-lethal service restarts */}
+      {/* Action confirmation dialog for non-lethal service restarts */}
       {confirmAction && confirmAction !== "reboot" && (
-        <div className="rounded-lg border px-4 py-3 mb-4 flex items-center justify-between border-warn-500/30 bg-warn-500/5">
-          <span className="text-xs font-mono text-warn-400">
-            {confirmAction === "nginx" ? "Restart Nginx? This will briefly interrupt web traffic." :
-             "Restart PHP-FPM? Active requests may be interrupted."}
-          </span>
-          <div className="flex items-center gap-2 shrink-0 ml-4">
-            <button onClick={async () => {
-              const action = confirmAction;
-              setConfirmAction(null);
-              try {
-                await api.post("/agent/diagnostics/fix", {
-                  fix_id: action === "nginx" ? "restart-service:nginx" : "restart-service:php-fpm",
-                });
-                setActionMessage({ text: action === "nginx" ? "Nginx restarted" : "PHP-FPM restarted", type: "success" });
-                setTimeout(() => setActionMessage(null), 3000);
-              } catch (err) {
-                const what = `restart ${action === "nginx" ? "Nginx" : "PHP-FPM"}`;
-                const why = err instanceof Error ? err.message : "";
-                setActionMessage({ text: why ? `Could not ${what}: ${why}` : `Could not ${what}`, type: "error" });
-                setTimeout(() => setActionMessage(null), 10000);
-              }
-            }} className="px-3 py-1.5 bg-danger-500 text-white text-xs font-bold uppercase tracking-wider hover:bg-danger-600 transition-colors">
-              Confirm
-            </button>
-            <button onClick={() => setConfirmAction(null)} className="px-3 py-1.5 bg-dark-600 text-dark-200 text-xs font-bold uppercase tracking-wider hover:bg-dark-500 transition-colors">
-              Cancel
-            </button>
-          </div>
-        </div>
+        <ConfirmDialog
+          title={confirmAction === "nginx" ? "Restart Nginx" : "Restart PHP-FPM"}
+          label={
+            confirmAction === "nginx"
+              ? "Restart Nginx? This will briefly interrupt web traffic."
+              : "Restart PHP-FPM? Active requests may be interrupted."
+          }
+          confirmLabel={confirmAction === "nginx" ? "Restart Nginx" : "Restart PHP-FPM"}
+          tone="warn"
+          onConfirm={async () => {
+            const action = confirmAction;
+            setConfirmAction(null);
+            try {
+              await api.post("/agent/diagnostics/fix", {
+                fix_id: action === "nginx" ? "restart-service:nginx" : "restart-service:php-fpm",
+              });
+              setActionMessage({ text: action === "nginx" ? "Nginx restarted" : "PHP-FPM restarted", type: "success" });
+              setTimeout(() => setActionMessage(null), 3000);
+            } catch (err) {
+              const what = `restart ${action === "nginx" ? "Nginx" : "PHP-FPM"}`;
+              const why = err instanceof Error ? err.message : "";
+              setActionMessage({ text: why ? `Could not ${what}: ${why}` : `Could not ${what}`, type: "error" });
+              setTimeout(() => setActionMessage(null), 10000);
+            }
+          }}
+          onCancel={() => setConfirmAction(null)}
+        />
       )}
 
       {/* Feature #4: Action message toast */}
@@ -1545,7 +1550,7 @@ export default function Dashboard() {
                 this cell asserted "up to date" about a machine it had not asked
                 about. An unhidden blank is honest; an unhidden zero is a claim. */}
             {isAdmin && !desktop && (
-              <Link to="/updates" className={`px-4 py-3 flex flex-col card-interactive ${
+              <Link to="/system" className={`px-4 py-3 flex flex-col card-interactive ${
                 updateCount > 0 ? "bg-warn-500/5" : "bg-dark-800"
               }`}>
                 <span className="text-[10px] text-dark-300 uppercase tracking-widest mb-1">Updates</span>
@@ -1603,7 +1608,7 @@ export default function Dashboard() {
                 <p className="text-sm text-warn-400 font-bold">Reboot Required</p>
                 <p className="text-xs text-dark-300 mt-1">Recent package updates (such as a new kernel version) require a reboot to be fully applied.</p>
               </div>
-              <Link to="/updates" className="px-4 py-2 bg-warn-500 text-dark-900 text-xs font-bold uppercase tracking-wider hover:bg-warn-400 transition-colors shrink-0">
+              <Link to="/system" className="px-4 py-2 bg-warn-500 text-dark-900 text-xs font-bold uppercase tracking-wider hover:bg-warn-400 transition-colors shrink-0">
                 View Updates
               </Link>
             </div>

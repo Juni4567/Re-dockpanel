@@ -39,6 +39,34 @@ interface LiveCache {
 }
 
 const LIVE_CACHE_TTL_MS = 30_000;
+const RECENT_COMMANDS_KEY = "dp-cmd-recent";
+const MAX_RECENT_COMMANDS = 5;
+
+function readRecentCommandIds(): string[] {
+  if (typeof window === "undefined" || typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(RECENT_COMMANDS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string").slice(0, MAX_RECENT_COMMANDS)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentCommandId(id: string): string[] {
+  const next = [id, ...readRecentCommandIds().filter((x) => x !== id)].slice(0, MAX_RECENT_COMMANDS);
+  if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota/privacy-mode errors
+    }
+  }
+  return next;
+}
 
 interface Command {
   id: string;
@@ -69,6 +97,7 @@ export default function CommandPalette() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [liveSites, setLiveSites] = useState<LiveSiteItem[]>([]);
   const [liveDatabases, setLiveDatabases] = useState<LiveDbItem[]>([]);
+  const [recentIds, setRecentIds] = useState<string[]>(readRecentCommandIds);
   const cacheRef = useRef<LiveCache | null>(null);
   const lastServerIdRef = useRef<string | null | undefined>(undefined);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -91,6 +120,7 @@ export default function CommandPalette() {
   }, []);
 
   const executeCommand = useCallback((cmd: Command) => {
+    setRecentIds(recordRecentCommandId(cmd.id));
     if (cmd.action) {
       cmd.action();
       setOpen(false);
@@ -304,7 +334,31 @@ export default function CommandPalette() {
       keywords: `layout: ${l.name} navigation chrome ${l.id} ${l.description}`,
     }));
 
-    return [...commands, ...siteCommands, ...dbCommands, ...quickActions, ...themeCommands, ...layoutCommands];
+    const subTabIcon = "M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5";
+    const subTabCommands: Command[] = [
+      { id: "subtab-system-health", label: desktop ? "System → Host Health" : "System → Health", icon: subTabIcon, path: "/system?tab=health", category: "Sub-tabs", keywords: "cpu memory disk uptime gpu health host" },
+      { id: "subtab-system-updates", label: desktop ? "System → Components & Updates" : "System → Updates", icon: subTabIcon, path: "/system?tab=updates", category: "Sub-tabs", keywords: "updates modules components services packages" },
+      { id: "subtab-settings-general", label: "Settings → Appearance & General", icon: subTabIcon, path: "/settings?tab=general", category: "Sub-tabs", keywords: "appearance theme layout branding panel name domain" },
+      { id: "subtab-settings-services", label: "Settings → PHP & Services", icon: subTabIcon, path: "/settings?tab=services", category: "Sub-tabs", keywords: "php services powerdns traefik nginx mariadb workers" },
+      ...(!desktop
+        ? [
+            { id: "subtab-settings-email", label: "Settings → Email (SMTP)", icon: subTabIcon, path: "/settings?tab=email", category: "Sub-tabs", keywords: "smtp email mail server" },
+            { id: "subtab-settings-channels", label: "Settings → Alert Channels", icon: subTabIcon, path: "/settings?tab=channels", category: "Sub-tabs", keywords: "slack discord pagerduty alert webhook templates" },
+            { id: "subtab-settings-account", label: "Settings → Account", icon: subTabIcon, path: "/settings?tab=account", category: "Sub-tabs", keywords: "2fa passkeys password sessions api keys" },
+          ]
+        : []),
+      { id: "subtab-security-firewall", label: "Security → Firewall & Overview", icon: subTabIcon, path: "/security?tab=overview", category: "Sub-tabs", keywords: "firewall ufw rules fail2ban ssh overview" },
+      { id: "subtab-security-scans", label: "Security → Scan History", icon: subTabIcon, path: "/security?tab=scans", category: "Sub-tabs", keywords: "vulnerability scan cve posture" },
+      { id: "subtab-security-diagnostics", label: "Security → Diagnostics", icon: subTabIcon, path: "/security?tab=diagnostics", category: "Sub-tabs", keywords: "diagnostics health check autofix" },
+      { id: "subtab-security-audit", label: "Security → Login Audit", icon: subTabIcon, path: "/security?tab=audit", category: "Sub-tabs", keywords: "login audit ssh history" },
+      { id: "subtab-security-lockdown", label: "Security → Lockdown", icon: subTabIcon, path: "/security?tab=lockdown", category: "Sub-tabs", keywords: "lockdown hardening panic" },
+      { id: "subtab-monitoring-alerts", label: "Monitoring → Alerts", icon: subTabIcon, path: "/monitoring?tab=alerts", category: "Sub-tabs", keywords: "firing alerts rules" },
+      { id: "subtab-monitoring-certs", label: "Monitoring → Certificates", icon: subTabIcon, path: "/monitoring?tab=certificates", category: "Sub-tabs", keywords: "ssl tls certificates expiry" },
+      { id: "subtab-logs-system", label: "Logs → System Logs", icon: subTabIcon, path: "/logs?tab=system", category: "Sub-tabs", keywords: "journald syslog nginx logs" },
+      { id: "subtab-logs-audit", label: "Logs → Audit Log", icon: subTabIcon, path: "/logs?tab=audit", category: "Sub-tabs", keywords: "activity audit trail events" },
+    ];
+
+    return [...commands, ...subTabCommands, ...siteCommands, ...dbCommands, ...quickActions, ...themeCommands, ...layoutCommands];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveSites, liveDatabases, desktop, user?.role, theme, layout, setTheme, setLayout]);
 
@@ -317,17 +371,48 @@ export default function CommandPalette() {
     [allCommands, user?.role],
   );
 
-  const filtered = query
-    ? allowed.filter((c) => {
-        const q = query.toLowerCase();
-        return (
-          c.label.toLowerCase().includes(q) ||
-          c.category.toLowerCase().includes(q) ||
-          (c.keywords && c.keywords.toLowerCase().includes(q)) ||
-          (c.description && c.description.toLowerCase().includes(q))
-        );
-      })
-    : allowed;
+  const filtered = useMemo(() => {
+    if (!query) return allowed;
+    const q = query.toLowerCase();
+    return allowed.filter((c) => (
+      c.label.toLowerCase().includes(q) ||
+      c.category.toLowerCase().includes(q) ||
+      (c.keywords && c.keywords.toLowerCase().includes(q)) ||
+      (c.description && c.description.toLowerCase().includes(q))
+    ));
+  }, [allowed, query]);
+
+  const sections = useMemo(() => {
+    const out: Array<{ category: string; items: Array<{ renderKey: string; cmd: Command }> }> = [];
+    if (!query && recentIds.length > 0) {
+      const recentItems = recentIds
+        .map((id) => allowed.find((c) => c.id === id))
+        .filter((c): c is Command => Boolean(c))
+        .map((cmd) => ({ renderKey: `recent-${cmd.id}`, cmd }));
+      if (recentItems.length > 0) {
+        out.push({ category: "Recent", items: recentItems });
+      }
+    }
+    const grouped = filtered.reduce<Record<string, Command[]>>((acc, cmd) => {
+      (acc[cmd.category] ??= []).push(cmd);
+      return acc;
+    }, {});
+    for (const [category, items] of Object.entries(grouped)) {
+      out.push({
+        category,
+        items: items.map((cmd) => ({ renderKey: cmd.id, cmd })),
+      });
+    }
+    return out;
+  }, [allowed, filtered, query, recentIds]);
+
+  const renderedOptions = useMemo(
+    () => sections.flatMap((section) => section.items),
+    [sections],
+  );
+  const activeItemId = renderedOptions[selectedIndex]
+    ? `cmd-opt-${renderedOptions[selectedIndex].renderKey}`
+    : undefined;
 
   // Reset selected index when results change
   useEffect(() => {
@@ -364,22 +449,16 @@ export default function CommandPalette() {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSelectedIndex((i) => Math.max(0, Math.min(i + 1, filtered.length - 1)));
+      setSelectedIndex((i) => Math.max(0, Math.min(i + 1, renderedOptions.length - 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelectedIndex((i) => Math.max(i - 1, 0));
-    } else if (e.key === "Enter" && filtered[selectedIndex]) {
-      executeCommand(filtered[selectedIndex]);
+    } else if (e.key === "Enter" && renderedOptions[selectedIndex]) {
+      executeCommand(renderedOptions[selectedIndex].cmd);
     }
   };
 
   if (!open) return null;
-
-  // Group by category
-  const grouped = filtered.reduce<Record<string, Command[]>>((acc, cmd) => {
-    (acc[cmd.category] ??= []).push(cmd);
-    return acc;
-  }, {});
 
   let globalIdx = -1;
 
@@ -415,7 +494,7 @@ export default function CommandPalette() {
             role="combobox"
             aria-expanded={true}
             aria-controls="command-palette-listbox"
-            aria-activedescendant={filtered[selectedIndex] ? `cmd-opt-${filtered[selectedIndex].id}` : undefined}
+            aria-activedescendant={activeItemId}
             className="w-full py-3.5 bg-transparent text-sm text-dark-50 placeholder-dark-300 outline-none ring-0 focus:outline-none focus:ring-0"
           />
           <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] text-dark-300 border border-dark-500 rounded bg-dark-700/50 shrink-0">
@@ -431,23 +510,23 @@ export default function CommandPalette() {
           ref={listRef}
           className="max-h-80 overflow-y-auto py-2"
         >
-          {filtered.length === 0 ? (
+          {renderedOptions.length === 0 ? (
             <div className="px-4 py-8 text-center text-sm text-dark-300">
               No results for &ldquo;{query}&rdquo;
             </div>
           ) : (
-            Object.entries(grouped).map(([category, cmds]) => (
-              <div key={category}>
+            sections.map((section) => (
+              <div key={section.category}>
                 <div className="px-4 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-dark-300">
-                  {category}
+                  {section.category}
                 </div>
-                {cmds.map((cmd) => {
+                {section.items.map(({ renderKey, cmd }) => {
                   globalIdx++;
                   const idx = globalIdx;
                   return (
                     <button
-                      key={cmd.id}
-                      id={`cmd-opt-${cmd.id}`}
+                      key={renderKey}
+                      id={`cmd-opt-${renderKey}`}
                       role="option"
                       aria-selected={selectedIndex === idx}
                       onClick={() => executeCommand(cmd)}

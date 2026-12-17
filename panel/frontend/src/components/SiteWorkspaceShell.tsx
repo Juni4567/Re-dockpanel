@@ -106,7 +106,7 @@ export default function SiteWorkspaceShell({
       : STATUS_BADGE[statusText] || "bg-dark-700 text-dark-200 border-dark-600";
 
   return (
-    <div className={`px-5 py-5 lg:px-7 lg:py-6 ${className}`}>
+    <div className={`p-6 lg:p-8 ${className}`}>
       <Breadcrumbs
         className="mb-3"
         items={[

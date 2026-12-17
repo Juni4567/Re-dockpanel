@@ -282,4 +282,26 @@ describe("layout & header consistency", () => {
       expect(call).toContain("noopener,noreferrer");
     }
   });
+
+  it("uses AuthBrandHeader across auth pages, honors prefers-reduced-motion in Dashboard useCountUp, and links directly to /sites/:id/files in Sites", () => {
+    for (const file of [
+      "../pages/Login.tsx",
+      "../pages/Setup.tsx",
+      "../pages/Register.tsx",
+      "../pages/ForgotPassword.tsx",
+      "../pages/VerifyEmail.tsx",
+    ]) {
+      const src = readSource(file);
+      expect(src, `${file} should import AuthBrandHeader`).toContain("AuthBrandHeader");
+      expect(src, `${file} should render <AuthBrandHeader`).toMatch(/<AuthBrandHeader\b/);
+    }
+
+    const dashSrc = readSource("../pages/Dashboard.tsx");
+    expect(dashSrc).toMatch(/useCountUp[\s\S]*prefers-reduced-motion/);
+    expect(dashSrc).not.toContain('to="/updates"');
+
+    const sitesSrc = readSource("../pages/Sites.tsx");
+    expect(sitesSrc).not.toContain("/files/${site.domain}");
+    expect(sitesSrc).toContain("/sites/${site.id}/files");
+  });
 });

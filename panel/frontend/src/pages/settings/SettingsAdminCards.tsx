@@ -1249,19 +1249,26 @@ export function PrometheusSettings({ setMessage }: { setMessage: (m: { text: str
                       : "No token configured."}
                   </p>
                 </div>
-                {rotateConfirm ? (
-                  <div className="flex gap-2">
-                    <button onClick={() => save(s.enabled, true)} disabled={saving} className="px-3 py-1.5 bg-danger-500 text-white text-xs font-bold uppercase tracking-wider hover:bg-danger-600 disabled:opacity-50">
-                      {saving ? "..." : "Confirm Rotate"}
-                    </button>
-                    <button onClick={() => setRotateConfirm(false)} className="px-3 py-1.5 bg-dark-600 text-dark-200 text-xs font-bold uppercase tracking-wider hover:bg-dark-500">
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button onClick={() => setRotateConfirm(true)} className="px-2.5 py-1 bg-dark-600 text-dark-100 border border-dark-500 rounded-lg text-[10px] font-medium hover:bg-dark-500">
-                    Rotate
-                  </button>
+                <button
+                  type="button"
+                  onClick={() => setRotateConfirm(true)}
+                  disabled={saving}
+                  className="px-2.5 py-1 bg-dark-600 text-dark-100 border border-dark-500 rounded-lg text-[10px] font-medium hover:bg-dark-500 disabled:opacity-50"
+                >
+                  Rotate
+                </button>
+                {rotateConfirm && (
+                  <ConfirmDialog
+                    title="Rotate Scrape Token"
+                    label="Rotate the Prometheus scrape token? The existing bearer token will be invalidated immediately."
+                    confirmLabel="Rotate Token"
+                    tone="danger"
+                    onConfirm={() => {
+                      setRotateConfirm(false);
+                      void save(s.enabled, true);
+                    }}
+                    onCancel={() => setRotateConfirm(false)}
+                  />
                 )}
               </div>
 

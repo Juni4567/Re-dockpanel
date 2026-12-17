@@ -1795,7 +1795,11 @@ function AdvancedDatabaseManager({
                       </span>
                     </div>
                     {structureLoading ? (
-                      <div className="p-6 text-center text-xs text-dark-400">Loading column schema...</div>
+                      <div className="p-5 space-y-2.5" aria-label="Loading column schema">
+                        {[1, 2, 3, 4].map((i) => (
+                          <div key={i} className="h-7 bg-dark-700/60 rounded animate-pulse" />
+                        ))}
+                      </div>
                     ) : !structureCols || structureCols.rows.length === 0 ? (
                       <div className="p-6 text-center text-xs text-dark-400">No columns found.</div>
                     ) : (
@@ -2222,7 +2226,11 @@ function AdvancedDatabaseManager({
                 )}
 
                 {dumpsLoading ? (
-                  <div className="p-8 text-center text-xs text-dark-400">Loading dumps from server...</div>
+                  <div className="p-5 space-y-2.5" aria-label="Loading dumps">
+                    {[1, 2, 3].map((i) => (
+                      <div key={i} className="h-12 bg-dark-700/60 rounded animate-pulse" />
+                    ))}
+                  </div>
                 ) : !dumpsError && dumps.length === 0 ? (
                   <div className="p-10 text-center text-xs text-dark-400">
                     No dump files found for this database. Use the upload box above or create an export to generate one.
@@ -2397,7 +2405,11 @@ function AdvancedDatabaseManager({
                 )}
 
                 {dumpsLoading ? (
-                  <div className="p-8 text-center text-xs text-dark-400">Loading dumps from server...</div>
+                  <div className="p-5 space-y-2.5" aria-label="Loading dumps">
+                    {[1, 2, 3].map((i) => (
+                      <div key={i} className="h-12 bg-dark-700/60 rounded animate-pulse" />
+                    ))}
+                  </div>
                 ) : !dumpsError && dumps.length === 0 ? (
                   <div className="p-10 text-center text-xs text-dark-400">
                     No exported backups yet. Click &quot;Create Fresh Export&quot; above to dump this database.
@@ -2533,7 +2545,14 @@ function AdvancedDatabaseManager({
           )}
 
           {activeTab === "maintenance" && (
-            <Suspense fallback={<div className="py-8 text-center text-xs font-mono text-dark-300">Loading maintenance tools...</div>}>
+            <Suspense
+              fallback={
+                <div className="space-y-3 py-4" aria-label="Loading maintenance tools">
+                  <div className="h-16 bg-dark-700/60 rounded animate-pulse" />
+                  <div className="h-24 bg-dark-700/60 rounded animate-pulse" />
+                </div>
+              }
+            >
               <DatabaseMaintenanceTab
                 databaseId={database.id}
                 databaseName={database.name}
@@ -3413,6 +3432,33 @@ export default function Databases() {
             const displayed = filtered.slice(0, displayCount);
             const remaining = filtered.length - displayed.length;
 
+            if (filtered.length === 0) {
+              return (
+                <div className="bg-dark-800 rounded-lg border border-dark-500 p-10 text-center">
+                  <svg className="w-10 h-10 mx-auto text-dark-400 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
+                  </svg>
+                  <p className="text-dark-100 font-medium text-base">
+                    No matching databases
+                  </p>
+                  <p className="text-dark-300 text-xs mt-1">
+                    {search.trim()
+                      ? `No databases match "${search.trim()}". Clear the search filter to see all ${databases.length} database${databases.length === 1 ? "" : "s"}.`
+                      : `Clear the search filter to see all ${databases.length} database${databases.length === 1 ? "" : "s"}.`}
+                  </p>
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch("")}
+                      className="mt-4 px-4 py-2 bg-dark-700 hover:bg-dark-600 text-dark-100 border border-dark-500 rounded-lg text-xs font-medium transition-colors"
+                    >
+                      Clear Search
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
             if (viewMode === "grid") {
               return (
                 <>
@@ -3707,7 +3753,11 @@ export default function Databases() {
           {credentialsId && (
             <div className="mt-4 bg-dark-800 rounded-lg border border-dark-500 p-5">
               {credentialsLoading ? (
-                <div className="text-center text-dark-300 py-4">Loading credentials...</div>
+                <div className="space-y-3 py-2" aria-label="Loading credentials">
+                  <div className="h-5 w-40 bg-dark-700/60 rounded animate-pulse" />
+                  <div className="h-10 bg-dark-700/60 rounded animate-pulse" />
+                  <div className="h-16 bg-dark-700/60 rounded animate-pulse" />
+                </div>
               ) : credentials ? (
                 <div>
                   <h3 className="text-xs font-medium text-dark-300 uppercase font-mono tracking-widest mb-4">

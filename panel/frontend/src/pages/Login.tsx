@@ -2,6 +2,7 @@ import { useState, useEffect, FormEvent, useCallback } from "react";
 import { useNavigate, Link, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useBranding } from "../context/BrandingContext";
+import AuthBrandHeader from "../components/AuthBrandHeader";
 
 function base64urlToBuffer(b64: string): ArrayBuffer {
   const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
@@ -154,30 +155,7 @@ export default function Login() {
   return (
     <main className="min-h-screen flex items-center justify-center login-bg px-4">
       <div className="w-full max-w-sm">
-        {/* Logo */}
-        <div className="text-center mb-8">
-          {branding.logoUrl ? (
-            <img src={branding.logoUrl} alt={branding.panelName} className="h-14 mx-auto mb-4 object-contain" />
-          ) : (
-            <div className="inline-flex items-center justify-center w-14 h-14 bg-rust-500 mb-4 logo-icon-glow">
-              <svg className="w-8 h-8 text-dark-950" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <path d="M5 16h4" strokeLinecap="square" />
-                <path d="M5 12h8" strokeLinecap="square" />
-                <path d="M5 8h6" strokeLinecap="square" />
-                <rect x="16" y="7" width="4" height="4" fill="currentColor" stroke="none" />
-                <rect x="16" y="13" width="4" height="4" fill="currentColor" stroke="none" />
-              </svg>
-            </div>
-          )}
-          {!branding.hideBranding && (
-            <h1 className="text-lg font-bold uppercase font-mono tracking-widest logo-glow">
-              {branding.panelName === "DockPanel" ? <><span className="text-rust-400">Dock</span><span className="text-dark-50">Panel</span></> : <span className="text-dark-50">{branding.panelName}</span>}
-            </h1>
-          )}
-          <p className="text-dark-200 text-sm mt-1">
-            {twoFaToken ? "Enter your 2FA code" : "Sign in to your panel"}
-          </p>
-        </div>
+        <AuthBrandHeader subtitle={twoFaToken ? "Enter your 2FA code" : "Sign in to your panel"} />
 
         {/* 2FA Form */}
         {twoFaToken ? (

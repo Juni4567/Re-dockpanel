@@ -1,9 +1,11 @@
 import { useServer } from "../context/ServerContext";
 import { useActionFeedback } from "../hooks/useActionFeedback";
 import { useState, useEffect, useRef, useCallback, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { api, ApiError } from "../api";
 import ProvisionLog from "../components/ProvisionLog";
 import Modal from "../components/Modal";
+import ConfirmDialog from "../components/ConfirmDialog";
 import { PrereqList, usePrereqs } from "../components/Prerequisite";
 import { FieldHelp, MetricInfoTip } from "../components/FieldHelp";
 import { timeAgo } from "../utils/format";
@@ -411,6 +413,13 @@ export default function Apps() {
   const [gpuMode, setGpuMode] = useState<GpuMode>("none");
   const [gpuSelectedIndices, setGpuSelectedIndices] = useState<number[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [activeMenuApp, setActiveMenuApp] = useState<{
+    id: string;
+    top: number;
+    left: number;
+    openUp: boolean;
+  } | null>(null);
+  const appMenuRef = useRef<HTMLDivElement>(null);
   const [message, setMessage] = useActionFeedback("apps");
   /** Deploy refusals, rendered INSIDE the deploy dialog. */
   const [deployError, setDeployError] = useState("");
@@ -1279,6 +1288,77 @@ export default function Apps() {
   const [snapshotTarget, setSnapshotTarget] = useState<{ id: string; name: string } | null>(null);
   const [snapshotTag, setSnapshotTag] = useState("");
 
+  useEffect(() => {
+    if (!activeMenuApp) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (appMenuRef.current && target && appMenuRef.current.contains(target)) return;
+      if (target && target.closest(`[data-app-menu-trigger="${activeMenuApp.id}"]`)) return;
+      setActiveMenuApp(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setActiveMenuApp(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeMenuApp]);
+
+  const toggleAppMenu = (appId: string, buttonEl: HTMLButtonElement) => {
+    if (activeMenuApp?.id === appId) {
+      setActiveMenuApp(null);
+      return;
+    }
+    const rect = buttonEl.getBoundingClientRect();
+    const menuHeight = 320;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUp = spaceBelow < menuHeight && rect.top > spaceBelow;
+    setActiveMenuApp({
+      id: appId,
+      top: openUp ? rect.top - 4 : rect.bottom + 4,
+      left: Math.min(Math.max(8, rect.right - 192), window.innerWidth - 200),
+      openUp,
+    });
+  };
+
+  const handleToggleSleep = async (containerId: string) => {
+    setActionLoading(`${containerId}-sleep`);
+    try {
+      const cfg = await api.get<{ auto_sleep_enabled: boolean; sleep_after_minutes: number }>(
+        `/apps/${containerId}/sleep-config`
+      );
+      const newEnabled = !cfg.auto_sleep_enabled;
+      const res = await api.put<{ auto_heal_enabled?: boolean }>(
+        `/apps/${containerId}/sleep-config`,
+        {
+          auto_sleep_enabled: newEnabled,
+          sleep_after_minutes: cfg.sleep_after_minutes || 30,
+        }
+      );
+      // Auto-sleep runs as a step of the auto-healer. With
+      // that switched off the setting is stored and never
+      // acted on, so saying "enabled" would be a lie.
+      if (newEnabled && res?.auto_heal_enabled === false) {
+        setMessage({
+          text: "Auto-sleep saved, but it will not run until Auto-Healing is enabled in Settings.",
+          type: "error",
+        });
+      } else {
+        setMessage({ text: `Auto-sleep ${newEnabled ? "enabled" : "disabled"}`, type: "success" });
+      }
+    } catch (e) {
+      setMessage({
+        text: e instanceof Error ? e.message : "Failed to toggle auto-sleep",
+        type: "error",
+      });
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
   const handleSnapshot = async () => {
     if (!snapshotTarget || !snapshotTag) return;
     try {
@@ -1973,156 +2053,51 @@ volumes:
                       </span>
                     </td>
                     <td className="px-5 py-4 text-right">
-                      <div className="flex items-center justify-end gap-1 flex-wrap">
+                      <div className="flex items-center justify-end gap-1.5">
                         {app.status === "running" ? (
                           <button
+                            type="button"
                             onClick={() => handleAction(app.container_id, "stop")}
                             disabled={actionLoading === `${app.container_id}-stop`}
-                            className="px-2 py-1 bg-warn-500/10 text-warn-400 rounded text-xs font-medium hover:bg-warn-400/15 disabled:opacity-50"
+                            className="px-2.5 py-1 bg-warn-500/10 text-warn-400 rounded text-xs font-medium hover:bg-warn-400/15 disabled:opacity-50 transition-colors"
                           >
                             {actionLoading === `${app.container_id}-stop` ? "..." : "Stop"}
                           </button>
                         ) : (
                           <button
+                            type="button"
                             onClick={() => handleAction(app.container_id, "start")}
                             disabled={actionLoading === `${app.container_id}-start`}
-                            className="px-2 py-1 bg-rust-500/10 text-rust-400 rounded text-xs font-medium hover:bg-rust-500/20 disabled:opacity-50"
+                            className="px-2.5 py-1 bg-rust-500/10 text-rust-400 rounded text-xs font-medium hover:bg-rust-500/20 disabled:opacity-50 transition-colors"
                           >
                             {actionLoading === `${app.container_id}-start` ? "..." : "Start"}
                           </button>
                         )}
                         <button
-                          onClick={() => handleAction(app.container_id, "restart")}
-                          disabled={!!actionLoading}
-                          className="px-2 py-1 bg-accent-500/10 text-accent-400 rounded text-xs font-medium hover:bg-accent-500/15 disabled:opacity-50"
-                        >
-                          {actionLoading === `${app.container_id}-restart` ? "..." : "Restart"}
-                        </button>
-                        <button
+                          type="button"
                           onClick={() => handleLogs(app.container_id)}
-                          className={`px-2 py-1 rounded text-xs font-medium ${
+                          className={`px-2.5 py-1 rounded text-xs font-medium transition-colors ${
                             logsTarget === app.container_id
                               ? "bg-dark-500/20 text-dark-100"
-                              : "bg-dark-700 text-dark-300 hover:bg-dark-600"
+                              : "bg-dark-700 text-dark-200 hover:bg-dark-600"
                           }`}
                         >
                           Logs
                         </button>
                         <button
-                          onClick={() => handleEnv(app.container_id)}
-                          className="px-2 py-1 rounded text-xs font-medium bg-accent-600/10 text-accent-400 hover:bg-accent-600/15"
+                          type="button"
+                          data-app-menu-trigger={app.container_id}
+                          aria-label="More actions"
+                          aria-haspopup="menu"
+                          aria-expanded={activeMenuApp?.id === app.container_id}
+                          onClick={(e) => toggleAppMenu(app.container_id, e.currentTarget)}
+                          className="p-1.5 rounded-lg bg-dark-700 hover:bg-dark-600 text-dark-200 hover:text-dark-50 transition-colors"
+                          title="More actions"
                         >
-                          Env
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" />
+                          </svg>
                         </button>
-                        <button
-                          onClick={() => handleStats(app.container_id)}
-                          className={`px-2 py-1 rounded text-xs font-medium ${
-                            statsTarget === app.container_id
-                              ? "bg-rust-500/20 text-rust-400"
-                              : "bg-dark-700 text-dark-300 hover:bg-dark-600"
-                          }`}
-                        >
-                          Stats
-                        </button>
-                        {app.status === "running" && (
-                          <button
-                            onClick={() => handleShell(app.container_id, app.name)}
-                            className="px-2 py-1 rounded text-xs font-medium bg-dark-600 text-dark-100 hover:bg-dark-500"
-                          >
-                            Shell
-                          </button>
-                        )}
-                        {app.status === "running" && app.template === "ollama" && (
-                          <button
-                            onClick={() => setOllamaTarget(app.container_id)}
-                            className="px-2 py-1 rounded text-xs font-medium bg-accent-500/20 text-accent-400 hover:bg-accent-500/30"
-                          >
-                            Models
-                          </button>
-                        )}
-                        <button
-                          onClick={() => handleVolumes(app.container_id)}
-                          className="px-2 py-1 rounded text-xs font-medium bg-dark-700 text-dark-300 hover:bg-dark-600"
-                        >
-                          Volumes
-                        </button>
-                        {snapshotTarget?.id === app.container_id ? (
-                          <span className="inline-flex items-center gap-1">
-                            <input
-                              type="text"
-                              value={snapshotTag}
-                              onChange={(e) => setSnapshotTag(e.target.value)}
-                              onKeyDown={(e) => { if (e.key === "Enter") handleSnapshot(); if (e.key === "Escape") { setSnapshotTarget(null); setSnapshotTag(""); } }}
-                              autoFocus
-                              className="w-32 px-1.5 py-0.5 bg-dark-900 border border-dark-500 rounded text-xs font-mono text-dark-100"
-                              placeholder="Tag name"
-                            />
-                            <button onClick={handleSnapshot} disabled={!snapshotTag} className="px-1.5 py-0.5 bg-rust-500 text-white rounded text-[10px] font-medium disabled:opacity-50">Save</button>
-                            <button onClick={() => { setSnapshotTarget(null); setSnapshotTag(""); }} className="px-1.5 py-0.5 bg-dark-600 text-dark-200 rounded text-[10px]">Cancel</button>
-                          </span>
-                        ) : (
-                          <button
-                            onClick={() => { setSnapshotTarget({ id: app.container_id, name: app.name }); setSnapshotTag(`snapshot-${app.name}-${Date.now()}`); }}
-                            className="px-2 py-1 rounded text-xs font-medium bg-dark-700 text-dark-300 hover:bg-dark-600"
-                          >
-                            Snapshot
-                          </button>
-                        )}
-                        <button
-                          onClick={() => handleUpdate(app.container_id)}
-                          disabled={!!actionLoading}
-                          className={`px-2 py-1 rounded text-xs font-medium disabled:opacity-50 ${
-                            updateInfo[app.container_id]?.update_available
-                              ? "bg-accent-500/20 text-accent-400 hover:bg-accent-500/30"
-                              : "bg-dark-700 text-dark-300 hover:bg-dark-600"
-                          }`}
-                        >
-                          {actionLoading === `${app.container_id}-update` ? "Updating..." : updateInfo[app.container_id]?.update_available ? "Update Now" : "Update"}
-                        </button>
-                        <button
-                          onClick={async () => {
-                            setActionLoading(`${app.container_id}-sleep`);
-                            try {
-                              const cfg = await api.get<{ auto_sleep_enabled: boolean; sleep_after_minutes: number }>(`/apps/${app.container_id}/sleep-config`);
-                              const newEnabled = !cfg.auto_sleep_enabled;
-                              const res = await api.put<{ auto_heal_enabled?: boolean }>(`/apps/${app.container_id}/sleep-config`, {
-                                auto_sleep_enabled: newEnabled,
-                                sleep_after_minutes: cfg.sleep_after_minutes || 30,
-                              });
-                              // Auto-sleep runs as a step of the auto-healer. With
-                              // that switched off the setting is stored and never
-                              // acted on, so saying "enabled" would be a lie.
-                              if (newEnabled && res?.auto_heal_enabled === false) {
-                                setMessage({
-                                  text: "Auto-sleep saved, but it will not run until Auto-Healing is enabled in Settings.",
-                                  type: "error",
-                                });
-                              } else {
-                                setMessage({ text: `Auto-sleep ${newEnabled ? "enabled" : "disabled"}`, type: "success" });
-                              }
-                            } catch (e) {
-                              setMessage({
-                                text: e instanceof Error ? e.message : "Failed to toggle auto-sleep",
-                                type: "error",
-                              });
-                            } finally {
-                              setActionLoading(null);
-                            }
-                          }}
-                          disabled={!!actionLoading}
-                          className="px-2 py-1 rounded text-xs font-medium bg-dark-700 text-dark-300 hover:bg-dark-600 disabled:opacity-50"
-                          title="Toggle auto-sleep (stop the container when its domain has served no requests for a while; requires Auto-Healing)"
-                        >
-                          {actionLoading === `${app.container_id}-sleep` ? "Saving..." : "Sleep"}
-                        </button>
-                        {deleteTarget === app.container_id ? (
-                          <>
-                            <button onClick={() => handleRemove(app.container_id)} className="px-2 py-1 bg-danger-500 text-white rounded text-xs">Confirm</button>
-                            <button onClick={() => setDeleteTarget(null)} className="px-2 py-1 bg-dark-600 text-dark-200 rounded text-xs">Cancel</button>
-                          </>
-                        ) : (
-                          <button onClick={() => setDeleteTarget(app.container_id)} className="px-2 py-1 bg-danger-500/10 text-danger-400 rounded text-xs font-medium hover:bg-danger-500/15">Remove</button>
-                        )}
                       </div>
                     </td>
                   </tr>
@@ -2644,9 +2619,10 @@ volumes:
               </div>
             )}
             {envLoading ? (
-              <div className="flex items-center justify-center py-8 text-dark-300">
-                <svg className="w-5 h-5 animate-spin mr-2" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>
-                Loading...
+              <div className="space-y-2 py-2" aria-label="Loading environment variables">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="h-9 bg-dark-700/60 rounded animate-pulse" />
+                ))}
               </div>
             ) : envEditing ? (
               /* Editing is checked BEFORE the empty case: a container with no
@@ -3780,6 +3756,228 @@ volumes:
 
       {/* Ollama Model Library drawer */}
       {ollamaTarget && <OllamaModels containerId={ollamaTarget} onClose={() => setOllamaTarget(null)} />}
+
+      {/* Running App More Actions popover */}
+      {(() => {
+        const menuApp = activeMenuApp ? apps.find((a) => a.container_id === activeMenuApp.id) : undefined;
+        if (!activeMenuApp || !menuApp) return null;
+        return createPortal(
+          <div
+            ref={appMenuRef}
+            role="menu"
+            aria-label={`Actions for ${menuApp.name}`}
+            className="fixed z-50 w-48 bg-dark-900 border border-dark-600 rounded-lg shadow-xl py-1 text-xs text-left"
+            style={{
+              top: activeMenuApp.top,
+              left: activeMenuApp.left,
+              transform: activeMenuApp.openUp ? "translateY(-100%)" : "none",
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!!actionLoading}
+              onClick={() => {
+                setActiveMenuApp(null);
+                handleAction(menuApp.container_id, "restart");
+              }}
+              className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left disabled:opacity-50"
+            >
+              Restart
+            </button>
+            {menuApp.status === "running" && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setActiveMenuApp(null);
+                  handleShell(menuApp.container_id, menuApp.name);
+                }}
+                className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left"
+              >
+                Shell
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setActiveMenuApp(null);
+                handleEnv(menuApp.container_id);
+              }}
+              className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left"
+            >
+              Env
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setActiveMenuApp(null);
+                handleStats(menuApp.container_id);
+              }}
+              className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left"
+            >
+              Stats
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setActiveMenuApp(null);
+                handleVolumes(menuApp.container_id);
+              }}
+              className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left"
+            >
+              Volumes
+            </button>
+            {menuApp.status === "running" && menuApp.template === "ollama" && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setActiveMenuApp(null);
+                  setOllamaTarget(menuApp.container_id);
+                }}
+                className="w-full px-3 py-2 text-accent-400 hover:bg-dark-800 text-left"
+              >
+                Models
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setActiveMenuApp(null);
+                setSnapshotTarget({ id: menuApp.container_id, name: menuApp.name });
+                setSnapshotTag(`snapshot-${menuApp.name}-${Date.now()}`);
+              }}
+              className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left"
+            >
+              Snapshot
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!!actionLoading}
+              onClick={() => {
+                setActiveMenuApp(null);
+                handleUpdate(menuApp.container_id);
+              }}
+              className={`w-full px-3 py-2 hover:bg-dark-800 text-left disabled:opacity-50 ${
+                updateInfo[menuApp.container_id]?.update_available
+                  ? "text-accent-400 font-medium"
+                  : "text-dark-200 hover:text-dark-50"
+              }`}
+            >
+              {updateInfo[menuApp.container_id]?.update_available ? "Update Now" : "Update"}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!!actionLoading}
+              onClick={() => {
+                setActiveMenuApp(null);
+                void handleToggleSleep(menuApp.container_id);
+              }}
+              className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left disabled:opacity-50"
+            >
+              Toggle Sleep
+            </button>
+            {menuApp.image && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setActiveMenuApp(null);
+                  openScanDrawer(menuApp.image!);
+                }}
+                className="w-full px-3 py-2 text-dark-200 hover:text-dark-50 hover:bg-dark-800 text-left"
+              >
+                Image Scan &amp; SBOM
+              </button>
+            )}
+            <div className="border-t border-dark-700/60 my-1" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setActiveMenuApp(null);
+                setDeleteTarget(menuApp.container_id);
+              }}
+              className="w-full px-3 py-2 text-danger-400 hover:bg-danger-500/10 text-left font-medium"
+            >
+              Remove
+            </button>
+          </div>,
+          document.body
+        );
+      })()}
+
+      {/* Snapshot Tag Modal */}
+      <Modal
+        isOpen={Boolean(snapshotTarget)}
+        onClose={() => {
+          setSnapshotTarget(null);
+          setSnapshotTag("");
+        }}
+        size="sm"
+        title="Save Container Snapshot"
+        subtitle={snapshotTarget?.name}
+        bodyClassName="p-5 space-y-4"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setSnapshotTarget(null);
+                setSnapshotTag("");
+              }}
+              className="px-3 py-1.5 bg-dark-700 text-dark-200 rounded-lg text-xs font-medium hover:bg-dark-600"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSnapshot}
+              disabled={!snapshotTag.trim()}
+              className="px-3 py-1.5 bg-rust-500 text-white rounded-lg text-xs font-medium hover:bg-rust-600 disabled:opacity-50"
+            >
+              Save Snapshot
+            </button>
+          </>
+        }
+      >
+        <div>
+          <label htmlFor="app-snapshot-tag" className="block text-xs font-medium text-dark-200 mb-1.5">
+            Snapshot Tag
+          </label>
+          <input
+            id="app-snapshot-tag"
+            type="text"
+            value={snapshotTag}
+            onChange={(e) => setSnapshotTag(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && snapshotTag.trim()) void handleSnapshot();
+            }}
+            autoFocus
+            className="w-full px-3 py-2 bg-dark-900 border border-dark-500 rounded-lg text-xs font-mono text-dark-100 focus:ring-2 focus:ring-accent-500 outline-none"
+            placeholder="Tag name"
+          />
+        </div>
+      </Modal>
+
+      {/* Remove Container Confirm Dialog */}
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Remove Docker App"
+          label={`Remove "${apps.find((a) => a.container_id === deleteTarget)?.name || deleteTarget}"? This stops and deletes the container.`}
+          confirmLabel="Remove App"
+          tone="danger"
+          onConfirm={() => void handleRemove(deleteTarget)}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
 
       </div>
     </div>
